@@ -1042,8 +1042,6 @@ export function buildDirCompSummary(alert) {
 }
 
 export const AUTOLOG_TYPE_PATTERNS = {
-  retainerInvoicesCreated: ["[Retainers - Confirmed] Added"],
-  retainerInvoicesDeleted: ["[Retainers - Confirmed] Trimmed"],
   expenseUnreconGaps: [
     "Rec Date updated", "Updated stale placeholder date", "Updated stale Placeholder/Gap date", "Stale Expense - Row"
   ],

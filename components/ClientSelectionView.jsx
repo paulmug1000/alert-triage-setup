@@ -18,6 +18,7 @@ import {
   ALERT_PRIORITY_META,
   getAlertPriorityTier,
   sanitizeSpreadsheetTerms,
+  isRetiredAlertType,
 } from "../utils/helpers";
 
 export default function ClientSelectionView({
@@ -386,7 +387,7 @@ export default function ClientSelectionView({
                   .filter(Boolean);
 
                 const infoLines = Object.entries(client.flags || {})
-                  .filter(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_ALERT_TYPE_ORDER.includes(key) && (client.alertCounts?.[key] || 0) > 0)
+                  .filter(([key, val]) => val && isFlagVisible(key) && !isRetiredAlertType(key) && !ACTIONABLE_ALERT_TYPE_ORDER.includes(key) && (client.alertCounts?.[key] || 0) > 0)
                   .sort(([a], [b]) => compareAlertTypesByOrder(a, b, INFO_ALERT_TYPE_ORDER))
                   .map(([key]) => {
                     const count = client.alertCounts?.[key] || 0;

@@ -175,7 +175,7 @@ test("cat225.5: Rule 11 sentence-case copy and minimal emoji cleanup", () => {
   assert.match(read("components/ActivityView.jsx"), /VAT updated/);
   assert.match(read("components/ActivityView.jsx"), /Date moved/);
   assert.match(read("components/EditableSheetEditor.jsx"), /Budget editor —/);
-  assert.match(read("components/SettingsView.jsx"), /"Run checks now"/);
+  assert.match(read("components/settings/PmaAlertDefinitionsSection.jsx"), /"Run checks now"/);
   assert.doesNotMatch(read("components/SettingsView.jsx"), /▶ Run Checks Now/);
   assert.match(read("components/OnboardingChecklistView.jsx"), /Pulse live \(in setup\)/);
   assert.match(read("components/OnboardingChecklistView.jsx"), /Setup mode active/);

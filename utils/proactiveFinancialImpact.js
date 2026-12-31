@@ -303,7 +303,7 @@ export function buildProactiveFinancialImpactNote(alert) {
       if ((recognitionSource === "period_invoices" || recognitionSource === "primary_invoice") && hasRecRev) {
         const spreadWarning =
           spreadMonthMismatch && recognizedSpreadMonths > 0 && expectedPeriodMonths > 0
-            ? ` Because this differs from the monthly retainer fee, Pulse is currently spreading it across ${recognizedSpreadMonths} months instead of ${expectedPeriodMonths}, which may shift later billing periods.`
+            ? ` Currently spread across ${recognizedSpreadMonths} months instead of ${expectedPeriodMonths}.`
             : "";
 
         const explicitPhOrDraft = getField_(alert, m, "placeholderOrDraftFee");
@@ -318,8 +318,8 @@ export function buildProactiveFinancialImpactNote(alert) {
         if (phOrDraftAmt > 0.01) {
           return {
             severity: "warning",
-            headline: `Revenue impact: ${fmtGbp_(recRev)} is currently being recognised (includes ${fmtGbp_(phOrDraftAmt)} in draft or placeholder invoice(s))`,
-            detail: `For fixed retainers, Pulse sums all attached invoice and credit-note entries (including placeholders and drafts) in P&L revenue until capped or removed. Only ${fmtGbp_(feeInv)} has been sent or paid so far.${spreadWarning}`,
+            headline: `Revenue impact: ${fmtGbp_(recRev)} recognised (incl. ${fmtGbp_(phOrDraftAmt)} draft/placeholder)`,
+            detail: `Fixed retainers count all attached entries in P&L revenue; only ${fmtGbp_(feeInv)} is sent or paid.${spreadWarning}`,
           };
         }
 
@@ -327,49 +327,49 @@ export function buildProactiveFinancialImpactNote(alert) {
           return {
             severity: spreadMonthMismatch ? "warning" : "info",
             headline: `Revenue impact: recognised revenue already matches the ${fmtGbp_(feeInv)} invoiced`,
-            detail: `Pulse sums all invoice and credit-note entries attached to this billing period, so P&L revenue already matches ${fmtGbp_(feeInv)} and the uninvoiced ${fmtGbp_(uninvTotal)} is not counted in P&L revenue or cashflow.${spreadWarning}`,
+            detail: `The uninvoiced ${fmtGbp_(uninvTotal)} is excluded from P&L revenue and cashflow.${spreadWarning}`,
           };
         }
 
         return {
           severity: "warning",
-          headline: `Revenue impact: ${fmtGbp_(recRev)} is currently being recognised for this period`,
-          detail: `Fixed retainer period revenue sums all attached invoice and credit-note entries (${fmtGbp_(recRev)}), compared against an expected fee of ${fmtGbp_(feeRev)} and real sent/paid invoices of ${fmtGbp_(feeInv)}.${spreadWarning}`,
+          headline: `Revenue impact: ${fmtGbp_(recRev)} currently recognised for this period`,
+          detail: `Expected fee is ${fmtGbp_(feeRev)} with ${fmtGbp_(feeInv)} sent or paid.${spreadWarning}`,
         };
       }
 
       if (recognitionSource === "retainer_budget" && hasRecRev) {
         return {
           severity: "warning",
-          headline: `Revenue impact: full ${fmtGbp_(recRev)} period budget is currently being recognised`,
-          detail: `Because this billing period has no attached invoice or credit-note entries, Pulse falls back to the retainer's base fee (${fmtGbp_(recRev)}) in P&L revenue. If no further invoice will be sent, recognised revenue is overstated by ${fmtGbp_(uninvTotal)}.`,
+          headline: `Revenue impact: full ${fmtGbp_(recRev)} period budget recognised`,
+          detail: `No invoice is attached, so P&L falls back to the base fee. Overstated by ${fmtGbp_(uninvTotal)} if unbilled.`,
         };
       }
 
       return {
         severity: "info",
-        headline: "Revenue impact: period revenue is driven by attached invoice and credit-note entries",
-        detail: "For fixed retainers, recognised P&L revenue sums all invoice and credit-note entries attached to each billing period rather than the base monthly budget.",
+        headline: "Revenue impact: driven by attached invoice and credit-note entries",
+        detail: "Fixed retainer revenue sums attached entries rather than the base monthly budget.",
       };
     }
 
     if (uninvFee > 0.01) {
       const rechTail =
         uninvRech > 0.01
-          ? ` The uninvoiced ${fmtGbp_(uninvRech)} of recharged expenses is not counted in revenue; expense recovery only uses amounts billed on invoices.`
+          ? ` Uninvoiced recharged expenses (${fmtGbp_(uninvRech)}) are excluded from revenue.`
           : "";
       return {
         severity: "warning",
-        headline: `Revenue impact: ${fmtGbp_(uninvFee)} of uninvoiced fee is currently being recognised`,
-        detail: `Recognised P&L revenue comes from the confirmed job revenue figure (${fmtGbp_(feeRev)}), not attached invoices. The full ${fmtGbp_(feeRev)} is being counted even though only ${fmtGbp_(feeInv)} is sent or paid, so revenue is overstated if the remaining ${fmtGbp_(uninvFee)} will not be billed. Cashflow only includes recorded invoices and placeholders.${rechTail}`,
+        headline: `Revenue impact: ${fmtGbp_(uninvFee)} of uninvoiced fee is currently recognised`,
+        detail: `P&L uses confirmed job revenue (${fmtGbp_(feeRev)}), so revenue is overstated if ${fmtGbp_(uninvFee)} will not be billed.${rechTail}`,
       };
     }
 
     if (uninvRech > 0.01) {
       return {
         severity: "info",
-        headline: "Revenue impact: fee revenue is correctly recognised; recharged recovery is understated",
-        detail: `Fee revenue (${fmtGbp_(feeRev)}) is fully billed and recognised in P&L. Recharged expenses are not counted as revenue; Pulse only credits the recharged amount actually billed on invoices (${fmtGbp_(rechInv)}) against expenses in P&L and cashflow.`,
+        headline: "Revenue impact: fee revenue recognised; recharged recovery understated",
+        detail: `Only recharged amounts billed on invoices (${fmtGbp_(rechInv)}) credit against expenses in P&L and cashflow.`,
       };
     }
 
@@ -401,15 +401,15 @@ export function buildProactiveFinancialImpactNote(alert) {
       return {
         severity: "warning",
         headline: `Expense recovery impact: invoiced recharged amount is ${fmtGbp_(Math.abs(rechDiff))} ${direction} than budgeted`,
-        detail: `Recharged expenses are not counted in recognised revenue. Instead, Pulse credits the recharged amount on invoices (${fmtGbp_(rechInv)}) against expenses in actual months rather than the job's recharged budget (${fmtGbp_(rechBudget)}), so P&L expense recovery is currently ${fmtGbp_(Math.abs(rechDiff))} ${direction}.`,
+        detail: `P&L expense recovery uses invoiced recharged amounts (${fmtGbp_(rechInv)}) rather than budget (${fmtGbp_(rechBudget)}).`,
       };
     }
 
     if (billableBudget <= 0.01 && totalInv > 0.01) {
       return {
         severity: "warning",
-        headline: `Revenue impact: £0.00 is currently being recognised — ${fmtGbp_(totalInv)} invoiced is ignored`,
-        detail: `Recognised P&L revenue uses the confirmed job revenue budget (£0.00), so none of the ${fmtGbp_(totalInv)} invoiced is being counted in recognised revenue. The invoiced amount is only included in cashflow and VAT.`,
+        headline: `Revenue impact: £0.00 recognised — ${fmtGbp_(totalInv)} invoiced is ignored`,
+        detail: `P&L revenue uses the £0.00 job budget; invoiced amounts only affect cashflow and VAT.`,
       };
     }
 
@@ -428,31 +428,31 @@ export function buildProactiveFinancialImpactNote(alert) {
       const spreadMoUnit = recognizedSpreadMonths === 1 ? "month" : "months";
       const expectedMoUnit = expectedPeriodMonths === 1 ? "month" : "months";
       const overflowNote = hasOverflow
-        ? ` The billing schedule overflows the contract duration by ${overflowMonths} month${overflowMonths === 1 ? "" : "s"}, which can shift later billing periods.`
+        ? ` Overflows the contract by ${overflowMonths} month${overflowMonths === 1 ? "" : "s"}.`
         : "";
       if (isMixed) {
         const retAmt = toMoneyNum_(mixedSplit.retainerTotal);
         const extAmt = toMoneyNum_(mixedSplit.extraTotal);
         const mixedSpreadNote =
           spreadMonthMismatch && recognizedSpreadMonths > 1
-            ? ` Pulse is currently spreading the full ${fmtGbp_(recRev)} at ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} instead of ${expectedPeriodMonths} ${expectedMoUnit}${expectedSpanPart}.`
+            ? ` Currently spread at ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart}.`
             : "";
         return {
           severity: "warning",
           headline: `Revenue impact: invoice mixes ${fmtGbp_(retAmt)} retainer fee with ${fmtGbp_(extAmt)} extra items`,
-          detail: `Because this invoice combines the regular retainer fee (${fmtGbp_(retAmt)}) with extra ad-hoc items (${fmtGbp_(extAmt)}), keeping it on the retainer can distort monthly revenue recognition and spread periods.${mixedSpreadNote}${overflowNote} Split the extra items into a separate ad-hoc project to recognise each amount in the right month.`,
+          detail: `Split the extra items into a separate project to recognise each month accurately.${mixedSpreadNote}${overflowNote}`,
         };
       }
       if ((recognitionSource === "period_invoices" || recognitionSource === "primary_invoice") && hasRecRev) {
         if (spreadMonthMismatch && recognizedSpreadMonths > 0 && expectedPeriodMonths > 0) {
           const sameMonthlyRate = Math.abs(perMonthRec - monthlyBudget) <= 1.0;
           const spreadExplanation = sameMonthlyRate
-            ? `Pulse divides the attached invoice (${fmtGbp_(recRev)}) by the ${fmtGbp_(monthlyBudget)} monthly retainer fee, so it recognises ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} rather than booking all ${fmtGbp_(recRev)} into ${expectedSpan || "this period"}.`
-            : `Pulse divides the attached invoice (${fmtGbp_(recRev)}) by the ${fmtGbp_(monthlyBudget)} monthly retainer fee to infer duration, recognising ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} instead of ${fmtGbp_(monthlyBudget)}/month in ${expectedSpan || "this period"}.`;
+            ? `Invoice (${fmtGbp_(recRev)}) spans ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} at ${fmtGbp_(monthlyBudget)}/month.`
+            : `Invoice (${fmtGbp_(recRev)}) is divided by the ${fmtGbp_(monthlyBudget)}/month fee across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart}.`;
           const shiftNote = hasOverflow
             ? overflowNote
             : (shiftedPeriodsCount > 0
-              ? ` Later billing periods may be pushed forward unless this invoice genuinely covers ${recognizedSpreadMonths} retainer months.`
+              ? ` Later periods may be pushed forward unless this covers ${recognizedSpreadMonths} months.`
               : "");
           return {
             severity: "warning",
@@ -463,27 +463,27 @@ export function buildProactiveFinancialImpactNote(alert) {
         return {
           severity: "info",
           headline: `Revenue impact: full ${fmtGbp_(recRev)} invoiced is already being recognised`,
-          detail: `Fixed retainer period revenue sums all invoice and credit-note entries for the period rather than the expected monthly fee (${fmtGbp_(feeRev)}), so the difference is already counted in P&L revenue as well as cashflow and VAT.${overflowNote}`,
+          detail: `Fixed retainers recognise attached entries rather than the ${fmtGbp_(feeRev)} expected fee.${overflowNote}`,
         };
       }
       return {
         severity: "info",
-        headline: "Revenue impact: all invoice and credit-note entries for the period count in P&L revenue",
-        detail: `For fixed retainers, P&L revenue for a billing period sums all attached invoice and credit-note entries (net of recharged expenses) as well as cashflow and VAT.${overflowNote}`,
+        headline: "Revenue impact: attached entries count directly in P&L revenue",
+        detail: `Fixed retainers sum attached invoices and credit notes (net of recharged expenses).${overflowNote}`,
       };
     }
 
     const manualPhNote =
       manualPhCount > 0 && manualPhTotal > 0.01
-        ? ` Note: ${fmtGbp_(manualPhTotal)} in manual placeholder invoice(s) is also included in cashflow.`
+        ? ` Includes ${fmtGbp_(manualPhTotal)} in manual placeholders in cashflow.`
         : "";
 
     if (feeDiff > 1.0 || (totalDiff > 1.0 && Math.abs(rechDiff) <= 1.0)) {
       const overAmt = feeDiff > 1.0 ? feeDiff : totalDiff;
       return {
         severity: "warning",
-        headline: `Revenue impact: extra ${fmtGbp_(overAmt)} invoiced is currently ignored in recognised revenue`,
-        detail: `Recognised P&L revenue comes from the confirmed job revenue budget (${fmtGbp_(feeRev)}), not attached invoices. The additional ${fmtGbp_(overAmt)} invoiced is not being counted in recognised revenue (so revenue is understated), while the full ${fmtGbp_(totalInv)} is included in cashflow and VAT.${manualPhNote}`,
+        headline: `Revenue impact: extra ${fmtGbp_(overAmt)} invoiced is ignored in P&L`,
+        detail: `P&L uses the ${fmtGbp_(feeRev)} budget, so the extra ${fmtGbp_(overAmt)} is not being counted (cashflow includes ${fmtGbp_(totalInv)}).${manualPhNote}`,
       };
     }
 
@@ -491,8 +491,8 @@ export function buildProactiveFinancialImpactNote(alert) {
       const underAmt = Math.abs(feeDiff < -1.0 ? feeDiff : totalDiff);
       return {
         severity: "warning",
-        headline: `Revenue impact: full ${fmtGbp_(feeRev)} budget is being recognised — ${fmtGbp_(underAmt)} above invoiced`,
-        detail: `Recognised P&L revenue uses the confirmed job revenue budget (${fmtGbp_(feeRev)}), even though only ${fmtGbp_(feeInv)} is invoiced or scheduled. If the shortfall will not be billed, recognised revenue is currently overstated; cashflow only reflects ${fmtGbp_(totalInv)}.${manualPhNote}`,
+        headline: `Revenue impact: ${fmtGbp_(feeRev)} budget recognised — ${fmtGbp_(underAmt)} above invoiced`,
+        detail: `Overstated if the shortfall will not be billed; cashflow reflects ${fmtGbp_(totalInv)}.${manualPhNote}`,
       };
     }
 
@@ -501,7 +501,7 @@ export function buildProactiveFinancialImpactNote(alert) {
       return {
         severity: "warning",
         headline: `Expense recovery impact: invoiced recharged amount is ${fmtGbp_(Math.abs(rechDiff))} ${direction} than budgeted`,
-        detail: `Recharged expenses are not counted in recognised revenue. Pulse credits the recharged amount on invoices (${fmtGbp_(rechInv)}) against expenses in actual months rather than the job's recharged budget (${fmtGbp_(rechBudget)}), so P&L expense recovery is currently ${fmtGbp_(Math.abs(rechDiff))} ${direction}.`,
+        detail: `P&L expense recovery uses invoiced recharged amounts (${fmtGbp_(rechInv)}) rather than budget (${fmtGbp_(rechBudget)}).`,
       };
     }
 
@@ -515,16 +515,16 @@ export function buildProactiveFinancialImpactNote(alert) {
       const contract = parseInt(getField_(alert, m, "contractMonths") ?? 0, 10) || 0;
       return {
         severity: "warning",
-        headline: `Revenue impact: billing schedule extends beyond the ${contract}-month contract (${inferred} months inferred)`,
-        detail: "Multi-month or combined retainer invoices can push later billing periods past the contract end date. Check each billing period's amount and confirm whether any extra items belong on a separate ad-hoc project.",
+        headline: `Revenue impact: schedule extends beyond ${contract}-month contract (${inferred} inferred)`,
+        detail: "Check billing periods and move any extra ad-hoc items to a separate project.",
       };
     }
     if (anomalyKind === "duplicate_month_invoices") {
       const pLabel = String(getField_(alert, m, "periodLabel") || getField_(alert, m, "periodYm") || "this month").trim();
       return {
         severity: "warning",
-        headline: `Revenue impact: multiple separate invoices dated in ${pLabel} on a monthly retainer`,
-        detail: "When two separate invoices dated in the same month sit on different billing periods of a monthly retainer, the second entry can shift subsequent billing periods forward. Confirm whether the extra invoice belongs on a separate ad-hoc project.",
+        headline: `Revenue impact: multiple invoices dated in ${pLabel}`,
+        detail: "Extra invoices on a monthly retainer can shift later billing periods forward.",
       };
     }
     if (anomalyKind === "full_month_date_shift") {
@@ -532,14 +532,14 @@ export function buildProactiveFinancialImpactNote(alert) {
       const shiftDays = parseInt(getField_(alert, m, "shiftDays") ?? 0, 10) || 0;
       return {
         severity: "warning",
-        headline: `Cashflow impact: send date for invoice ${invRef} shifted by ${Math.abs(shiftDays)} days`,
-        detail: "A full-month send date change can shift expected payment timing and monthly revenue alignment. Confirm this invoice is attached to the right retainer billing period.",
+        headline: `Cashflow impact: invoice ${invRef} send date shifted by ${Math.abs(shiftDays)} days`,
+        detail: "Confirm this invoice sits in the intended retainer billing period.",
       };
     }
     return {
       severity: "warning",
       headline: "Revenue impact: retainer billing schedule needs review",
-      detail: "Confirm that each invoice matches its intended billing period and that extra ad-hoc work is recorded separately.",
+      detail: "Confirm each invoice matches its intended billing period.",
     };
   }
 
@@ -548,10 +548,10 @@ export function buildProactiveFinancialImpactNote(alert) {
     const isRet = jobTypeLabel === "Retainer";
     return {
       severity: "warning",
-      headline: `Revenue impact: confirmed revenue (${fmtGbp_(feeRev)}${isRet ? "/month" : ""}) is already being recognised with £0.00 invoiced`,
+      headline: `Revenue impact: ${fmtGbp_(feeRev)}${isRet ? "/month" : ""} already being recognised with £0.00 invoiced`,
       detail: isRet
-        ? `Pulse is counting ${fmtGbp_(feeRev)} per month in P&L revenue across the retainer contract dates even though no real invoices have been recorded yet. If this retainer has not started or was cancelled, revenue is overstated.`
-        : `Pulse is counting the confirmed job revenue (${fmtGbp_(feeRev)}) in P&L revenue across the job dates even though no real invoices have been recorded yet. If billing is delayed or the job was cancelled, revenue and cashflow timing may be out of sync.`,
+        ? "Overstated if this retainer has not started or was cancelled."
+        : "Revenue may be overstated or out of sync with cashflow until invoiced.",
     };
   }
 
@@ -567,14 +567,14 @@ export function buildProactiveFinancialImpactNote(alert) {
       if (matchConfirmed) {
         return {
           severity: "warning",
-          headline: `Revenue impact: scheduled fee (${fmtGbp_(rev)}) is still recognised alongside the attached ${fmtGbp_(matchAmt)} credit-adjusted invoice`,
-          detail: `Because this credit-adjusted invoice (${fmtGbp_(matchAmt)} net after ${fmtGbp_(creditAbs)} credit) is attached to another confirmed job while this retainer still recognises ${fmtGbp_(rev)}, P&L revenue is currently double-counted. Move the invoice onto this retainer to set this single billing period to ${fmtGbp_(matchAmt)}.`,
+          headline: `Revenue impact: ${fmtGbp_(rev)} scheduled fee alongside ${fmtGbp_(matchAmt)} credit-adjusted invoice`,
+          detail: `Double-counted until moved onto this retainer to set this single billing period to ${fmtGbp_(matchAmt)} (after ${fmtGbp_(creditAbs)} credit).`,
         };
       }
       return {
         severity: "warning",
-        headline: `Revenue impact: full retainer fee (${fmtGbp_(rev)}) is still being recognised instead of the ${fmtGbp_(matchAmt)} credit-adjusted invoice`,
-        detail: `Pulse is still recognising the full ${fmtGbp_(rev)} scheduled fee for this billing period. Attach the invoice to this retainer to apply the ${fmtGbp_(creditAbs)} credit to this single period without changing future months.`,
+        headline: `Revenue impact: full ${fmtGbp_(rev)} fee recognised instead of ${fmtGbp_(matchAmt)} credit-adjusted invoice`,
+        detail: `Attach it to apply the ${fmtGbp_(creditAbs)} credit to this single billing period.`,
       };
     }
 
@@ -584,14 +584,14 @@ export function buildProactiveFinancialImpactNote(alert) {
       if (matchConfirmed) {
         return {
           severity: "warning",
-          headline: `Revenue impact: scheduled fee (${fmtGbp_(rev)}) is still recognised alongside the attached ${fmtGbp_(matchAmt)} combined invoice`,
-          detail: `Because this combined invoice (${fmtGbp_(retFee)} retainer fee plus ${fmtGbp_(extraAbs)} additional items) is attached to another confirmed job while this retainer still recognises ${fmtGbp_(rev)}, the ${fmtGbp_(retFee)} retainer portion is currently double-counted. Split the invoice to allocate ${fmtGbp_(retFee)} to this retainer and ${fmtGbp_(extraAbs)} separately.`,
+          headline: `Revenue impact: ${fmtGbp_(rev)} fee alongside ${fmtGbp_(matchAmt)} combined invoice`,
+          detail: `Split the invoice to allocate ${fmtGbp_(retFee)} here and ${fmtGbp_(extraAbs)} separately.`,
         };
       }
       return {
         severity: "warning",
-        headline: `Revenue impact: only the ${fmtGbp_(rev)} retainer fee is currently recognised (${fmtGbp_(extraAbs)} additional items unallocated)`,
-        detail: `This ${fmtGbp_(matchAmt)} invoice includes ${fmtGbp_(retFee)} for the retainer plus ${fmtGbp_(extraAbs)} in additional items. Split the invoice to attach ${fmtGbp_(retFee)} to this retainer period and record the extra ${fmtGbp_(extraAbs)} separately.`,
+        headline: `Revenue impact: ${fmtGbp_(rev)} fee recognised (${fmtGbp_(extraAbs)} extra unallocated)`,
+        detail: `Split the invoice to attach ${fmtGbp_(retFee)} here and record ${fmtGbp_(extraAbs)} separately.`,
       };
     }
 
@@ -599,39 +599,39 @@ export function buildProactiveFinancialImpactNote(alert) {
       if (matchConfirmed) {
         return {
           severity: "warning",
-          headline: `Revenue impact: scheduled fee (${fmtGbp_(rev)}) is still recognised alongside the attached ${fmtGbp_(matchAmt)} invoice`,
-          detail: `Because the possible match (${fmtGbp_(matchAmt)}) is already attached to a confirmed job while this retainer still expects ${fmtGbp_(rev)}, P&L revenue may be double-counted or using the wrong monthly value until reconciled.`,
+          headline: `Revenue impact: ${fmtGbp_(rev)} scheduled fee alongside ${fmtGbp_(matchAmt)} invoice`,
+          detail: "Revenue may be double-counted or use the wrong amount until reconciled.",
         };
       }
       return {
         severity: "warning",
-        headline: `Revenue impact: scheduled retainer fee (${fmtGbp_(rev)}) is still being recognised instead of ${fmtGbp_(matchAmt)}`,
-        detail: `Pulse continues recognising the scheduled retainer fee (${fmtGbp_(rev)}) until the retainer amount is updated or the ${fmtGbp_(matchAmt)} invoice is attached. If the retainer value has changed, P&L revenue and cashflow are currently overstated or understated.`,
+        headline: `Revenue impact: ${fmtGbp_(rev)} scheduled fee recognised instead of ${fmtGbp_(matchAmt)}`,
+        detail: "Update the retainer amount or attach the invoice to align P&L and cashflow.",
       };
     }
 
     if (matchCase === "draft") {
       return {
         severity: "warning",
-        headline: `Revenue impact: retainer revenue (${fmtGbp_(rev)}) is already recognised, though the invoice is still draft`,
-        detail: `Recognised P&L revenue already includes this retainer period (${fmtGbp_(rev)}), while cashflow relies on the expected send date until the draft invoice is sent.`,
+        headline: `Revenue impact: ${fmtGbp_(rev)} already recognised while invoice is draft`,
+        detail: "Cashflow uses the expected send date until the draft is sent.",
       };
     }
 
     if (matchCase === "matches") {
       return {
         severity: "warning",
-        headline: `Revenue impact: retainer fee (${fmtGbp_(rev)}) is being recognised — confirm the invoice is not double-counted`,
+        headline: `Revenue impact: ${fmtGbp_(rev)} recognised — confirm invoice is not double-counted`,
         detail: matchConfirmed
-          ? `A matching invoice (${fmtGbp_(matchAmt)}) is already attached to a confirmed job. If both remain active, P&L revenue and cashflow could be double-counted.`
-          : `Pulse is already recognising ${fmtGbp_(rev)} for this retainer. Attaching the unlinked ${fmtGbp_(matchAmt)} invoice will keep cashflow and VAT aligned without changing recognised revenue.`,
+          ? `Matching invoice (${fmtGbp_(matchAmt)}) is already attached to a confirmed job.`
+          : `Attaching the ${fmtGbp_(matchAmt)} invoice keeps cashflow and VAT aligned.`,
       };
     }
 
     return {
       severity: "warning",
-      headline: `Revenue impact: scheduled retainer revenue (${fmtGbp_(rev)}) is still being recognised`,
-      detail: `Pulse continues counting ${fmtGbp_(rev)} per billing period in P&L revenue and placeholder cashflow even though no invoice has been sent. If the retainer has ended or paused, revenue is currently overstated.`,
+      headline: `Revenue impact: ${fmtGbp_(rev)} scheduled fee still recognised`,
+      detail: "Overstated if this retainer has ended or paused.",
     };
   }
 
@@ -639,11 +639,11 @@ export function buildProactiveFinancialImpactNote(alert) {
     const dupCount = parseInt(getField_(alert, m, "duplicateCount") ?? 2, 10) || 2;
     const dupRev = toMoneyNum_(getField_(alert, m, "duplicatedRevenue"));
     const dupDc = toMoneyNum_(getField_(alert, m, "duplicatedDirectCosts"));
-    const dcNote = dupDc > 0.01 ? ` and ${fmtGbp_(dupDc)} in direct costs` : "";
+    const dcNote = dupDc > 0.01 ? ` and ${fmtGbp_(dupDc)} direct costs` : "";
     return {
       severity: "warning",
-      headline: `Revenue impact: duplicate entry appears to be double-counting ${fmtGbp_(dupRev)}${jobTypeLabel === "Retainer" ? " per month" : ""}${dcNote}`,
-      detail: `This confirmed job appears ${dupCount} times with identical dates and fee. Unless these represent genuinely separate contracts with distinct invoices, remove the duplicate entry to avoid overstating P&L revenue, profit, cashflow, and VAT.`,
+      headline: `Revenue impact: duplicate double-counting ${fmtGbp_(dupRev)}${jobTypeLabel === "Retainer" ? "/month" : ""}${dcNote}`,
+      detail: `Appears ${dupCount} times with identical dates and fee; remove the duplicate unless genuinely separate.`,
     };
   }
 
@@ -659,8 +659,8 @@ export function buildProactiveFinancialImpactNote(alert) {
     }
     return {
       severity: "warning",
-      headline: "Revenue impact: job revenue is currently being double-counted in pipeline forecasts",
-      detail: `This job is recognised at 100% in confirmed jobs and is also still counted in pipeline forecasts${likeStr ? ` at ${likeStr} likelihood` : ""}, inflating total forecast revenue, profit, and cashflow until the pipeline entry is closed out.`,
+      headline: "Revenue impact: job is double-counted in pipeline forecasts",
+      detail: `Counted at 100% in confirmed jobs${likeStr ? ` and ${likeStr} in pipeline` : ""} until pipeline is closed out.`,
     };
   }
 
@@ -674,30 +674,30 @@ export function buildProactiveFinancialImpactNote(alert) {
       if (recognitionSource === "retainer_budget") {
         return {
           severity: "warning",
-          headline: `Profit impact: monthly direct cost budget (${fmtGbp_(hasRecDc ? recDc : budget)}) is currently being recognised`,
-          detail: `Because this billing period has no attached invoice or credit-note entries, P&L direct costs fall back to the retainer's base budget (${fmtGbp_(hasRecDc ? recDc : budget)}) while cashflow reflects the attached expenses (${fmtGbp_(expTotal)}).`,
+          headline: `Profit impact: ${fmtGbp_(hasRecDc ? recDc : budget)} direct cost budget recognised`,
+          detail: `No invoice attached, so P&L uses base budget while cashflow reflects ${fmtGbp_(expTotal)}.`,
         };
       }
       return {
         severity: "info",
         headline: `Profit impact: full ${fmtGbp_(expTotal)} in period expenses is already being recognised`,
-        detail: `For fixed retainer billing periods, P&L direct costs use the expenses attached to that period (${fmtGbp_(expTotal)}) rather than the monthly budget (${fmtGbp_(budget)}), so the difference is already reflected in P&L profit and cashflow.`,
+        detail: `Fixed retainers use attached expenses rather than the ${fmtGbp_(budget)} monthly budget.`,
       };
     }
 
     if (diffSigned > 1.0) {
       return {
         severity: "warning",
-        headline: `Profit impact: extra ${fmtGbp_(absDiff)} in expenses is currently ignored in P&L direct costs`,
-        detail: `P&L direct costs use the job's direct cost budget (${fmtGbp_(budget)}), not attached expenses. The additional ${fmtGbp_(absDiff)} is not being deducted in P&L (overstating profit), though the full ${fmtGbp_(expTotal)} is included in cashflow and VAT.`,
+        headline: `Profit impact: extra ${fmtGbp_(absDiff)} in expenses is ignored in P&L`,
+        detail: `P&L uses the ${fmtGbp_(budget)} budget (overstating profit), while cashflow reflects ${fmtGbp_(expTotal)}.`,
       };
     }
 
     if (diffSigned < -1.0) {
       return {
         severity: "warning",
-        headline: `Profit impact: full ${fmtGbp_(budget)} direct cost budget is still reducing P&L profit`,
-        detail: `P&L direct costs use the job's direct cost budget (${fmtGbp_(budget)}) even though only ${fmtGbp_(expTotal)} in expenses has been recorded. If the remaining ${fmtGbp_(absDiff)} will not be incurred, profit is currently understated; cashflow only reflects ${fmtGbp_(expTotal)}.`,
+        headline: `Profit impact: ${fmtGbp_(budget)} budget still reducing P&L profit`,
+        detail: `Understated if the ${fmtGbp_(absDiff)} shortfall will not be incurred; cashflow reflects ${fmtGbp_(expTotal)}.`,
       };
     }
 
@@ -715,28 +715,28 @@ export function buildProactiveFinancialImpactNote(alert) {
       if (recognitionSource === "retainer_budget") {
         return {
           severity: "warning",
-          headline: `Profit impact: full ${fmtGbp_(hasRecDc ? recDc : budget)} period budget is still reducing P&L profit`,
-          detail: `Because this billing period has no attached invoice or credit-note entries, P&L direct costs fall back to the retainer's base budget (${fmtGbp_(hasRecDc ? recDc : budget)}). If the unreceived ${fmtGbp_(unrec)} will not be incurred, profit is currently understated.`,
+          headline: `Profit impact: ${fmtGbp_(hasRecDc ? recDc : budget)} budget still reducing P&L profit`,
+          detail: `No invoice attached; profit is understated if ${fmtGbp_(unrec)} will not be incurred.`,
         };
       }
       if (phCount > 0 && phTotal > 0.01) {
         return {
           severity: "warning",
-          headline: `Profit impact: ${fmtGbp_(phTotal)} in placeholder expense(s) is still being counted in P&L direct costs`,
-          detail: `Fixed retainer billing periods count all attached expenses (including placeholders) in both P&L direct costs and cashflow. Until those placeholders are removed or updated, they continue reducing recognised profit.`,
+          headline: `Profit impact: ${fmtGbp_(phTotal)} in placeholder expense(s) still counted`,
+          detail: "Fixed retainers include placeholders in P&L direct costs and cashflow until removed.",
         };
       }
       return {
         severity: "info",
-        headline: `Profit impact: only the ${fmtGbp_(received)} received is being counted in P&L direct costs`,
-        detail: `For fixed retainer billing periods, P&L direct costs only count attached expenses (${fmtGbp_(received)}). The unreceived ${fmtGbp_(unrec)} budget is not currently reducing P&L profit or cashflow.`,
+        headline: `Profit impact: only ${fmtGbp_(received)} received is counted in P&L`,
+        detail: `The unreceived ${fmtGbp_(unrec)} is not currently reducing P&L profit or cashflow.`,
       };
     }
 
     return {
       severity: "warning",
-      headline: `Profit impact: ${fmtGbp_(unrec)} of unreceived direct cost budget is still reducing P&L profit`,
-      detail: `P&L direct costs come from the job's direct cost budget (${fmtGbp_(budget)}), not received supplier bills. If the remaining ${fmtGbp_(unrec)} will not be incurred, P&L profit is currently understated. Cashflow only includes recorded expenses and placeholders.`,
+      headline: `Profit impact: ${fmtGbp_(unrec)} unreceived budget is reducing P&L profit`,
+      detail: `P&L uses the ${fmtGbp_(budget)} budget; profit is understated if this will not be incurred.`,
     };
   }
 
@@ -752,23 +752,23 @@ export function buildProactiveFinancialImpactNote(alert) {
     if (isFixedPeriod) {
       return {
         severity: "warning",
-        headline: "Revenue impact: still counted in both recognised P&L revenue and cashflow",
-        detail: "This invoice entry belongs to a fixed retainer billing period, so it continues driving recognised P&L revenue as well as cashflow and VAT until removed or replaced.",
+        headline: "Revenue impact: still counted in P&L revenue and cashflow",
+        detail: "Fixed retainer entry remains recognised until removed or replaced.",
       };
     }
 
     if (isNonRetainer) {
       return {
         severity: "warning",
-        headline: "Cashflow impact: still included in cashflow and VAT; fee revenue is unaffected",
-        detail: "This invoice continues to be counted in cashflow and VAT forecasts (and any recharged expense recovery) until removed. Recognised P&L fee revenue is unaffected because it does not use this invoice entry.",
+        headline: "Cashflow impact: still in cashflow and VAT; P&L fee revenue unaffected",
+        detail: "Included in cashflow and VAT forecasts (plus recharged recovery) until removed.",
       };
     }
 
     return {
       severity: "warning",
       headline: "Cashflow impact: still included in cashflow and VAT until removed",
-      detail: "This invoice remains in cashflow and VAT forecasts until deleted or updated. If it belongs to a fixed retainer billing period, it is also still counted in recognised P&L revenue.",
+      detail: "Also counted in P&L revenue if attached to a fixed retainer period.",
     };
   }
 
@@ -781,30 +781,30 @@ export function buildProactiveFinancialImpactNote(alert) {
       return {
         severity: "warning",
         headline: "Profit impact: still counted in P&L outgoings and cashflow",
-        detail: "This expense remains recorded under outgoings, so it continues reducing P&L profit and forecast cashflow (and VAT where applicable) until updated or removed.",
+        detail: "Continues reducing P&L profit and forecast cashflow until removed.",
       };
     }
 
     if (isFixedPeriod) {
       return {
         severity: "warning",
-        headline: "Profit impact: still counted in both P&L direct costs and cashflow",
-        detail: "Because this expense sits on a fixed retainer billing period, it continues reducing P&L profit as well as cashflow and VAT forecasts until removed or replaced.",
+        headline: "Profit impact: still counted in P&L direct costs and cashflow",
+        detail: "Fixed retainer entry continues reducing profit and cashflow until removed.",
       };
     }
 
     return {
       severity: "warning",
-      headline: "Cashflow impact: still included in cashflow and VAT; P&L direct costs use the job budget",
-      detail: "This expense continues to be included in cashflow and VAT forecasts until removed. For projects, P&L direct costs come from the job's direct cost budget rather than individual expense entries.",
+      headline: "Cashflow impact: still in cashflow and VAT; P&L uses job budget",
+      detail: "Included in cashflow and VAT forecasts until removed.",
     };
   }
 
   if (alertType === "retainer_shrink_blocked") {
     return {
       severity: "warning",
-      headline: "Revenue impact: excess billing period is still being counted outside the new contract dates",
-      detail: "Because this billing period could not be removed automatically, its revenue, direct costs, and cashflow continue to be recognised beyond the updated contract end date until manually reviewed or removed.",
+      headline: "Revenue impact: excess billing period still counted outside contract dates",
+      detail: "Its revenue, direct costs, and cashflow remain recognised until manually reviewed.",
     };
   }
 

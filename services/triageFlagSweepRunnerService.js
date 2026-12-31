@@ -8,7 +8,7 @@ import { checkAllGASLocks } from "./sharedHelpers.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { logFlagSweepRun, logBuildOptionsRun } from "./systemLogs.js";
 import { recordSweepRunTelemetry } from "./systemHealthWatchdog.js";
-import { isPlaceholderInvoice, isPlaceholderExpense, hasActiveCrmIntegration, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, isCreditNoteAlert } from "../utils/helpers.js";
+import { isPlaceholderInvoice, isPlaceholderExpense, hasActiveCrmIntegration, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, isCreditNoteAlert, isRetiredAlertType } from "../utils/helpers.js";
 import { safeCompareSecret } from "./authService.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
@@ -1205,12 +1205,14 @@ export async function handleRunFlagSweep(req, res, sheets) {
         }
       }
 
-      // Auto-resolve any legacy/cached "crmCopiedConfChecked" rows triggered by skipped duplicate copies
+      // 2b. Auto-resolve skipped-duplicate crmCopiedConfChecked rows and retired alert types
       const invalidCrmRows = memoryRows.filter(r =>
-        r.alertType === "crmCopiedConfChecked" &&
-        (r.status === "cached" || r.status === "pending_automation") &&
-        (String(r.alertSummary || "").includes("Skipped Copy: Job with Project Code") ||
-          String(r.alertSummary || "").includes("already exists in Confirmed"))
+        (r.status === "cached" || r.status === "pending_automation") && (
+          isRetiredAlertType(r.alertType) ||
+          (r.alertType === "crmCopiedConfChecked" &&
+            (String(r.alertSummary || "").includes("Skipped Copy: Job with Project Code") ||
+              String(r.alertSummary || "").includes("already exists in Confirmed")))
+        )
       );
       for (const invRow of invalidCrmRows) {
         try {

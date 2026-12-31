@@ -8,6 +8,8 @@ import UserManagementCard from "./UserManagementCard";
 import { useSettings } from "../hooks/useSettings";
 import { useTriage } from "../contexts/TriageContext";
 import HelpTooltip from "./HelpTooltip";
+import PmaAlertDefinitionsSection from "./settings/PmaAlertDefinitionsSection";
+import { PMA_ALERT_CATALOG_COUNTS } from "../config/pmaAlertDefinitionsCatalog";
 import { toast, dismissToast } from "../utils/toastManager";
 
 const ClientSettingsView = dynamic(() => import("./ClientSettingsView"), {
@@ -687,13 +689,13 @@ export default function SettingsView({
                     <div style={{ marginBottom: "20px", paddingBottom: "18px", borderBottom: "1px solid #f0f0f0" }}>
                       <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1a1a1a", marginBottom: "4px" }}>Check frequency</div>
                       <p style={{ margin: "0 0 12px", fontSize: "var(--pma-text-sm, 12px)", color: "#888888ff" }}>
-                        How often each category is checked for. A single 30-minute Google Apps Script trigger drives all three - each just decides independently whether it&apos;s actually due yet.
+                        Background sweeps evaluate each category independently whenever its configured interval is due.
                       </p>
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }}>
                         {[
                           { key: "actionable", label: "Actionable", hint: "Discrepancies needing review - invoice, CRM, expense" },
                           { key: "info", label: "Informational", hint: "Acknowledge-only events from AutoLog" },
-                          { key: "proactive", label: "Proactive", hint: "The 17 proactive checks" },
+                          { key: "proactive", label: "Proactive", hint: `All ${PMA_ALERT_CATALOG_COUNTS.proactive} automated health checks` },
                         ].map(cat => {
                           const entry = sweepSchedule?.[cat.key];
                           return (
@@ -924,128 +926,11 @@ export default function SettingsView({
                       })()}
                     </div>
 
-                    {/* Alert Types */}
-                    <div style={{ marginBottom: "20px", paddingTop: "18px", borderTop: "1px solid #f0f0f0" }}>
-                      <h3 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span>Alert types</span>
-                        <HelpTooltip helpKey="system.alertTypes" isAdmin={effectiveIsAdmin} />
-                      </h3>
-                      <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
-                        Every alert type the system can raise. Each one is detected, resolved, and cleared entirely on its own - nothing here is grouped, and resolving one alert never depends on or affects any other.
-                      </p>
-
-                      {[
-                        {
-                          group: "Invoice",
-                          items: [
-                            { key: "invoiceDashboardDiscr", name: "Invoice dashboard discrepancy", kind: "actionable" },
-                            { key: "invoiceStaleUnsentChanges", name: "Stale unsent invoice send date changed", kind: "info" },
-                            { key: "retainerInvoicesCreated", name: "Retainer invoices created", kind: "info" },
-                            { key: "retainerInvoicesDeleted", name: "Retainer invoices deleted", kind: "info" },
-                          ],
-                        },
-                        {
-                          group: "CRM",
-                          items: [
-                            { key: "crmPipeDashDiscr", name: "CRM pipeline dashboard discrepancy", kind: "actionable" },
-                            { key: "crmPipeAppDiscr", name: "CRM pipeline app discrepancy", kind: "actionable" },
-                            { key: "crmConfDashDiscr", name: "CRM confirmed dashboard discrepancy", kind: "actionable" },
-                            { key: "crmConfAppDiscr", name: "CRM confirmed app discrepancy", kind: "actionable" },
-                            { key: "crmCopiedConfChecked", name: "Pipeline job promoted to confirmed", kind: "info" },
-                            { key: "crmCopiedConfUnchecked", name: "CRM copied to Confirmed - unchecked", kind: "info" },
-                            { key: "crmCopiedConfDelete", name: "CRM copied to Confirmed - delete", kind: "info" },
-                          ],
-                        },
-                        {
-                          group: "Expense",
-                          items: [
-                            { key: "contractorsDashboardDiscr", name: "Contractors discrepancy", kind: "actionable" },
-                            { key: "passThroughDashboardDiscr", name: "Pass-through discrepancy", kind: "actionable" },
-                            { key: "expenseAdded", name: "Expense added", kind: "info" },
-                            { key: "expenseUnreconGaps", name: "Stale unreceived expense date changed", kind: "info" },
-                          ],
-                        },
-                      ].map((g, gi) => (
-                        <div key={g.group} style={{ marginTop: gi > 0 ? "14px" : 0, paddingTop: gi > 0 ? "12px" : 0, borderTop: gi > 0 ? "1px solid #f5f5f5" : "none" }}>
-                          <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1a56db", marginBottom: "8px" }}>{g.group}</div>
-                          {g.items.map((it, i) => (
-                            <div key={it.key} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "6px 0", borderTop: i > 0 ? "1px solid #f5f5f5" : "none" }}>
-                              <span style={{
-                                fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.02em",
-                                padding: "2px 7px", borderRadius: "10px", height: "fit-content", whiteSpace: "nowrap",
-                                ...(it.kind === "actionable"
-                                  ? { background: "#eef4ff", color: "#1d4ed8" }
-                                  : { background: "#f4f4f5", color: "#71717a" }),
-                              }}>
-                                {it.kind === "actionable" ? "Actionable" : "Informational"}
-                              </span>
-                              <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#1a1a1a", paddingTop: "1px", flex: 1 }}>{it.name}</div>
-                            </div>
-                          ))}
-                        </div>
-                      ))}
-
-                      <div style={{ marginTop: "16px", paddingTop: "14px", borderTop: "1px solid #e8e8e8", fontSize: "var(--pma-text-xs, 11px)", color: "#888", lineHeight: "1.6" }}>
-                        <strong>Actionable</strong> - generates an individual alert with options to accept or ignore, shown in the main alert list.{" "}
-                        <strong>Informational</strong> - an event worth knowing about; acknowledge it directly on the alert card, with no options to act on.
-                      </div>
-                    </div>
-
-                    {/* Proactive Checks */}
-                    <div style={{ paddingTop: "18px", borderTop: "1px solid #f0f0f0" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
-                        <div style={{ paddingRight: "16px" }}>
-                          <h3 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span>Proactive checks</span>
-                            <HelpTooltip helpKey="system.proactiveChecks" isAdmin={effectiveIsAdmin} />
-                          </h3>
-                          <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
-                            These checks run whenever the proactive category is due (see the frequency setting above), across every client, and surface as alerts on the Home screen when something needs attention.
-                          </p>
-                        </div>
-                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "6px", flexShrink: 0 }}>
-                          <button className="triage-btn" disabled={isLoading} onClick={async () => {
-                            dismissToast("settings-proactive");
-                            try {
-                              await refreshTriage(true);
-                              toast.success("Checks complete. Alerts updated.", { id: "settings-proactive" });
-                            } catch (e) {
-                              toast.error(e.message || "Failed to run checks", { id: "settings-proactive" });
-                            }
-                          }} style={{ background: "#f0f0f0", color: "#1a1a1a", border: "1px solid #ddd", padding: "6px 12px", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", cursor: isLoading ? "default" : "pointer", whiteSpace: "nowrap" }}>
-                            {isLoading ? <><Spinner size={12} />Running...</> : "Run checks now"}
-                          </button>
-                        </div>
-                      </div>
-
-                      {[
-                        { name: "Retainer invoice monitoring", detail: "Flags retainer jobs where an invoice was scheduled to be sent but no invoice reference has been recorded." },
-                        { name: "CRM data wipe detection", detail: "Watches for AutoLog entries warning that the CRM wiped a job's data blank." },
-                        { name: "Revenue / total invoiced mismatch", detail: "Compares each job's revenue against the total invoiced amount, flagging zero-revenue jobs with invoices and material mismatches." },
-                        { name: "Direct costs / total expenses mismatch", detail: "Compares each job's direct cost budget against total recorded expenses in the Confirmed tab." },
-                        { name: "Pipeline / Confirmed overlap", detail: "Finds jobs present in both tabs where the Pipeline entry hasn't been properly closed out (likelihood not 0%, not marked copied to Confirmed)." },
-                        { name: "Retainer shrink blocked", detail: "Flags retainer child rows that couldn't be automatically trimmed after a contract shrank, because the row already has actuals recorded." },
-                        { name: "Uninvoiced new job", detail: "Flags jobs that started over a month ago but still have no real invoices recorded (only placeholders or empty slots)." },
-                        { name: "Uninvoiced revenue on completed jobs", detail: "Flags project jobs that ended more than 2 weeks ago, open-ended jobs or overdue project milestones, and retainer billing periods after the client's post-month-end alert delay (default 5 days) when real invoiced revenue is below expected (excluding placeholders and Draft invoices)." },
-                        { name: "Unreceived expenses on completed jobs", detail: "Flags project jobs that ended more than 2 weeks ago, open-ended jobs or overdue project cost milestones, and retainer billing periods after the client's post-month-end alert delay (default 5 days) when real received expenses are below the direct cost budget (excluding placeholders and manual estimates)." },
-                        { name: "Stale placeholder expenses", detail: "Flags unreconciled gap entries and past-month unreceived contractor placeholders on the Outgoings tab after the client's post-month-end alert delay (default 5 days)." },
-                        { name: "Deleted invoice detection", detail: "Flags invoices with a real reference on the Confirmed tab that no longer appear in the accounting system - a likely sign the invoice was deleted or voided." },
-                        { name: "Job structure errors", detail: "Flags jobs with invalid dates or missing retainer periods, as well as invoice or expense slot layout issues on paired sheets (such as a multi-row retainer with an invoice on the parent row, or slots filled out of sequence)." },
-                        { name: "Deleted expense detection", detail: "Flags expenses with a real reference that no longer appear in the accounting system - the expense equivalent of deleted invoice detection." },
-                        { name: "Automation error detection", detail: "Watches the last 100 AutoLog entries for any occurrences of 'Error:', highlighting the error and the text that follows." },
-                        { name: "Infinite loop & automation conflict detection", detail: "Detects situations where automation routines fight each other, such as within-run inverted changes (e.g. days to pay extended then shortened) or recurring multi-run flip-flops (e.g. client name differing between Xero and CRM)." },
-                        { name: "Outgoings actuals updated from P&L", detail: "Flags instances where the automated P&L expenses sequence updated Outgoings actual amounts for a finalized month with a net delta." },
-                        { name: "Unmapped P&L category quarantined", detail: "Flags newly detected nominal accounts in the P&L that are temporarily quarantined from Outgoings, allowing you to classify and map them with one click." },
-                      ].map((c, i) => (
-                        <div key={c.name} style={{ display: "flex", gap: "10px", padding: "8px 0", borderTop: i > 0 ? "1px solid #f0f0f0" : "none" }}>
-                          <span style={{ color: "#16a34a", fontSize: "var(--pma-text-md, 14px)", lineHeight: "20px" }}>✓</span>
-                          <div>
-                            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1a1a1a" }}>{c.name}</div>
-                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#777", marginTop: "2px" }}>{c.detail}</div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    <PmaAlertDefinitionsSection
+                      effectiveIsAdmin={effectiveIsAdmin}
+                      isLoading={isLoading}
+                      refreshTriage={refreshTriage}
+                    />
                   </div>
 
                   {/* Notifications / Preferences Section */}

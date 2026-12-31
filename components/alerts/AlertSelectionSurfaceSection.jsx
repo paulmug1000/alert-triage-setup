@@ -663,7 +663,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
                         <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0", display: "flex", alignItems: "center" }}>
-                          <span>{getFlagName(type)}</span>
+                          <span>{getFlagName(type, groupAlerts)}</span>
                           {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
                         </h3>
                         <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-12px" }}>
@@ -677,6 +677,11 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                             const analysisBanner = getNoActionAnalysisBanner(na.flagType, displayedResults, rawAnalysis, isAdmin);
                             const overallOk = analysisBanner.overallOk;
                             const analysis = rawAnalysis ? { ...rawAnalysis, results: displayedResults, overallOk } : null;
+                            const isHealthyPromotion =
+                              na.flagType === "crmCopiedConfChecked" &&
+                              Boolean(analysis) &&
+                              analysis.success !== false &&
+                              analysisBanner.tone === "ok";
 
                             const cName = na.clientName || selectedClient?.clientName;
                             const clientInfo = getClientInfoForAlert(na, cName);
@@ -788,7 +793,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       )}
                                     </div>
 
-                                    {analysis && !isLoading && (
+                                    {analysis && !isLoading && !isHealthyPromotion && (
                                       <div style={{ marginTop: "2px" }}>
                                         <div style={{
                                           padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600",
@@ -869,10 +874,10 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             Analyse
                                           </button>
                                         )}
-                                        {isRichFlag && isLoading && (
+                                        {isRichFlag && isLoading && na.flagType !== "crmCopiedConfChecked" && (
                                           <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#888", padding: "4px 12px", display: "inline-flex", alignItems: "center", gap: "6px" }}><Spinner size={12} />Analysing…</span>
                                         )}
-                                        {isRichFlag && analysis && !isLoading && (
+                                        {isRichFlag && analysis && !isLoading && !isHealthyPromotion && (
                                           <button className="triage-btn"
                                             onClick={() => analyzeNoActionFlag(na)}
                                             style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "4px 8px" }}
@@ -1777,6 +1782,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       alert.alertType === "crm_override_superseded" ||
                                       alert.alertType === "crm_override_stale") && (() => {
                                       const ovKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                                      const ovClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                                       return (
                                         <CrmOverrideAlertCard
                                           alert={alert}
@@ -1785,6 +1791,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           busyMode={resolvingCrmOverride[ovKey]}
                                           feedback={crmOverrideFeedback[ovKey]}
                                           canAct={canUserOverrideCrm(currentUser)}
+                                          currencySymbol={ovClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol}
+                                          thousandsSeparator={ovClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator}
                                           onResolve={handleResolveCrmOverride}
                                         />
                                       );
@@ -2786,9 +2794,20 @@ export function AlertSelectionSurfaceSection({ ctx }) {
 
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
                                       <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888" }}>
-                                        {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
-                                        {alert.firstSeen && alert.lastSeen ? " · " : ""}
-                                        {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
+                                        {alert.alertType === "crm_override_stale" ? (() => {
+                                          const initTs = m.initialDiscrepancyFirstSeen || alert.initialDiscrepancyFirstSeen || m.staleStage?.forcedAt || m.staleFields?.[0]?.forcedAt || "";
+                                          const parts = [];
+                                          if (initTs) parts.push(`Initial CRM discrepancy first seen: ${formatSeenTimestamp(initTs)}`);
+                                          if (alert.firstSeen) parts.push(`Overdue alert first seen: ${formatSeenTimestamp(alert.firstSeen)}`);
+                                          if (alert.lastSeen) parts.push(`Last seen: ${formatSeenTimestamp(alert.lastSeen)}`);
+                                          return parts.join(" · ");
+                                        })() : (
+                                          <>
+                                            {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
+                                            {alert.firstSeen && alert.lastSeen ? " · " : ""}
+                                            {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
+                                          </>
+                                        )}
                                       </div>
                                       <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                                         {(() => {
@@ -3152,6 +3171,22 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {!managedClient && !isSingleClientUser && (!allClients || allClients.length > 1) && totalVisibleAlertsCount > 1 && filteredVisibleCount > 1 && (
+          <div style={{ display: "flex", justifyContent: "flex-start", marginTop: "20px", paddingTop: "16px", borderTop: "1px solid #e2e8f0" }}>
+            <button
+              type="button"
+              className="triage-btn"
+              onClick={() => {
+                setAcceptError("");
+                setScreen("clientSelection");
+              }}
+              style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-base, 13px)", whiteSpace: "nowrap" }}
+            >
+              ← Back to clients
+            </button>
           </div>
         )}
 

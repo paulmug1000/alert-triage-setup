@@ -22,6 +22,7 @@ import {
   isPlaceholderExpense,
   sanitizeTriageAlertCollectionForNonAdmin_,
   sanitizeClientsWithFlagsForNonAdmin_,
+  isRetiredAlertType,
 } from "../utils/helpers.js";
 import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms.js";
 import { getAllClients } from "./workspaces.js";
@@ -273,6 +274,7 @@ export async function handleGetAlerts(req, res) {
       proactiveAlerts = (proactiveAlerts || []).filter(keepActiveClient);
       clientsWithFlags = (clientsWithFlags || []).filter(keepActiveClient);
     }
+    noActionAlerts = (noActionAlerts || []).filter(na => !isRetiredAlertType(na?.flagType || na?.alertType));
 
     const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
     if (!sessionUser) {

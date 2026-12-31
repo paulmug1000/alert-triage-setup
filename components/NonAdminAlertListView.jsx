@@ -792,7 +792,7 @@ export default function NonAdminAlertListView({
         return (
           <div key={`info-${type}`}>
             <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
-              {getFlagName(type)}
+              {getFlagName(type, groupAlerts)}
             </h3>
             <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px" }}>
               {groupAlerts.map(na => {
@@ -805,6 +805,11 @@ export default function NonAdminAlertListView({
                 const analysisBanner = getNoActionAnalysisBanner(na.flagType, displayedResults, rawAnalysis, false);
                 const overallOk = analysisBanner.overallOk;
                 const analysis = rawAnalysis ? { ...rawAnalysis, results: displayedResults, overallOk } : null;
+                const isHealthyPromotion =
+                  na.flagType === "crmCopiedConfChecked" &&
+                  Boolean(analysis) &&
+                  analysis.success !== false &&
+                  analysisBanner.tone === "ok";
 
                 const parsed = parseInfoAlertDetail(na.flagType, na.flagDetail);
                 const primaryResult = displayedResults[0] || null;
@@ -898,7 +903,7 @@ export default function NonAdminAlertListView({
                           )}
                         </div>
 
-                        {analysis && !isLoading && (
+                        {analysis && !isLoading && !isHealthyPromotion && (
                           <div style={{ marginTop: "2px" }}>
                             <div style={{
                               padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600",
@@ -953,10 +958,10 @@ export default function NonAdminAlertListView({
                                 Analyse
                               </button>
                             )}
-                            {isRichFlag && isLoading && (
+                            {isRichFlag && isLoading && na.flagType !== "crmCopiedConfChecked" && (
                               <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#888", padding: "4px 12px", display: "inline-flex", alignItems: "center", gap: "6px" }}><Spinner size={12} />Analysing…</span>
                             )}
-                            {isRichFlag && analysis && !isLoading && (
+                            {isRichFlag && analysis && !isLoading && !isHealthyPromotion && (
                               <button className="triage-btn"
                                 onClick={() => analyzeNoActionFlag(na)}
                                 style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "4px 8px" }}
@@ -1855,6 +1860,7 @@ export default function NonAdminAlertListView({
                           alert.alertType === "crm_override_superseded" ||
                           alert.alertType === "crm_override_stale") && (() => {
                           const ovKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                          const ovClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                           return (
                             <CrmOverrideAlertCard
                               alert={alert}
@@ -1863,6 +1869,8 @@ export default function NonAdminAlertListView({
                               busyMode={resolvingCrmOverride[ovKey]}
                               feedback={crmOverrideFeedback[ovKey]}
                               canAct={canUserOverrideCrm(user) && !user?.isReadOnly}
+                              currencySymbol={ovClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol}
+                              thousandsSeparator={ovClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator}
                               onResolve={handleResolveCrmOverride}
                             />
                           );
@@ -2742,9 +2750,20 @@ export default function NonAdminAlertListView({
 
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
                           <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888" }}>
-                            {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
-                            {alert.firstSeen && alert.lastSeen ? " · " : ""}
-                            {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
+                            {alert.alertType === "crm_override_stale" ? (() => {
+                              const initTs = m.initialDiscrepancyFirstSeen || alert.initialDiscrepancyFirstSeen || m.staleStage?.forcedAt || m.staleFields?.[0]?.forcedAt || "";
+                              const parts = [];
+                              if (initTs) parts.push(`Initial CRM discrepancy first seen: ${formatSeenTimestamp(initTs)}`);
+                              if (alert.firstSeen) parts.push(`Overdue alert first seen: ${formatSeenTimestamp(alert.firstSeen)}`);
+                              if (alert.lastSeen) parts.push(`Last seen: ${formatSeenTimestamp(alert.lastSeen)}`);
+                              return parts.join(" · ");
+                            })() : (
+                              <>
+                                {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
+                                {alert.firstSeen && alert.lastSeen ? " · " : ""}
+                                {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
+                              </>
+                            )}
                           </div>
                           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                             {(() => {

@@ -2161,41 +2161,60 @@ export function checkRetainerShrinkBlockedFromEntities_(clientName, sharedData) 
   try {
     const entries = getLogEntriesFromBundle_(sharedData);
     const WARNING_FRAGMENT = "unable to trim excess child row";
-    const seenRowNums = Object.create(null);
+    const seenKeys = Object.create(null);
+    const confJobs = Array.isArray(sharedData?.relationalBundle?.confirmedJobs)
+      ? sharedData.relationalBundle.confirmedJobs
+      : [];
 
     for (const entry of entries) {
       const details = String(entry.details || "");
       if (!details.includes(WARNING_FRAGMENT)) continue;
-      const rowMatch = details.match(/excess child row\s+(\d+)\s+for/i);
-      const childRowNum = rowMatch ? parseInt(rowMatch[1], 10) : null;
-      if (!childRowNum || seenRowNums[childRowNum]) continue;
-      seenRowNums[childRowNum] = true;
-
-      const jobMatch = details.match(/excess child row\s+\d+\s+for\s+([^.]+?)\s+due to actuals/i);
-      const clientJobStr = jobMatch ? jobMatch[1].trim() : "";
-      let endClientStr = "";
-      let jobName = "";
-      if (clientJobStr.includes(" | ")) {
-        endClientStr = clientJobStr.slice(0, clientJobStr.indexOf(" | ")).trim();
-        jobName = clientJobStr.slice(clientJobStr.indexOf(" | ") + 3).trim();
-      } else {
-        jobName = clientJobStr;
-      }
       const tsStr = String(entry.timestampFormatted || "");
 
-      alerts.push({
-        alertType: "retainer_shrink_blocked",
-        alertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}|row${childRowNum}${tsStr ? `|${tsStr}` : ""}`,
-        legacyAlertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}|row${childRowNum}`,
-        heading: "Retainer billing entry blocked from trimming - manual review needed",
-        detail: `Retainer contract shrunk but the system was unable to automatically trim a scheduled retainer billing entry because it contains actuals (expenses or invoices already recorded).\nJob: ${clientJobStr || clientName}.\nThis entry falls outside the new contract period and cannot be removed automatically.\nAction required: manually review this entry in confirmed jobs and decide whether to keep, adjust, or remove it.\nFirst detected: ${tsStr ? tsStr.slice(0, 10) : "(unknown date)"}.`,
-        jobName,
-        endClientName: endClientStr,
-        childRowNum,
-        clientJobStr,
-        timestamp: tsStr,
-        confirmedRow: childRowNum,
-      });
+      for (const line of details.split(/\r?\n/)) {
+        const lineMatch = line.match(/unable to trim excess child row(?:\s+(\d+))?\s+for\s+(.+?)\s+due to actuals/i);
+        if (!lineMatch) continue;
+        const childRowNum = lineMatch[1] ? parseInt(lineMatch[1], 10) : null;
+        const clientJobStr = lineMatch[2].trim();
+        let endClientStr = "";
+        let jobName = "";
+        if (clientJobStr.includes(" | ")) {
+          endClientStr = clientJobStr.slice(0, clientJobStr.indexOf(" | ")).trim();
+          jobName = clientJobStr.slice(clientJobStr.indexOf(" | ") + 3).trim();
+        } else {
+          jobName = clientJobStr;
+        }
+
+        const dedupeKey = childRowNum
+          ? `row:${childRowNum}`
+          : `job:${endClientStr.toLowerCase()}|${(jobName || clientJobStr).toLowerCase()}`;
+        if (seenKeys[dedupeKey]) continue;
+        seenKeys[dedupeKey] = true;
+
+        const matchedJob = !childRowNum && confJobs.length > 0
+          ? confJobs.find((j) => {
+              const jc = String(j.customer_name || j.customerName || "").trim().toLowerCase();
+              const jn = String(j.job_name || j.jobName || "").trim().toLowerCase();
+              return (!endClientStr || jc === endClientStr.toLowerCase()) && jn === jobName.toLowerCase();
+            })
+          : null;
+        const rowPart = childRowNum ? `|row${childRowNum}` : "";
+
+        alerts.push({
+          alertType: "retainer_shrink_blocked",
+          alertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}${rowPart}${tsStr ? `|${tsStr}` : ""}`,
+          legacyAlertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}${rowPart}`,
+          heading: "Retainer billing entry blocked from trimming - manual review needed",
+          detail: `Retainer contract shrunk but the system was unable to automatically trim a scheduled retainer billing entry because it contains actuals (expenses or invoices already recorded).\nJob: ${clientJobStr || clientName}.\nThis entry falls outside the new contract period and cannot be removed automatically.\nAction required: manually review this entry in confirmed jobs and decide whether to keep, adjust, or remove it.\nFirst detected: ${tsStr ? tsStr.slice(0, 10) : "(unknown date)"}.`,
+          jobName,
+          endClientName: endClientStr,
+          childRowNum,
+          clientJobStr,
+          timestamp: tsStr,
+          ...(childRowNum ? { confirmedRow: childRowNum } : {}),
+          ...(matchedJob?.id ? { jobUuid: matchedJob.id } : {}),
+        });
+      }
     }
   } catch { /* parity safe */ }
   return alerts;

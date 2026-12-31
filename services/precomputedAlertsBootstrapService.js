@@ -10,6 +10,9 @@ import {
 import { buildAlertFingerprint } from "./alertFingerprint.js";
 import {
   ADMIN_ONLY_ALERT_TYPES,
+  isRetiredAlertType,
+  detectCrmCopiedDeleteSourceTab,
+  resolveCrmCopiedDeleteLabel,
   sanitizeTriageAlertCollectionForNonAdmin_,
   sanitizeNoActionResultsMapForNonAdmin_,
 } from "../utils/helpers.js";
@@ -36,8 +39,8 @@ export const FLAG_NAMES = {
   crmConfDashDiscr: "CRM conf dash discr",
   crmConfAppDiscr: "CRM conf app discr",
   crmCopiedConfChecked: "Pipeline job promoted to confirmed",
-  crmCopiedConfUnchecked: "CRM copied to conf box UNchecked",
-  crmCopiedConfDelete: "CRM copied to conf box DELETE",
+  crmCopiedConfUnchecked: "Confirmed job demoted back to pipeline",
+  crmCopiedConfDelete: "Confirmed job automatically removed via CRM sync",
   retainerInvoicesCreated: "Retainer invoices created",
   retainerInvoicesDeleted: "Retainer invoices deleted",
   contractorsDashboardDiscr: "Contractors discrepancies",
@@ -1030,6 +1033,7 @@ export async function buildScopedPrecomputedAlertsPayload({
 
   const filteredNoAction = (data.noActionAlerts || []).filter(alert => {
     if (isClientExcluded(alert.clientName)) return false;
+    if (isRetiredAlertType(alert.flagType || alert.alertType)) return false;
     if (alert.flagType === "expenseUnreconGaps") {
       const detail = String(alert.flagDetail || alert.alertSummary || "");
       if (detail.includes("Manual Gap") || detail.includes("Placeholder Gap")) return false;
@@ -1142,7 +1146,9 @@ export async function buildScopedPrecomputedAlertsPayload({
   }
 
   for (const alert of scopedNoAction) {
-    if (alert.flagType && FLAG_NAMES[alert.flagType]) {
+    if (alert.flagType === "crmCopiedConfDelete") {
+      alert.flagName = resolveCrmCopiedDeleteLabel(alert);
+    } else if (alert.flagType && FLAG_NAMES[alert.flagType]) {
       alert.flagName = FLAG_NAMES[alert.flagType];
     }
     const key = alert.clientName;
@@ -1150,6 +1156,17 @@ export async function buildScopedPrecomputedAlertsPayload({
     if (key && flagKey) {
       if (!alertCountsByClientAndFlag[key]) alertCountsByClientAndFlag[key] = {};
       alertCountsByClientAndFlag[key][flagKey] = (alertCountsByClientAndFlag[key][flagKey] || 0) + 1;
+      if (flagKey === "crmCopiedConfDelete") {
+        if (!crmAlertSubTypesByClient[key]) crmAlertSubTypesByClient[key] = {};
+        if (!crmAlertSubTypesByClient[key].crmCopiedConfDelete) {
+          crmAlertSubTypesByClient[key].crmCopiedConfDelete = { confirmedRemoved: 0, pipelineRemoved: 0 };
+        }
+        if (detectCrmCopiedDeleteSourceTab(alert) === "Pipeline") {
+          crmAlertSubTypesByClient[key].crmCopiedConfDelete.pipelineRemoved += 1;
+        } else {
+          crmAlertSubTypesByClient[key].crmCopiedConfDelete.confirmedRemoved += 1;
+        }
+      }
     }
   }
 

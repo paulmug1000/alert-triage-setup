@@ -51,7 +51,7 @@ import {
 } from "../utils/alertExitAnimation";
 import { toast } from "../utils/toastManager";
 import { formatMoney as formatMoneyUtil, parseMoney as parseMoneyUtil } from "../utils/formatMoney";
-import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo, resolveEffectiveAlertRechargedAmount } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo, resolveEffectiveAlertRechargedAmount, isRetiredAlertType } from "../utils/helpers";
 import { AlertSelectionSurfaceSection } from "./alerts/AlertSelectionSurfaceSection";
 import { writeScopedLocalCache } from "../utils/pmaClientCacheStore";
 
@@ -1283,7 +1283,7 @@ export default function AlertSelectionView({
   const visibleNoActionAlerts = (isAdmin
     ? clientNoActionAlerts
     : clientNoActionAlerts.filter(na => !ADMIN_ONLY_ALERT_TYPES.has(na.flagType))
-  ).filter(na => !isNoActionResolved(na) && !isStaleInvoiceSuppressedByRetainerAlert(na, clientProactiveAlertsList));
+  ).filter(na => !isRetiredAlertType(na.flagType || na.alertType) && !isNoActionResolved(na) && !isStaleInvoiceSuppressedByRetainerAlert(na, clientProactiveAlertsList));
 
   const freqLabel = (days) => {
     if (days <= 31) return "monthly";

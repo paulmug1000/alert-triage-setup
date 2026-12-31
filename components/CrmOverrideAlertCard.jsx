@@ -1,6 +1,28 @@
 import React from "react";
 import Spinner from "./Spinner";
 import TruncatedCode from "./TruncatedCode";
+import { formatMoney, parseMoney } from "../utils/formatMoney";
+
+const MONEY_FIELD_KEYS = new Set(["revenue", "directCosts", "externalCosts"]);
+
+function formatOverrideFieldValue(fieldKey, rawVal, currencySymbol = "£", thousandsSeparator = ",") {
+  if (rawVal === null || rawVal === undefined || rawVal === "") return "—";
+  if (MONEY_FIELD_KEYS.has(fieldKey)) {
+    const num = typeof rawVal === "number" ? rawVal : parseMoney(rawVal, thousandsSeparator);
+    if (Number.isFinite(num)) {
+      return formatMoney(num, 2, currencySymbol, thousandsSeparator);
+    }
+  }
+  if (fieldKey === "likelihood") {
+    const rawStr = String(rawVal).trim();
+    const num = Number(rawStr.replace(/%/g, ""));
+    if (Number.isFinite(num)) {
+      const pct = rawStr.includes("%") || num > 1 ? Math.round(num) : Math.round(num * 100);
+      return `${pct}%`;
+    }
+  }
+  return String(rawVal);
+}
 
 export default function CrmOverrideAlertCard({
   alert,
@@ -9,6 +31,8 @@ export default function CrmOverrideAlertCard({
   busyMode = null,
   feedback = null,
   canAct = true,
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
   onResolve,
 }) {
   const m = alert?.metadata || {};
@@ -23,6 +47,13 @@ export default function CrmOverrideAlertCard({
   const staleStage = m.staleStage || null;
   const supersededEvent = m.event || null;
   const conflict = m.conflict || null;
+  const effCurrency = currencySymbol || m.currencySymbol || alert?.currencySymbol || "£";
+  const effSep = thousandsSeparator || m.thousandsSeparator || alert?.thousandsSeparator || ",";
+  const totalInvoicedRaw = m.totalInvoiced ?? alert?.totalInvoiced;
+  const hasTotalInvoiced = totalInvoicedRaw !== undefined && totalInvoicedRaw !== null && totalInvoicedRaw !== "";
+  const jobRevenueRaw = m.jobRevenue ?? alert?.jobRevenue;
+  const hasJobRevenue = jobRevenueRaw !== undefined && jobRevenueRaw !== null && jobRevenueRaw !== "";
+  const hasStaleRevenueField = staleFields.some((sf) => sf.fieldKey === "revenue");
 
   const isConflict = alertType === "crm_override_conflict";
   const isSuperseded = alertType === "crm_override_superseded";
@@ -61,11 +92,13 @@ export default function CrmOverrideAlertCard({
               <strong>Field:</strong> {supersededEvent.fieldLabel || supersededEvent.fieldKey}
             </div>
             <div>
-              <strong>Previous manual override:</strong> {String(supersededEvent.forcedValue ?? "—")}
+              <strong>Previous manual override:</strong>{" "}
+              {formatOverrideFieldValue(supersededEvent.fieldKey, supersededEvent.forcedValue, effCurrency, effSep)}
             </div>
             <div>
-              <strong>New {crmTool} value:</strong> {String(supersededEvent.newCrmValue ?? "—")} (was{" "}
-              {String(supersededEvent.crmBaselineValue ?? "—")})
+              <strong>New {crmTool} value:</strong>{" "}
+              {formatOverrideFieldValue(supersededEvent.fieldKey, supersededEvent.newCrmValue, effCurrency, effSep)} (was{" "}
+              {formatOverrideFieldValue(supersededEvent.fieldKey, supersededEvent.crmBaselineValue, effCurrency, effSep)})
             </div>
           </div>
         )}
@@ -73,12 +106,8 @@ export default function CrmOverrideAlertCard({
         {isStale && (
           <div
             style={{
-              backgroundColor: "#fffbeb",
-              border: "1px solid #fde68a",
-              borderRadius: "6px",
-              padding: "8px 10px",
               fontSize: "var(--pma-text-sm, 12px)",
-              color: "#78350f",
+              color: "#475569",
               display: "flex",
               flexDirection: "column",
               gap: "3px",
@@ -93,11 +122,30 @@ export default function CrmOverrideAlertCard({
               </div>
             )}
             {staleFields.map((sf) => (
-              <div key={sf.fieldKey}>
-                <strong>{sf.fieldLabel}:</strong> Pulse = {String(sf.forcedValue ?? "—")} vs {crmTool} ={" "}
-                {String(sf.crmBaselineValue ?? "—")} ({sf.daysOverdue}d overdue)
-              </div>
+              <React.Fragment key={sf.fieldKey}>
+                <div>
+                  <strong>{sf.fieldLabel}:</strong> Pulse ={" "}
+                  {formatOverrideFieldValue(sf.fieldKey, sf.forcedValue, effCurrency, effSep)} vs {crmTool} ={" "}
+                  {formatOverrideFieldValue(sf.fieldKey, sf.crmBaselineValue, effCurrency, effSep)} ({sf.daysOverdue}d overdue)
+                </div>
+                {sf.fieldKey === "revenue" && hasTotalInvoiced && (
+                  <div>
+                    <strong>Total invoiced:</strong>{" "}
+                    {formatMoney(totalInvoicedRaw, 2, effCurrency, effSep)}
+                  </div>
+                )}
+              </React.Fragment>
             ))}
+            {!hasStaleRevenueField && hasJobRevenue && (
+              <div>
+                <strong>Revenue:</strong> {formatMoney(jobRevenueRaw, 2, effCurrency, effSep)}
+              </div>
+            )}
+            {!hasStaleRevenueField && hasTotalInvoiced && (
+              <div>
+                <strong>Total invoiced:</strong> {formatMoney(totalInvoicedRaw, 2, effCurrency, effSep)}
+              </div>
+            )}
           </div>
         )}
 

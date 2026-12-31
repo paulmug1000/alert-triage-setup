@@ -27,6 +27,7 @@ import {
   PROACTIVE_TYPE_LABELS,
   KNOWN_PROACTIVE_ALERT_TYPES,
   ADMIN_ONLY_ALERT_TYPES,
+  isRetiredAlertType,
 } from "../utils/helpers.js";
 import {
   buildAlertFingerprint,
@@ -134,6 +135,7 @@ function buildManifestEntries_() {
       supportsSnooze: true,
       supportsIgnore: true,
       adminOnly: ADMIN_ONLY_ALERT_TYPES.has(alertType),
+      retired: isRetiredAlertType(alertType),
     });
   };
   for (const t of ACTIONABLE_ALERT_TYPE_ORDER) add(t, "discrepancy");

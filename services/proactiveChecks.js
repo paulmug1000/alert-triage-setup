@@ -7,6 +7,7 @@ import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proacti
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { loadClientCrmOverrides, wasStageDealFoundAtOverride_ } from "./crmOverridesService.js";
+import { enrichStaleCrmOverrideAlerts } from "./crmOverrideStaleEnrichmentHelper.js";
 import { CRM_OVERRIDE_FIELD_LABELS, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
 import { findPossibleRetainerInvoiceFromEntities_, checkRetainerInvoicesFromEntities_, checkCRMWipeFromEntities_, checkCrmSyncBlockedFromEntities_, checkCrmIllegalDataCorrectionsFromEntities_, checkRevenueMismatchFromEntities_, checkDirectCostsMismatchFromEntities_, checkPipelineConfirmedOverlapFromEntities_, checkRetainerShrinkBlockedFromEntities_, checkUninvoicedNewJobsFromEntities_, checkUninvoicedRevenueFromEntities_, checkDeletedInvoicesFromEntities_, checkJobStructureErrorsFromEntities_, checkDeletedExpensesFromEntities_, checkUnreceivedExpensesFromEntities_, FX_RETAINER_TOLERANCE_PCT, resolveProactiveBaseCurrency_, buildAccountingInvoiceCurrencyIndex_, hasForeignCurrencyRetainerInvoice_, isFutureOrUnstartedDraftRetainerPeriod_, buildCreditNoteAllocationIndex_, resolveEffectiveFixedRetainerChildBuckets_, buildAccountingInvoiceLineItemsIndex_, lookupAccountingInvoiceLineItems_, resolveFixedRetainerChildSchedule_, checkRetainerScheduleAnomaliesFromEntities_, checkSheetBridgeRetainerEditsFromEntities_, checkDuplicateConfirmedJobsFromEntities_ } from "./proactiveEntityChecks.js";
 import { classifyPossibleRetainerInvoiceMatch, buildPossibleRetainerMatchDetailText } from "../utils/retainerPossibleMatchHelpers.js";
@@ -1211,7 +1212,7 @@ export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId,
   return alerts;
 }
 
-export async function checkCrmOverrides_(clientName, masterSheetId, { clientId = null, crmTool = "", nowDate = new Date() } = {}) {
+export async function checkCrmOverrides_(clientName, masterSheetId, { clientId = null, crmTool = "", nowDate = new Date(), relBundle = null } = {}) {
   const out = { conflict: [], superseded: [], stale: [] };
   try {
     let effClientId = clientId;
@@ -1335,6 +1336,7 @@ export async function checkCrmOverrides_(clientName, masterSheetId, { clientId =
             forcedBy: ov.forcedBy || "",
             forcedAt: ov.forcedAt || "",
             graceEndsAt: ov.graceEndsAt || "",
+            discrepancyFirstSeenAt: ov.discrepancyFirstSeenAt || "",
             daysOverdue: daysPast,
             note: ov.note || "",
           });
@@ -1352,6 +1354,7 @@ export async function checkCrmOverrides_(clientName, masterSheetId, { clientId =
             forcedBy: stageOv.forcedBy || "",
             forcedAt: stageOv.forcedAt || "",
             graceEndsAt: stageOv.graceEndsAt || "",
+            discrepancyFirstSeenAt: stageOv.discrepancyFirstSeenAt || "",
             daysOverdue: Math.max(1, Math.floor((nowMs - graceMs) / MS_PER_DAY)),
             note: stageOv.note || "",
           };
@@ -1393,6 +1396,9 @@ export async function checkCrmOverrides_(clientName, masterSheetId, { clientId =
           },
         });
       }
+    }
+    if (out.stale.length > 0) {
+      await enrichStaleCrmOverrideAlerts({ clientId: effClientId, staleAlerts: out.stale, overridesMap, relBundle });
     }
   } catch (err) {
     console.warn(`[checkCrmOverrides_] Warning for ${clientName}:`, err?.message || err);
@@ -2091,37 +2097,42 @@ export async function checkRetainerShrinkBlocked_(clientName, masterSheetId, sha
   try {
     const data = sharedData?.autoLogData || [];
     const WARNING_FRAGMENT = "unable to trim excess child row";
-    const seenRowNums = {};
+    const seenKeys = Object.create(null);
 
     for (let r = 0; r < data.length; r++) {
       const row = data[r];
       const details = String(row[3] || "");
       if (!details.includes(WARNING_FRAGMENT)) continue;
 
-      const rowMatch = details.match(/excess child row\s+(\d+)\s+for/i);
-      const childRowNum = rowMatch ? parseInt(rowMatch[1], 10) : null;
-      if (!childRowNum || seenRowNums[childRowNum]) continue;
-      seenRowNums[childRowNum] = true;
-
-      const jobMatch = details.match(/excess child row\s+\d+\s+for\s+([^.]+?)\s+due to actuals/i);
-      const clientJobStr = jobMatch ? jobMatch[1].trim() : "";
-      let endClientStr = "", jobName = "";
-      if (clientJobStr.includes(" | ")) {
-        endClientStr = clientJobStr.slice(0, clientJobStr.indexOf(" | ")).trim();
-        jobName = clientJobStr.slice(clientJobStr.indexOf(" | ") + 3).trim();
-      } else { jobName = clientJobStr; }
-
       const timestamp = row[0];
       const tsStr = timestamp instanceof Date ? timestamp.toISOString() : String(timestamp || "");
 
-      alerts.push({
-        alertType: "retainer_shrink_blocked",
-        alertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}|row${childRowNum}${tsStr ? `|${tsStr}` : ""}`,
-        legacyAlertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}|row${childRowNum}`,
-        heading: "Retainer billing entry blocked from trimming - manual review needed",
-        detail: `Retainer contract shrunk but the system was unable to automatically trim a scheduled retainer billing entry because it contains actuals (expenses or invoices already recorded).\nJob: ${clientJobStr || clientName}.\nThis entry falls outside the new contract period and cannot be removed automatically.\nAction required: manually review this entry in confirmed jobs and decide whether to keep, adjust, or remove it.\nFirst detected: ${tsStr ? tsStr.slice(0, 10) : "(unknown date)"}.`,
-        jobName, endClientName: endClientStr, childRowNum, clientJobStr, timestamp: tsStr, confirmedRow: childRowNum,
-      });
+      for (const line of details.split(/\r?\n/)) {
+        const lineMatch = line.match(/unable to trim excess child row(?:\s+(\d+))?\s+for\s+(.+?)\s+due to actuals/i);
+        if (!lineMatch) continue;
+        const childRowNum = lineMatch[1] ? parseInt(lineMatch[1], 10) : null;
+        const clientJobStr = lineMatch[2].trim();
+        let endClientStr = "", jobName = "";
+        if (clientJobStr.includes(" | ")) {
+          endClientStr = clientJobStr.slice(0, clientJobStr.indexOf(" | ")).trim();
+          jobName = clientJobStr.slice(clientJobStr.indexOf(" | ") + 3).trim();
+        } else { jobName = clientJobStr; }
+
+        const dedupeKey = childRowNum ? `row:${childRowNum}` : `job:${endClientStr.toLowerCase()}|${(jobName || clientJobStr).toLowerCase()}`;
+        if (seenKeys[dedupeKey]) continue;
+        seenKeys[dedupeKey] = true;
+
+        const rowPart = childRowNum ? `|row${childRowNum}` : "";
+        alerts.push({
+          alertType: "retainer_shrink_blocked",
+          alertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}${rowPart}${tsStr ? `|${tsStr}` : ""}`,
+          legacyAlertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}${rowPart}`,
+          heading: "Retainer billing entry blocked from trimming - manual review needed",
+          detail: `Retainer contract shrunk but the system was unable to automatically trim a scheduled retainer billing entry because it contains actuals (expenses or invoices already recorded).\nJob: ${clientJobStr || clientName}.\nThis entry falls outside the new contract period and cannot be removed automatically.\nAction required: manually review this entry in confirmed jobs and decide whether to keep, adjust, or remove it.\nFirst detected: ${tsStr ? tsStr.slice(0, 10) : "(unknown date)"}.`,
+          jobName, endClientName: endClientStr, childRowNum, clientJobStr, timestamp: tsStr,
+          ...(childRowNum ? { confirmedRow: childRowNum } : {}),
+        });
+      }
     }
   } catch (e) { }
   return alerts;

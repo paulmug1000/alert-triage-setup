@@ -1801,7 +1801,7 @@ export async function runRelationalProactiveChecksForClient(
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
     hasCRM ? checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     hasCRM ? checkCrmIllegalDataCorrections_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
-    hasCRM ? checkCrmOverrides_(clientName, masterSheetId, { clientId: ctx?.clientId, crmTool: relBundle?.tenantKeyInfo?.crm_tool || "" }) : Promise.resolve({ conflict: [], superseded: [], stale: [] }),
+    hasCRM ? checkCrmOverrides_(clientName, masterSheetId, { clientId: ctx?.clientId, crmTool: relBundle?.tenantKeyInfo?.crm_tool || "", relBundle }) : Promise.resolve({ conflict: [], superseded: [], stale: [] }),
     checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     hasCRM ? checkCRMWipe_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     checkRevenueMismatch_(clientName, clientSheetId, sharedData),

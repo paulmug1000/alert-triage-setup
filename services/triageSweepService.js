@@ -10,7 +10,7 @@ import { parseAutoLogTimestampMs_ } from "./proactiveChecks.js";
 import { checkAllGASLocks, setCRMMode, buildInvFromAppMetaMap, lookupInvFromAppMeta, matchInvoiceRowByNumberAndRule, normalizeAccountingInvoiceDbRow } from "./sharedHelpers.js";
 import { redisClient } from "./redisClient.js";
 import { logPrecomputeRun } from "./systemLogs.js";
-import { matchesClientName, isPipelineJobSuppressed, hasActiveCrmIntegration, resolveCanonicalOAuthHost, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, normalizeAlertNotesFromSnapshot } from "../utils/helpers.js";
+import { matchesClientName, isPipelineJobSuppressed, hasActiveCrmIntegration, resolveCanonicalOAuthHost, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, normalizeAlertNotesFromSnapshot, isRetiredAlertType, detectCrmCopiedDeleteSourceTab } from "../utils/helpers.js";
 import { safeCompareSecret } from "./authService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { toSerialOrNull, edateSerial } from "./utils/sheetPrimitives.js";
@@ -3002,7 +3002,9 @@ export async function handleStorePrecomputed(req, res, sheets) {
 
       if (newAlertsFromMemory.length > 0 || newNoActionFromMemory.length > 0 || newProactiveFromMemory.length > 0) {
         finalAlerts = [...mergedAlerts, ...newAlertsFromMemory];
-        finalNoActionAlerts = [...mergedNoActionAlerts, ...newNoActionFromMemory];
+        finalNoActionAlerts = [...mergedNoActionAlerts, ...newNoActionFromMemory].filter(
+          (na) => !isRetiredAlertType(na?.flagType || na?.alertType)
+        );
 
         // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
         const completedRevenueKeys = new Set(
@@ -3102,6 +3104,17 @@ export async function handleStorePrecomputed(req, res, sheets) {
           if (k && fKey) {
             if (!storeCountsByClient[k]) storeCountsByClient[k] = {};
             storeCountsByClient[k][fKey] = (storeCountsByClient[k][fKey] || 0) + 1;
+            if (fKey === "crmCopiedConfDelete") {
+              if (!storeCrmSubTypesByClient[k]) storeCrmSubTypesByClient[k] = {};
+              if (!storeCrmSubTypesByClient[k].crmCopiedConfDelete) {
+                storeCrmSubTypesByClient[k].crmCopiedConfDelete = { confirmedRemoved: 0, pipelineRemoved: 0 };
+              }
+              if (detectCrmCopiedDeleteSourceTab(na) === "Pipeline") {
+                storeCrmSubTypesByClient[k].crmCopiedConfDelete.pipelineRemoved += 1;
+              } else {
+                storeCrmSubTypesByClient[k].crmCopiedConfDelete.confirmedRemoved += 1;
+              }
+            }
           }
         }
         finalClientsWithFlags = finalClientsWithFlags.map(c => ({

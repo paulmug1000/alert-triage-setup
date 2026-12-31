@@ -27,6 +27,7 @@ import {
   normalizeOverrideProjectCode,
 } from "../utils/crmSyncPermissions.js";
 import { toSheetDateFormat, isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE } from "../utils/helpers.js";
+import { lookupEarliestCrmDiscrepancyFirstSeen } from "./crmOverrideStaleEnrichmentHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/crmOverridesService.js must never run in browser code.");
@@ -449,6 +450,16 @@ export async function recordCrmFieldOverrides({
   const graceEndsAt = addDaysIso_(nowDate, graceDays);
   const cleanNote = sanitizeNoteText_(note);
   const nextFieldOverrides = safeObj_(existing?.field_overrides);
+  const discrLookup = await lookupEarliestCrmDiscrepancyFirstSeen({
+    supabase: sb,
+    clientId,
+    jobIds: job?.id ? [job.id] : [],
+    projectCodesNorm: [codeNorm],
+  });
+  const matchedDiscrFirstSeen =
+    (job?.id ? discrLookup.byJobId.get(String(job.id)) : "") ||
+    discrLookup.byCodeNorm.get(codeNorm) ||
+    "";
 
   for (const [fKey, forcedRaw] of entries) {
     const prevOv = nextFieldOverrides[fKey];
@@ -470,6 +481,8 @@ export async function recordCrmFieldOverrides({
       forcedByRole: String(userRole || "").slice(0, 40),
       forcedAt: nowIso,
       graceEndsAt,
+      discrepancyFirstSeenAt: matchedDiscrFirstSeen || prevOv?.discrepancyFirstSeenAt || nowIso,
+      hasPriorDiscrepancyAlert: Boolean(matchedDiscrFirstSeen || prevOv?.hasPriorDiscrepancyAlert),
       note: cleanNote || prevOv?.note || "",
     };
   }
@@ -546,6 +559,16 @@ export async function recordCrmStageOverride({
   const nowIso = (nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date()).toISOString();
   const graceEndsAt = addDaysIso_(nowDate, graceDays);
   const cleanNote = sanitizeNoteText_(note);
+  const discrLookup = await lookupEarliestCrmDiscrepancyFirstSeen({
+    supabase: sb,
+    clientId,
+    jobIds: job?.id ? [job.id] : [],
+    projectCodesNorm: [codeNorm],
+  });
+  const matchedDiscrFirstSeen =
+    (job?.id ? discrLookup.byJobId.get(String(job.id)) : "") ||
+    discrLookup.byCodeNorm.get(codeNorm) ||
+    "";
 
   const nextFieldOverrides = safeObj_(existing?.field_overrides);
   if (cleanStage === "confirmed" && nextFieldOverrides.likelihood) {
@@ -563,6 +586,8 @@ export async function recordCrmStageOverride({
     forcedByRole: String(userRole || "").slice(0, 40),
     forcedAt: nowIso,
     graceEndsAt,
+    discrepancyFirstSeenAt: matchedDiscrFirstSeen || existing?.stage_override?.discrepancyFirstSeenAt || nowIso,
+    hasPriorDiscrepancyAlert: Boolean(matchedDiscrFirstSeen || existing?.stage_override?.hasPriorDiscrepancyAlert),
     note: cleanNote,
   };
 

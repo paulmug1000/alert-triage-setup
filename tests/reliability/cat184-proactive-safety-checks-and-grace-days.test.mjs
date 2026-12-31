@@ -173,10 +173,10 @@ test("Cat184.2: Static wiring checks for UI grace setting, PlaceInvoiceModal cre
   assert.ok(triageApi.includes('action === "quick_adjust_outgoings_gap"'));
 
   const settingsView = fs.readFileSync(
-    path.join(process.cwd(), "components/SettingsView.jsx"),
+    path.join(process.cwd(), "config/pmaAlertDefinitionsCatalog.js"),
     "utf8"
   );
-  assert.ok(settingsView.includes('name: "Stale placeholder expenses"'));
+  assert.ok(settingsView.includes('"Stale placeholder expenses"'));
   assert.ok(!settingsView.includes("Stale UNRECON-GAP expenses"));
 });
 

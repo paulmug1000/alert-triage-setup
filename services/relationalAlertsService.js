@@ -39,7 +39,7 @@ import {
   extractCrmComparisonSnapshot,
   normaliseForFingerprint,
 } from "./alertFingerprint.js";
-import { isActiveClientRow, matchesClientName, isAutoLogTimestampNewer } from "../utils/helpers.js";
+import { isActiveClientRow, matchesClientName, isAutoLogTimestampNewer, isRetiredAlertType } from "../utils/helpers.js";
 import { buildPayrollOverrideSignature, computeStandingFutureSheetOverrideMap } from "../utils/salariesPeriodUtils.js";
 import { readEntityMetaField } from "./phase12SchemaStatus.js";
 
@@ -1828,8 +1828,19 @@ export async function reconcileClientPulseAlerts(
     }
   }
 
-  // 2b. Auto-resolve skipped-duplicate crmCopiedConfChecked rows (matches triageSweepService.js)
+  // 2b. Auto-resolve skipped-duplicate crmCopiedConfChecked rows & retired alert types (matches triageSweepService.js)
   for (const row of existingRows) {
+    if (
+      (row.status === "active" || row.status === "pending_automation") &&
+      isRetiredAlertType(row.alert_type)
+    ) {
+      row.status = "auto_resolved";
+      row.auto_resolved_reason = "Alert type retired";
+      row.last_rechecked_at = nowIso;
+      toUpsert.push(row);
+      resolvedCount.autoResolved++;
+      continue;
+    }
     if (
       row.alert_type === "crmCopiedConfChecked" &&
       (row.status === "active" || row.status === "pending_automation") &&

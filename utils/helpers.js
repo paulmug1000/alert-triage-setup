@@ -6,6 +6,26 @@ import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms } from "./s
 export { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms };
 import { isNoEndDateSentinel, parseSheetDate, toSheetDateFormat } from "./helpersJobsAndAlerts.js";
 import { resolveEffectiveRetainerMatchCase } from "./retainerPossibleMatchHelpers.js";
+import {
+  RETIRED_ALERT_TYPES,
+  isRetiredAlertType,
+  CRM_DEMOTED_TO_PIPELINE_LABEL,
+  CRM_CONFIRMED_REMOVED_LABEL,
+  CRM_PIPELINE_REMOVED_LABEL,
+  CRM_MIXED_REMOVED_LABEL,
+  detectCrmCopiedDeleteSourceTab,
+  resolveCrmCopiedDeleteLabel,
+} from "./alertRetirementAndLabels.js";
+export {
+  RETIRED_ALERT_TYPES,
+  isRetiredAlertType,
+  CRM_DEMOTED_TO_PIPELINE_LABEL,
+  CRM_CONFIRMED_REMOVED_LABEL,
+  CRM_PIPELINE_REMOVED_LABEL,
+  CRM_MIXED_REMOVED_LABEL,
+  detectCrmCopiedDeleteSourceTab,
+  resolveCrmCopiedDeleteLabel,
+};
 
 import { redactBelowOperatingProfitForRestrictedUser } from "./corpTaxCalcHelper.js";
 import { isSupportedAccountingTool } from "./accountingProviderRegistry.js";
@@ -2216,6 +2236,7 @@ export const getFlagName = (flagKey, alertOrSubType = null) => {
   if (flagKey === "invoiceDashboardDiscr" && alertOrSubType && typeof alertOrSubType === "object" && isCreditNoteAlert(alertOrSubType)) {
     return "Credit note discrepancy";
   }
+  if (flagKey === "crmCopiedConfDelete") return resolveCrmCopiedDeleteLabel(alertOrSubType);
   if ((flagKey === "crmPipeAppDiscr" || flagKey === "crmConfAppDiscr") && alertOrSubType) {
     const tab = flagKey === "crmPipeAppDiscr" ? "Pipeline" : "Confirmed";
     if (typeof alertOrSubType === "string") {
@@ -2243,8 +2264,8 @@ export const getFlagName = (flagKey, alertOrSubType = null) => {
     "crmConfDashDiscr": "Job discrepancy - Pulse-CRM (Confirmed)",
     "crmConfAppDiscr": "Job discrepancy - in Pulse but not in CRM (Confirmed)",
     "crmCopiedConfChecked": "Pipeline job promoted to confirmed",
-    "crmCopiedConfUnchecked": "CRM copied to conf box UNchecked",
-    "crmCopiedConfDelete": "CRM copied to conf box DELETE",
+    "crmCopiedConfUnchecked": CRM_DEMOTED_TO_PIPELINE_LABEL,
+    "crmCopiedConfDelete": CRM_CONFIRMED_REMOVED_LABEL,
     "retainerInvoicesCreated": "Retainer invoices created",
     "retainerInvoicesDeleted": "Retainer invoices deleted",
     "contractorsDashboardDiscr": "Contractors discrepancies",
@@ -3263,7 +3284,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         job: m[2] ? m[2].trim() : "",
         projectCode: m[3] ? m[3].trim() : "",
         pipelineRow: m[4] ? parseInt(m[4], 10) : null,
-        highlight: "Copied status reverted back from Yes to No by CRM source."
+        highlight: `${CRM_DEMOTED_TO_PIPELINE_LABEL}.`
       };
     }
     const upd = clean.match(/(?:Updated\s+Pipeline:|\[Pipeline\]\s*Updated:)\s*Row\s*(\d+),\s*([^|]+)\|\s*([\s\S]+)$/i);
@@ -3285,7 +3306,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         job: rawJob,
         projectCode,
         pipelineRow: upd[1] ? parseInt(upd[1], 10) : null,
-        highlight: "Copied status changed from Yes to No on pipeline job."
+        highlight: `${CRM_DEMOTED_TO_PIPELINE_LABEL}.`
       };
     }
   }
@@ -3301,22 +3322,19 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         client: (hasPipe ? mPipe[2] : mPipe[3]).trim(),
         job: hasPipe ? mPipe[3].trim() : "",
         projectCode: mPipe[4] ? mPipe[4].trim() : "",
-        highlight: "Pipeline job auto-removed because deal is no longer in CRM."
+        highlight: `${CRM_PIPELINE_REMOVED_LABEL}.`
       };
     }
     const mId = clean.match(/(?:\[Confirmed\]\s*Deleted Job(?:\s*\(Missing from CRM\))?:|Deleted Confirmed Job:)\s*(?:Row\s*(\d+),\s*)?(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\)/i);
     if (mId) {
       const hasPipe = Boolean(mId[2]);
-      const isMissingFromCrm = /\(Missing from CRM\)/i.test(clean);
       return {
         tab: "Confirmed",
         confirmedRow: mId[1] ? parseInt(mId[1], 10) : null,
         client: (hasPipe ? mId[2] : mId[3]).trim(),
         job: hasPipe ? mId[3].trim() : "",
         projectCode: mId[4] ? mId[4].trim() : "",
-        highlight: isMissingFromCrm
-          ? "Confirmed job auto-removed because deal is no longer in CRM."
-          : "Confirmed job removed because CRM deal was deleted or moved."
+        highlight: `${CRM_CONFIRMED_REMOVED_LABEL}.`
       };
     }
     const m = clean.match(/Deleted Confirmed Job:\s*(?:Row\s*(\d+),\s*)?([^|]+)\|\s*([^[\n]+)(?:\s*\[([^\]]+)\])?/i);
@@ -3327,7 +3345,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         client: m[2] ? m[2].trim() : "",
         job: m[3] ? m[3].trim() : "",
         projectCode: m[4] ? m[4].trim() : "",
-        highlight: "Confirmed job removed because CRM deal was deleted or moved."
+        highlight: `${CRM_CONFIRMED_REMOVED_LABEL}.`
       };
     }
   }
@@ -3377,8 +3395,8 @@ export function parseInfoAlertDetail(flagType, detail = "") {
 
   const DEFAULT_INFO_HIGHLIGHTS = {
     crmCopiedConfChecked: "Pipeline job promoted to confirmed jobs.",
-    crmCopiedConfUnchecked: "Copied status reverted back from Yes to No by CRM source.",
-    crmCopiedConfDelete: "Confirmed job removed because CRM deal was deleted or moved.",
+    crmCopiedConfUnchecked: `${CRM_DEMOTED_TO_PIPELINE_LABEL}.`,
+    crmCopiedConfDelete: `${CRM_CONFIRMED_REMOVED_LABEL}.`,
     retainerInvoicesCreated: "Added future monthly billing periods for retainer contract.",
     retainerInvoicesDeleted: "Trimmed excess billing periods after retainer contract end date.",
     expenseAdded: "New expense entry created in Pulse.",

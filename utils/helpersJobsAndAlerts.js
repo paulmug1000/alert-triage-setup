@@ -3,7 +3,7 @@
 import { NO_END_DATE_SHEET_VALUE, NO_END_DATE_DISPLAY_LABEL, isNoEndDateSentinel } from "./noEndDateHelpers.js";
 export { NO_END_DATE_SHEET_VALUE, NO_END_DATE_DISPLAY_LABEL, isNoEndDateSentinel };
 import { redactBelowOperatingProfitForRestrictedUser } from "./corpTaxCalcHelper.js";
-import { ADMIN_ONLY_FLAG_KEYS, MAX_VALID_DATE_YEAR, MIN_VALID_DATE_YEAR, PROACTIVE_TYPE_LABELS, buildValidatedDate_, filterAnalysisResultsForAlert, getFlagName, isCrmDeal, isPlaceholderExpense, isPlaceholderInvoice, isValidDateInputValue, parseDirectCostsMismatchDetail, parseInfoAlertDetail, parseRevenueMismatchDetail, parseStaleExpenseDetail, parseUnreceivedExpensesDetail, resolveInfoAlertClientJob, sanitizeFormulaInput, sanitizeSpreadsheetTerms, stripRowInfo, stripSheetTextEscape } from "./helpers.js";
+import { ADMIN_ONLY_FLAG_KEYS, MAX_VALID_DATE_YEAR, MIN_VALID_DATE_YEAR, PROACTIVE_TYPE_LABELS, buildValidatedDate_, filterAnalysisResultsForAlert, getFlagName, isCrmDeal, isPlaceholderExpense, isPlaceholderInvoice, isRetiredAlertType, isValidDateInputValue, parseDirectCostsMismatchDetail, parseInfoAlertDetail, parseRevenueMismatchDetail, parseStaleExpenseDetail, parseUnreceivedExpensesDetail, resolveInfoAlertClientJob, sanitizeFormulaInput, sanitizeSpreadsheetTerms, stripRowInfo, stripSheetTextEscape } from "./helpers.js";
 
 export function validateDateRange(startVal, endVal, { allowNoEndDate = false, requireStart = false, requireEnd = false } = {}) {
   const startEmpty = startVal === undefined || startVal === null || String(startVal).trim() === "";
@@ -2877,6 +2877,7 @@ export function computeClientVisibleAlertCount(
   let clientTotal = 0;
   for (const [flagKey, isSet] of Object.entries(client.flags || {})) {
     if (!isSet) continue;
+    if (isRetiredAlertType(flagKey)) continue;
     if (!isAdmin && adminOnlyFlagKeys?.has?.(flagKey)) continue;
     let count = client.alertCounts?.[flagKey] || 0;
     if (ACTIONABLE_CLIENT_ALERT_KEYS.has(flagKey)) {

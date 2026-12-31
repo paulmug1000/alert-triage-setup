@@ -17,6 +17,7 @@ import {
   KNOWN_PROACTIVE_ALERT_TYPES,
   getAlertPriorityTier,
   sanitizeSpreadsheetTerms,
+  isRetiredAlertType,
 } from "../utils/helpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import {
@@ -108,6 +109,7 @@ export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excluded
   const candidates = [];
   for (const r of memoryRows || []) {
     if (!r || r.status !== "cached") continue;
+    if (isRetiredAlertType(r.alertType || r.flagType)) continue;
     const cNameNorm = String(r.clientName || "").trim().toLowerCase();
     if (cNameNorm && excludedClientNamesSet.has(cNameNorm)) continue;
 
@@ -519,6 +521,7 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       return true;
     };
     const isNoActionActiveInMemory = (na) => {
+      if (isRetiredAlertType(na?.flagType || na?.alertType)) return false;
       if (na?.flagType === "expenseUnreconGaps") {
         const detail = String(na.flagDetail || na.alertSummary || "");
         if (detail.includes("Manual Gap") || detail.includes("Placeholder Gap")) return false;

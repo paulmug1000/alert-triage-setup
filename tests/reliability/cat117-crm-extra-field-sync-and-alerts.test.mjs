@@ -2139,7 +2139,7 @@ test("Cat117.17 (Phase 2 follow-up): CRM missingInCrm Auto-remove from Pulse & a
   const parsedPipeDel = parseInfoAlertDetail("crmCopiedConfDelete", pipeDelLine);
   assert.equal(parsedPipeDel.tab, "Pipeline");
   assert.equal(parsedPipeDel.projectCode, "GONE-PIPE-1");
-  assert.match(parsedPipeDel.highlight, /Pipeline job auto-removed/i);
+  assert.match(parsedPipeDel.highlight, /Pipeline job automatically removed via CRM sync/i);
 
   const { req: reqAn, res: resAn } = createMockReqRes({
     method: "POST",

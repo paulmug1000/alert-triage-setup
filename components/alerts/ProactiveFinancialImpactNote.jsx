@@ -2,15 +2,12 @@ import React from "react";
 import { buildProactiveFinancialImpactNote } from "../../utils/proactiveFinancialImpact";
 
 /**
- * Compact plain-English callout rendered on financial proactive alert cards
- * explaining whether P&L revenue/profit and cashflow are currently recognised
- * correctly, overstated, understated, ignored, or double-counted.
+ * Calm, plain-English callout rendered on financial proactive alert cards
+ * summarising how P&L revenue, profit, and cashflow are currently affected.
  */
 export default function ProactiveFinancialImpactNote({ alert }) {
   const note = buildProactiveFinancialImpactNote(alert);
   if (!note) return null;
-
-  const isWarning = note.severity === "warning";
 
   return (
     <div
@@ -20,21 +17,20 @@ export default function ProactiveFinancialImpactNote({ alert }) {
         marginBottom: "2px",
         padding: "7px 10px",
         borderRadius: "6px",
-        backgroundColor: isWarning ? "#fffbeb" : "#f0f9ff",
-        border: `1px solid ${isWarning ? "#fde68a" : "#bae6fd"}`,
-        borderLeft: `3px solid ${isWarning ? "#d97706" : "#0284c7"}`,
+        backgroundColor: "#ffffff",
+        border: "1px solid #e2e8f0",
         fontSize: "var(--pma-text-xs, 11.5px)",
         lineHeight: "1.45",
-        color: isWarning ? "#78350f" : "#0c4a6e",
+        color: "#475569",
         display: "flex",
         flexDirection: "column",
-        gap: "2px",
+        gap: "1px",
       }}
     >
       <div
         style={{
-          fontWeight: "700",
-          color: isWarning ? "#92400e" : "#075985",
+          fontWeight: "600",
+          color: "#334155",
         }}
       >
         {note.headline}

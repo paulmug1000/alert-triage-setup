@@ -158,8 +158,18 @@ export function isJobCostingFormulaColumnFormula_(colLetters, formulaStr, tabNam
   }
   if (up === "K") return isOverridableJobCostingDefaultFormula_("Confirmed", 10, f, true);
   if (up === "M") return /^=\s*\$?(?:AG|I)\$?\d+\s*\/\s*KeyInfo!\$?D\$?12\s*$/i.test(f);
-  if (up === "N") return /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f);
-  if (up === "O") return /^=\s*\$?N\$?\d+\s*-\s*\$?K\$?\d+\s*$/i.test(f);
+  if (up === "N") {
+    return (
+      /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f) ||
+      /^=\s*IF\s*\(\s*OR\s*\(\s*\$?AG\$?\d+\s*=\s*""\s*,\s*KeyInfo!\$?D\$?12\s*=\s*0\s*\)\s*,\s*""\s*,\s*\$?AG\$?\d+\s*\*\s*KeyInfo!\$?D\$?12\s*\)\s*$/i.test(f)
+    );
+  }
+  if (up === "O") {
+    return (
+      /^=\s*\$?N\$?\d+\s*-\s*\$?K\$?\d+\s*$/i.test(f) ||
+      /^=\s*IF\s*\(\s*AND\s*\(\s*\$?N\$?\d+\s*=\s*""\s*,\s*\$?K\$?\d+\s*=\s*""\s*\)\s*,\s*""\s*,\s*N\s*\(\s*\$?N\$?\d+\s*\)\s*-\s*N\s*\(\s*\$?K\$?\d+\s*\)\s*\)\s*$/i.test(f)
+    );
+  }
   if (up === "AO") return /^=\s*if\s*\(\s*\$?AL\$?\d+\s*>\s*\$?AM\$?\d+/i.test(f);
   return false;
 }

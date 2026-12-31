@@ -537,6 +537,16 @@ export async function verifyInboundBridgePersistenceDirect({
       item.tabName === "Outgoings" && noteChanges.some((nChg) => nChg.row0 >= 12 && nChg.row0 <= 110)
         ? freshTabs.OutgNotes || null
         : null;
+    const tabHeaderRow =
+      (Array.isArray(freshSupaRec?.values_grid?.[0]) && freshSupaRec.values_grid[0].length > 0
+        ? freshSupaRec.values_grid[0]
+        : null) ||
+      (Array.isArray(item.merge?.mergedValues?.[0]) && item.merge.mergedValues[0].length > 0
+        ? item.merge.mergedValues[0]
+        : null) ||
+      (Array.isArray(item.sheetTab?.values?.[0]) && item.sheetTab.values[0].length > 0
+        ? item.sheetTab.values[0]
+        : []);
 
     for (const chg of cellChanges) {
       const actualVal = freshSupaRec?.values_grid?.[chg.row0]?.[chg.col0] ?? "";
@@ -549,10 +559,13 @@ export async function verifyInboundBridgePersistenceDirect({
 
       const mergedIsFormula = typeof mergedForm === "string" && mergedForm.trim().startsWith("=");
       const actualIsFormula = typeof actualForm === "string" && actualForm.trim().startsWith("=");
+      const isEditablePos = isCellInEditableBridgePosition(item.tabName, chg.row0, chg.col0, {
+        headerRow: tabHeaderRow,
+      });
       if (
         !mergedIsFormula &&
         actualIsFormula &&
-        isCellInEditableBridgePosition(item.tabName, chg.row0, chg.col0) &&
+        isEditablePos &&
         !(item.tabName === "Cash" && isCanonicalCashBlueprintFormula(actualForm, chg.row0 + 1))
       ) {
         throw new Error(
@@ -579,7 +592,7 @@ export async function verifyInboundBridgePersistenceDirect({
           ((item.tabName === "Outgoings" && chg.col0 === 4 && (actualVal === 1 || actualVal === 0)) ||
             (item.tabName === "Budget" && (chg.col0 === 1 || chg.col0 === 4) && (actualVal === 1 || actualVal === 0))));
 
-      if (!matchesValue && !matchesFormula && !isClearedRowTemplateDefault) {
+      if (!matchesValue && !matchesFormula && !isClearedRowTemplateDefault && !(actualIsFormula && !isEditablePos)) {
         throw new Error(
           `[clientSheetBridge] Inbound persistence verification failed for ${ctx.clientName} on ${item.tabName}!${chg.cellA1}: expected ${JSON.stringify(expectedVal)}, got ${JSON.stringify(actualVal)}. Aborting baseline update to protect Google Sheet edits.`
         );

@@ -23,7 +23,7 @@ import { isJobTabRowOccupied, parseNotesByRowCol_ } from "./relationalJobsServic
 import { isJobCostingStyle, toSheetDateFormat, parseSheetDate, isPlaceholderInvoice } from "../utils/helpers.js";
 import { BRIDGE_RELATIONAL_SYNC_TABLES } from "./relationalDomainTables.js";
 import { formulaRefsExternalOrCustomTab_, isOverridableJobCostingDefaultFormula_, NON_JOB_FORMULA_OVERRIDE_TABS } from "./formulaOverrideHelper.js";
-import { isWave10DualDirectCostsHeader } from "./sheetBridge/wave10SheetFormulas.js";
+import { buildWave10JobRowFormulas, isWave10DualDirectCostsHeader } from "./sheetBridge/wave10SheetFormulas.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
 import { colIdxForMonth36 } from "./calcEngine/outgoingsCalc.js";
 import { isBudgetSalaryTemplateFormula } from "../utils/budgetCalcHelper.js";
@@ -1568,9 +1568,13 @@ export function computeThreeWayTabMerge({
     (Array.isArray(sheetValues?.[0]) && sheetValues[0].length > 0 ? sheetValues[0] : null) ||
     supaValues?.[0] ||
     [];
+  const isWave10DualDirectCosts =
+    tabName === "Confirmed" || tabName === "Pipeline"
+      ? (isWave10DualDirectCostsHeader(headerRow) || isWave10DualDirectCostsHeader(supaValues?.[0]))
+      : false;
   const isJobCosting =
     tabName === "Confirmed" || tabName === "Pipeline"
-      ? (isJobCostingStyle({ headers: headerRow }) || isWave10DualDirectCostsHeader(headerRow))
+      ? (isJobCostingStyle({ headers: headerRow }) || isWave10DualDirectCosts)
       : false;
 
   const maxRows = Math.max(baselineValues.length, sheetValues.length, supaValues.length);
@@ -1598,7 +1602,7 @@ export function computeThreeWayTabMerge({
     : { canonicalBwTemplate: null, canonicalDcTemplate: null };
   const jobTabTemplateColsPresent = new Set();
   if (isJobsTab && Array.isArray(sheetFormulas)) {
-    const candidateCols = [12, 13, 14, 33, 40, 74, 106];
+    const candidateCols = isWave10DualDirectCosts ? [13, 14, 33, 40, 74, 106] : [12, 13, 14, 33, 40, 74, 106];
     for (let sr = 1; sr < sheetFormulas.length; sr++) {
       const fRow = sheetFormulas[sr];
       if (!Array.isArray(fRow)) continue;
@@ -1857,6 +1861,13 @@ export function computeThreeWayTabMerge({
             canonicalNonEditableFormula = jobCanonicalTemplates.canonicalDcTemplate
               ? rewriteRow2TemplateFormula_(jobCanonicalTemplates.canonicalDcTemplate.formula, r1, jobCanonicalTemplates.canonicalDcTemplate.row1)
               : defaultDcFormulaForRow_(r1);
+          } else if (isWave10DualDirectCosts) {
+            const wf = buildWave10JobRowFormulas(r1);
+            if (c === 13) canonicalNonEditableFormula = wf.equivContractorFormula;
+            else if (c === 14) canonicalNonEditableFormula = wf.contractorCheckFormula;
+            else if (c === 33 && !isLegacyStaticJobCostingDcRow && Math.abs(supaDcNum - rowKqSum) <= 0.01) {
+              canonicalNonEditableFormula = wf.totalDirectCostsFormula;
+            }
           } else if (isJobCosting) {
             if (c === 12) canonicalNonEditableFormula = `=AG${r1}/KeyInfo!$D$12`;
             else if (c === 13) canonicalNonEditableFormula = `=M${r1}*KeyInfo!$D$13`;
@@ -2183,6 +2194,7 @@ export function computeThreeWayTabMerge({
 
       const isBrokenJcContractorDependency =
         tabName === "Confirmed" &&
+        !isWave10DualDirectCosts &&
         isJobCosting &&
         c === 10 &&
         isSheetFormula &&

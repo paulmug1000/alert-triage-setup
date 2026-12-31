@@ -3443,26 +3443,6 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     }
   }
 
-  const periodIdByJobIdx = new Map();
-  const desiredPeriodLayoutMeta = [];
-  if (desiredPeriods.length > 0) {
-    const periodPayloads = desiredPeriods.map(({ _tabName, _parentRow, ...rest }) => rest);
-    for (let i = 0; i < periodPayloads.length; i += 200) {
-      const { data: upPeriods, error: pErr } = await supabase
-        .from("pulse_retainer_periods")
-        .upsert(periodPayloads.slice(i, i + 200), { onConflict: "job_id,period_index" })
-        .select("id, job_id, period_index, tab_type, metadata");
-      if (pErr) {
-        throw new Error(`Failed upserting pulse_retainer_periods (${ctx.clientName}): ${pErr.message}`);
-      }
-      if (Array.isArray(upPeriods)) {
-        for (const r of upPeriods) {
-          periodIdByJobIdx.set(`${r.job_id}:${r.period_index}`, r.id);
-          desiredPeriodLayoutMeta.push(r);
-        }
-      }
-    }
-  }
   const desiredPeriodKeys = new Set(desiredPeriods.map((p) => `${p.job_id}:${p.period_index}`));
   const obsoletePeriodIds = (existingPeriods || [])
     .filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`))
@@ -3472,8 +3452,48 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       .from("pulse_retainer_periods")
       .delete()
       .in("id", obsoletePeriodIds.slice(i, i + 200));
-    if (delPerErr) {
-      throw new Error(`Failed deleting obsolete pulse_retainer_periods (${ctx.clientName}): ${delPerErr.message}`);
+    if (delPerErr) throw new Error(`Failed deleting obsolete pulse_retainer_periods (${ctx.clientName}): ${delPerErr.message}`);
+  }
+  // Clear colliding non-empty period_ym on surviving shifted rows before upserting (uq_pulse_retainer_periods_job_ym)
+  const desiredIdxByJobYm = new Map();
+  for (const p of desiredPeriods) {
+    const ym = String(p.period_ym || "").trim();
+    if (ym) desiredIdxByJobYm.set(`${p.job_id}::${ym}`, Number(p.period_index));
+  }
+  const collidingSurvivingPeriodIds = (existingPeriods || [])
+    .filter((ep) => {
+      if (!desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`)) return false;
+      const epYm = String(ep.period_ym || "").trim();
+      if (!epYm) return false;
+      const targetIdx = desiredIdxByJobYm.get(`${ep.job_id}::${epYm}`);
+      return targetIdx !== undefined && targetIdx !== Number(ep.period_index);
+    })
+    .map((ep) => ep.id);
+  for (let i = 0; i < collidingSurvivingPeriodIds.length; i += 200) {
+    const { error: clrYmErr } = await supabase
+      .from("pulse_retainer_periods")
+      .update({ period_ym: "" })
+      .eq("client_id", ctx.clientId)
+      .in("id", collidingSurvivingPeriodIds.slice(i, i + 200));
+    if (clrYmErr) throw new Error(`Failed clearing shifted pulse_retainer_periods period_ym (${ctx.clientName}): ${clrYmErr.message}`);
+  }
+
+  const periodIdByJobIdx = new Map();
+  const desiredPeriodLayoutMeta = [];
+  if (desiredPeriods.length > 0) {
+    const periodPayloads = desiredPeriods.map(({ _tabName, _parentRow, ...rest }) => rest);
+    for (let i = 0; i < periodPayloads.length; i += 200) {
+      const { data: upPeriods, error: pErr } = await supabase
+        .from("pulse_retainer_periods")
+        .upsert(periodPayloads.slice(i, i + 200), { onConflict: "job_id,period_index" })
+        .select("id, job_id, period_index, tab_type, metadata");
+      if (pErr) throw new Error(`Failed upserting pulse_retainer_periods (${ctx.clientName}): ${pErr.message}`);
+      if (Array.isArray(upPeriods)) {
+        for (const r of upPeriods) {
+          periodIdByJobIdx.set(`${r.job_id}:${r.period_index}`, r.id);
+          desiredPeriodLayoutMeta.push(r);
+        }
+      }
     }
   }
 

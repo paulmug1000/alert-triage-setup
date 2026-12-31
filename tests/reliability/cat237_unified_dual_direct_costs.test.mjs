@@ -386,3 +386,379 @@ test("Cat237.10 — Unified retainer Sheet Bridge codec projects per-period dual
   assert.equal(collapsed[0].jc_external_costs, 0);
   assert.equal(collapsed[0].job_costing_opt_out, false);
 });
+
+test("Cat237.11 — Wave 10 Confirmed!AH formula protection in computeThreeWayTabMerge & verifyInboundBridgePersistenceDirect", async () => {
+  const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
+  const { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid } = await import("./fixtures/format-v2-snapshots.mjs");
+  const {
+    computeThreeWayTabMerge,
+    isCellInEditableBridgePosition,
+    areBridgeCellsEquivalent,
+    isBridgeTextOnlyCell_,
+  } = await import("../../services/clientSheetBridgeService.js");
+  const { verifyInboundBridgePersistenceDirect } = await import("../../services/sheetBridge/sheetBridgeInboundCommitter.js");
+
+  const wave10Header = buildCanonicalJobTabHeaderRow("Confirmed", { isWave10V2: true });
+  const preWave10Header = [...wave10Header];
+  preWave10Header[10] = "";
+  preWave10Header[16] = "";
+  preWave10Header[33] = "Direct costs";
+
+  const baseRow = new Array(40).fill("");
+  baseRow[0] = "Acme";
+  baseRow[1] = "Build";
+  baseRow[32] = 5000;
+  baseRow[33] = 0;
+  baseRow[35] = "Project";
+  const supaFormRow = new Array(40).fill("");
+  supaFormRow[33] = '=IF(N(K3)+N(Q3)=0,"",N(K3)+N(Q3))';
+  const sheetRow = [...baseRow];
+  sheetRow[33] = 0;
+
+  // 1. Stale pre-Wave-10 sheet headers still recognise Wave 10 supaValues[0] so AH3 is non-editable
+  const merge = computeThreeWayTabMerge({
+    tabName: "Confirmed",
+    baselineValues: [preWave10Header, [], baseRow],
+    sheetValues: [preWave10Header, [], sheetRow],
+    sheetFormulas: [preWave10Header, [], sheetRow],
+    supaValues: [wave10Header, [], baseRow],
+    supaFormulas: [wave10Header, [], supaFormRow],
+    applyOutboundToBaseline: true,
+    allowInbound: true,
+    directRelationalProjection: true,
+  });
+  assert.equal(
+    merge.inboundCellChanges.some((c) => c.row0 === 2 && c.col0 === 33),
+    false,
+    "Confirmed!AH3 must NOT be treated as an inbound static edit when supaValues[0] carries Wave 10 headers"
+  );
+
+  // 2. verifyInboundBridgePersistenceDirect passes { headerRow } so AH3 does not throw, while AG3 still enforces formula-clear
+  const clientId = makeSyntheticUuid(23708);
+  const jobId = makeSyntheticUuid(23709);
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId,
+    clientName: "Wave10 Verify Co",
+    clientSheetId: "real-sheet-w10-verify",
+    masterSheetId: "sb-master-w10-verify",
+    reconSheetId: "sb-recon-w10-verify",
+  });
+  f.tables.tenant_key_info[0].use_direct_contractor_costs = "Yes";
+  f.tables.tenant_key_info[0].use_direct_passthrough_costs = "No";
+  f.tables.pulse_jobs = [
+    {
+      id: jobId,
+      client_id: clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      sheet_row_num: 3,
+      sheet_child_row_count: 0,
+      customer_name: "Acme",
+      job_name: "Build",
+      revenue: 5000,
+      direct_costs: 0,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      start_date: "2026-01-01",
+      end_date: "2026-01-31",
+      is_job_costing: true,
+      jc_contractor_costs: 0,
+      jc_external_costs: 0,
+      custom_formulas: {
+        "0:32": "=5000",
+        "0:33": '=IF(N(K3)+N(Q3)=0,"",N(K3)+N(Q3))',
+      },
+      extra_fields: {},
+      cell_notes: {},
+    },
+  ];
+  resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+  const ctx = { clientId, clientName: f.clientName, normalizedKey: f.tables.clients[0].normalized_key };
+
+  await verifyInboundBridgePersistenceDirect({
+    ctx,
+    inboundAppliedTabs: ["Confirmed"],
+    mergeResults: [
+      {
+        tabName: "Confirmed",
+        merge: {
+          inboundCellChanges: [{ tabName: "Confirmed", row0: 2, col0: 33, cellA1: "AH3", from: "", to: 0 }],
+          inboundNoteChanges: [],
+          mergedValues: [wave10Header, [], baseRow],
+          mergedFormulas: [wave10Header, [], baseRow],
+        },
+      },
+    ],
+    areBridgeCellsEquivalent,
+    isBridgeTextOnlyCell: isBridgeTextOnlyCell_,
+    isCellInEditableBridgePosition,
+  });
+
+  await assert.rejects(
+    () =>
+      verifyInboundBridgePersistenceDirect({
+        ctx,
+        inboundAppliedTabs: ["Confirmed"],
+        mergeResults: [
+          {
+            tabName: "Confirmed",
+            merge: {
+              inboundCellChanges: [{ tabName: "Confirmed", row0: 2, col0: 32, cellA1: "AG3", from: "", to: 4200 }],
+              inboundNoteChanges: [],
+              mergedValues: [wave10Header, [], baseRow],
+              mergedFormulas: [wave10Header, [], baseRow],
+            },
+          },
+        ],
+        areBridgeCellsEquivalent,
+        isBridgeTextOnlyCell: isBridgeTextOnlyCell_,
+        isCellInEditableBridgePosition,
+      }),
+    /Inbound formula-clear persistence verification failed/
+  );
+});
+
+test("Cat237.12 — Shifted fixed-retainer period_ym clears collisions before upsert to satisfy uq_pulse_retainer_periods_job_ym", async () => {
+  const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
+  const { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid } = await import("./fixtures/format-v2-snapshots.mjs");
+  const { reconcileClientRelationalJobsFromGrids } = await import("../../services/relationalJobsService.js");
+
+  const clientId = makeSyntheticUuid(23710);
+  const jobId = makeSyntheticUuid(23711);
+  const seriesId = makeSyntheticUuid(23712);
+  const p0Id = makeSyntheticUuid(23713);
+  const p1Id = makeSyntheticUuid(23714);
+  const p2Id = makeSyntheticUuid(23715);
+
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId,
+    clientName: "ANRPR Shift Test",
+    clientSheetId: "real-sheet-anrpr-shift",
+    masterSheetId: "sb-master-anrpr-shift",
+    reconSheetId: "sb-recon-anrpr-shift",
+  });
+  f.tables.pulse_retainer_series = [
+    {
+      id: seriesId,
+      client_id: clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      series_key: "acme::retainer",
+      customer_name: "Acme",
+      job_name: "Retainer",
+      project_code: "R-1",
+      base_revenue: 1000,
+      base_direct_costs: 0,
+      start_date: "2026-01-01",
+      end_date: "2026-03-31",
+      billing_interval_months: 1,
+    },
+  ];
+  f.tables.pulse_jobs = [
+    {
+      id: jobId,
+      client_id: clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      retainer_series_id: seriesId,
+      sheet_row_num: 2,
+      sheet_child_row_count: 3,
+      customer_name: "Acme",
+      job_name: "Retainer",
+      project_code: "R-1",
+      revenue: 1000,
+      direct_costs: 0,
+      vat_applicable: "Yes",
+      job_type: "Retainer",
+      start_date: "2026-01-01",
+      end_date: "2026-03-31",
+      extra_fields: {},
+      custom_formulas: {},
+      cell_notes: {},
+    },
+  ];
+  f.tables.pulse_retainer_periods = [
+    { id: p0Id, client_id: clientId, client_name: f.clientName, tab_type: "confirmed", retainer_series_id: seriesId, job_id: jobId, period_index: 0, period_ym: "2026-01", start_date: "2026-01-01", end_date: "2026-01-31", revenue: 1000, direct_costs: 0, metadata: { sourceRowOffset: 3 } },
+    { id: p1Id, client_id: clientId, client_name: f.clientName, tab_type: "confirmed", retainer_series_id: seriesId, job_id: jobId, period_index: 1, period_ym: "2026-02", start_date: "2026-02-01", end_date: "2026-02-28", revenue: 1000, direct_costs: 0, metadata: { sourceRowOffset: 1 } },
+    { id: p2Id, client_id: clientId, client_name: f.clientName, tab_type: "confirmed", retainer_series_id: seriesId, job_id: jobId, period_index: 2, period_ym: "2026-03", start_date: "2026-03-01", end_date: "2026-03-31", revenue: 1000, direct_costs: 0, metadata: { sourceRowOffset: 2 } },
+  ];
+
+  const h = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+
+  // Enforce uq_pulse_retainer_periods_job_ym partial unique index on (job_id, period_ym) WHERE period_ym <> ''
+  let clearedYmUpdates = 0;
+  const origFrom = h.supabase.from.bind(h.supabase);
+  h.supabase.from = (table) => {
+    const builder = origFrom(table);
+    if (table !== "pulse_retainer_periods") return builder;
+    const origUpdate = builder.update.bind(builder);
+    builder.update = (patch) => {
+      if (patch && patch.period_ym === "") clearedYmUpdates++;
+      return origUpdate(patch);
+    };
+    const origUpsert = builder.upsert.bind(builder);
+    builder.upsert = (rows, opts) => {
+      const q = origUpsert(rows, opts);
+      const origSelect = q.select.bind(q);
+      const checkUnique = () => {
+        const all = h.supabase.__getRows("pulse_retainer_periods");
+        const seen = new Set();
+        for (const r of all) {
+          const ym = String(r.period_ym || "").trim();
+          if (!ym) continue;
+          const k = `${r.job_id}::${ym}`;
+          if (seen.has(k)) {
+            return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "uq_pulse_retainer_periods_job_ym"' } };
+          }
+          seen.add(k);
+        }
+        return null;
+      };
+      const origThen = q.then?.bind(q);
+      q.select = (...args) => {
+        const sq = origSelect(...args);
+        const sThen = sq.then.bind(sq);
+        sq.then = (onF, onR) => sThen((res) => {
+          const errRes = !res?.error ? checkUnique() : null;
+          return onF ? onF(errRes || res) : (errRes || res);
+        }, onR);
+        return sq;
+      };
+      if (origThen) {
+        q.then = (onF, onR) => origThen((res) => {
+          const errRes = !res?.error ? checkUnique() : null;
+          return onF ? onF(errRes || res) : (errRes || res);
+        }, onR);
+      }
+      return q;
+    };
+    return builder;
+  };
+
+  // Shift retainer to start Feb 2026 (2 child periods: index 0 -> 2026-02, index 1 -> 2026-03)
+  const hdr = buildCanonicalJobTabHeaderRow("Confirmed", { isWave10V2: true });
+  const parent = new Array(60).fill("");
+  parent[0] = "Acme";
+  parent[1] = "Retainer";
+  parent[2] = "R-1";
+  parent[32] = 1000;
+  parent[34] = "Yes";
+  parent[35] = "Retainer";
+  parent[37] = "2026-02-01";
+  parent[38] = "2026-03-31";
+  const child1 = new Array(60).fill("");
+  child1[0] = "Acme";
+  child1[1] = "Retainer";
+  child1[41] = 1000;
+  child1[42] = "INV-2";
+  child1[43] = "2026-02-01";
+  const child2 = new Array(60).fill("");
+  child2[0] = "Acme";
+  child2[1] = "Retainer";
+  child2[41] = 1000;
+  child2[42] = "INV-3";
+  child2[43] = "2026-03-01";
+  const grid = [hdr, parent, child1, child2];
+
+  const ctx = { clientId, clientName: f.clientName, normalizedKey: f.tables.clients[0].normalized_key };
+  await reconcileClientRelationalJobsFromGrids(ctx, ["Confirmed"], {
+    forceFullUpsert: true,
+    preloadedGrids: {
+      Confirmed: { values_grid: grid, formulas_grid: grid, notes_grid: {} },
+    },
+  });
+
+  const after = h.supabase.__getRows("pulse_retainer_periods").sort((a, b) => a.period_index - b.period_index);
+  assert.ok(clearedYmUpdates > 0, "Pre-upsert period_ym collision clear must run before upsert");
+  assert.equal(after.length, 2);
+  assert.equal(after[0].id, p0Id, "Surviving period_index=0 UUID must be preserved");
+  assert.equal(after[0].period_ym, "2026-02");
+  assert.equal(after[1].id, p1Id, "Surviving period_index=1 UUID must be preserved");
+  assert.equal(after[1].period_ym, "2026-03");
+});
+
+test("Cat237.13 — Wave 10 Confirmed never restores legacy Col M formulas or triggers legacy Col M dependency check", async () => {
+  const { computeThreeWayTabMerge } = await import("../../services/clientSheetBridgeService.js");
+  const { buildWave10JobRowFormulas } = await import("../../services/sheetBridge/wave10SheetFormulas.js");
+
+  const wave10Header = buildCanonicalJobTabHeaderRow("Confirmed", { isWave10V2: true });
+
+  // Row 2 (idx 1): Occupied Wave 10 row with auto Col K formula evaluating to 0 and blank Col M
+  const wf2 = buildWave10JobRowFormulas(2);
+  const row2BaseVal = new Array(45).fill("");
+  row2BaseVal[0] = "Acme";
+  row2BaseVal[1] = "Project Alpha";
+  row2BaseVal[10] = 3636.36;
+  row2BaseVal[13] = 3636.36;
+  row2BaseVal[14] = 0;
+  row2BaseVal[32] = 5000;
+  row2BaseVal[33] = 3636.36;
+  row2BaseVal[35] = "Project";
+
+  const row2SheetVal = [...row2BaseVal];
+  row2SheetVal[10] = 0;
+  const row2SheetForm = [...row2SheetVal];
+  row2SheetForm[10] = wf2.autoContractorFormula;
+  row2SheetForm[12] = "";
+  row2SheetForm[13] = wf2.equivContractorFormula;
+  row2SheetForm[14] = wf2.contractorCheckFormula;
+  row2SheetForm[33] = wf2.totalDirectCostsFormula;
+  row2SheetForm[40] = '=if(AL2>AM2,"Err","")';
+
+  const row2SupaVal = [...row2BaseVal];
+  const row2SupaForm = [...row2SheetForm];
+
+  // Row 3 (idx 2): Newly inserted sheet row with blank M, N, O, AH -> restore N, O, AH only (Col M stays blank)
+  const wf3 = buildWave10JobRowFormulas(3);
+  const row3Blank = new Array(45).fill("");
+  const row3SheetVal = new Array(45).fill("");
+  row3SheetVal[0] = "Beta";
+  row3SheetVal[1] = "New Build";
+  row3SheetVal[32] = 10000;
+  row3SheetVal[35] = "Project";
+  const row3SheetForm = [...row3SheetVal];
+
+  // Row 4 (idx 3): Unmigrated tail template row containing legacy Col M formula
+  const row4SheetVal = new Array(45).fill("");
+  row4SheetVal[12] = 0;
+  const row4SheetForm = new Array(45).fill("");
+  row4SheetForm[12] = "=AG4/KeyInfo!$D$12";
+  row4SheetForm[13] = "=M4*KeyInfo!$D$13";
+  row4SheetForm[14] = "=N4-K4";
+  row4SheetForm[33] = '=if(K4+Q4=0,"",K4+Q4)';
+  row4SheetForm[40] = '=if(AL4>AM4,"Err","")';
+
+  const merge = computeThreeWayTabMerge({
+    tabName: "Confirmed",
+    baselineValues: [wave10Header, row2BaseVal, row3Blank, new Array(45).fill("")],
+    baselineFormulas: [wave10Header, row2SheetForm, row3Blank, new Array(45).fill("")],
+    sheetValues: [wave10Header, row2SheetVal, row3SheetVal, row4SheetVal],
+    sheetFormulas: [wave10Header, row2SheetForm, row3SheetForm, row4SheetForm],
+    supaValues: [wave10Header, row2SupaVal, row3Blank, new Array(45).fill("")],
+    supaFormulas: [wave10Header, row2SupaForm, row3Blank, new Array(45).fill("")],
+    directRelationalProjection: true,
+  });
+
+  // 1) Never restore legacy Col M formula onto occupied Wave 10 rows
+  const colMHeals = merge.healedFormulaCells.filter((c) => c.col0 === 12);
+  assert.equal(colMHeals.length, 0, "Wave 10 Confirmed must never heal Col M formulas");
+  assert.equal(merge.mergedFormulas[1][12], "", "Row 2 Col M must remain blank");
+  assert.equal(merge.mergedFormulas[2][12], "", "Row 3 Col M must remain blank");
+
+  // 2) Newly inserted sheet row restores Wave 10 formulas onto N (13), O (14), AH (33) only
+  const row3Heals = new Map(merge.healedFormulaCells.filter((c) => c.row0 === 2).map((c) => [c.col0, c.to]));
+  assert.equal(row3Heals.has(12), false, "Row 3 Col M must not be healed");
+  assert.equal(row3Heals.get(13), wf3.equivContractorFormula);
+  assert.equal(row3Heals.get(14), wf3.contractorCheckFormula);
+  assert.equal(row3Heals.get(33), wf3.totalDirectCostsFormula);
+
+  // 3) Row 2 Col K auto-formula evaluating to 0 with blank Col M must NOT trigger isBrokenJcContractorDependency inbound suppression bypass
+  const row2ColKInbound = merge.inboundCellChanges.filter((c) => c.row0 === 1 && c.col0 === 10);
+  assert.equal(row2ColKInbound.length, 1, "Wave 10 Row 2 Col K formula stays governed normally (not flagged as broken legacy Col M dependency)");
+});

@@ -3868,7 +3868,7 @@ export async function saveClientSettings({
               "External costs",
               "",
             ]];
-            if (confK1 !== "contractor costs") {
+            if (confK1 !== "contractor costs" && confK1 !== "direct contractor costs") {
               clientUpdates.push(
                 { range: "Confirmed!F1:R1", values: jcHeadersFtoRConf },
                 { range: "Confirmed!K2", values: [["=M2*KeyInfo!$D$13"]] },
@@ -3877,7 +3877,7 @@ export async function saveClientSettings({
                 { range: "Confirmed!AO2", values: [['=if(AL2>AM2,"Err","")']] }
               );
             }
-            if (pipeK1 !== "contractor costs") {
+            if (pipeK1 !== "contractor costs" && pipeK1 !== "direct contractor costs") {
               clientUpdates.push(
                 { range: "Pipeline!F1:R1", values: jcHeadersFtoRPipe },
                 { range: "Pipeline!K2", values: [["=M2*KeyInfo!$D$13"]] },

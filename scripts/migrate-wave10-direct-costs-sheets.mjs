@@ -116,7 +116,7 @@ function isFormulaStr(v) {
 function isLegacyDayRateColKFormula(f) {
   if (!isFormulaStr(f)) return false;
   const s = f.trim().replace(/\s+/g, "").toLowerCase();
-  return /^=m\d+\*keyinfo!\$?d\$?13$/.test(s);
+  return /^=\$?m\$?\d+\*(?:keyinfo!\$?d\$?13|btbinfo!\$?b\$?5)$/.test(s);
 }
 
 function isLegacySumAhFormula(f) {
@@ -294,7 +294,7 @@ async function main() {
       if (!props) continue;
       const tabRowCount = Number(props.gridProperties?.rowCount || 1000);
       const dbMax = tabName === "Confirmed" ? dbMaxRows.confirmed : dbMaxRows.pipeline;
-      const scanCap = Math.min(tabRowCount, Math.max(2000, dbMax + 100));
+      const scanCap = tabRowCount;
 
       const sampleRes = await withRetry(() =>
         sheets.spreadsheets.values.batchGet({

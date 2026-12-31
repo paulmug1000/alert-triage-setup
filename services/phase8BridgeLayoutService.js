@@ -2516,7 +2516,34 @@ export async function backfillPhase8Foundation({
           if (lErr) throw new Error(`layout_map upsert failed: ${lErr.message}`);
         }
 
-        // 2. Replace/upsert `pulse_retainer_periods` per client cleanly and collect UUIDs
+        // 2. Replace/upsert `pulse_retainer_periods` per client cleanly (delete stale & clear shifted period_ym collisions first for uq_pulse_retainer_periods_job_ym)
+        const existingPeriods = await fetchAllRowsByClientId_(supabase, "pulse_retainer_periods", ctx.clientId, {
+          selectCols: "id, job_id, period_index, period_ym",
+          orderCol: "id",
+        });
+        const desiredPeriodKeys = new Set(plan.retainerPeriodRows.map((p) => `${p.job_id}:${p.period_index}`));
+        const stalePeriodIds = existingPeriods.filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`)).map((ep) => ep.id);
+        for (let i = 0; i < stalePeriodIds.length; i += 200) {
+          const { error: dErr } = await supabase.from("pulse_retainer_periods").delete().in("id", stalePeriodIds.slice(i, i + 200)).eq("client_id", ctx.clientId);
+          if (dErr) throw new Error(`retainer_periods delete failed: ${dErr.message}`);
+        }
+        const desiredIdxByJobYm = new Map();
+        for (const p of plan.retainerPeriodRows) {
+          const ym = String(p.period_ym || "").trim();
+          if (ym) desiredIdxByJobYm.set(`${p.job_id}::${ym}`, Number(p.period_index));
+        }
+        const collidingPeriodIds = existingPeriods
+          .filter((ep) => {
+            if (!desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`)) return false;
+            const epYm = String(ep.period_ym || "").trim();
+            const targetIdx = epYm ? desiredIdxByJobYm.get(`${ep.job_id}::${epYm}`) : undefined;
+            return targetIdx !== undefined && targetIdx !== Number(ep.period_index);
+          })
+          .map((ep) => ep.id);
+        for (let i = 0; i < collidingPeriodIds.length; i += 200) {
+          const { error: cErr } = await supabase.from("pulse_retainer_periods").update({ period_ym: "" }).eq("client_id", ctx.clientId).in("id", collidingPeriodIds.slice(i, i + 200));
+          if (cErr) throw new Error(`retainer_periods period_ym clear failed: ${cErr.message}`);
+        }
         const periodIdByJobIdx = new Map();
         if (plan.retainerPeriodRows.length > 0) {
           for (let i = 0; i < plan.retainerPeriodRows.length; i += 200) {
@@ -2526,28 +2553,8 @@ export async function backfillPhase8Foundation({
               .upsert(chunk, { onConflict: "job_id,period_index" })
               .select("id, job_id, period_index");
             if (pErr) throw new Error(`retainer_periods upsert failed: ${pErr.message}`);
-            for (const row of upData || []) {
-              periodIdByJobIdx.set(`${row.job_id}:${row.period_index}`, row.id);
-            }
+            for (const row of upData || []) periodIdByJobIdx.set(`${row.job_id}:${row.period_index}`, row.id);
           }
-        }
-
-        // Clean up any stale period rows if a fixed retainer shrank
-        const existingPeriods = await fetchAllRowsByClientId_(supabase, "pulse_retainer_periods", ctx.clientId, {
-          selectCols: "id, job_id, period_index",
-          orderCol: "id",
-        });
-        const desiredPeriodKeys = new Set(plan.retainerPeriodRows.map((p) => `${p.job_id}:${p.period_index}`));
-        const stalePeriodIds = existingPeriods
-          .filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`))
-          .map((ep) => ep.id);
-        for (let i = 0; i < stalePeriodIds.length; i += 200) {
-          const { error: dErr } = await supabase
-            .from("pulse_retainer_periods")
-            .delete()
-            .in("id", stalePeriodIds.slice(i, i + 200))
-            .eq("client_id", ctx.clientId);
-          if (dErr) throw new Error(`retainer_periods delete failed: ${dErr.message}`);
         }
 
         // Seed layout_map entries for retainer periods too

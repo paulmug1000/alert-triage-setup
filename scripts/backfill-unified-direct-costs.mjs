@@ -263,9 +263,9 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
         }
       }
 
-      // Delete retired Col M (idx 12) formulas and update N/O/AH
-      for (const mk of ["0:12", "12", "fg:0:12"]) {
-        if (Object.prototype.hasOwnProperty.call(cf, mk)) {
+      // Delete retired Col M (idx 12) formulas (parent + child offsets) and update N/O/AH
+      for (const mk of Object.keys(cf)) {
+        if (/^(?:fg:)?\d+:12$|^12$/.test(mk)) {
           delete cf[mk];
           cfDirty = true;
         }
@@ -277,6 +277,24 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
       if (Object.prototype.hasOwnProperty.call(sf, "jc_equiv_days")) {
         delete sf.jc_equiv_days;
         sfDirty = true;
+      }
+      if (sf._child && typeof sf._child === "object") {
+        for (const ck of Object.keys(sf._child)) {
+          if (/^\d+:12$/.test(ck)) {
+            delete sf._child[ck];
+            sfDirty = true;
+          } else if (typeof sf._child[ck] === "string" && sf._child[ck].includes("@{keyinfo.standard_charge_out_rate}")) {
+            sf._child[ck] = sf._child[ck].replaceAll("@{keyinfo.standard_charge_out_rate}", "@{keyinfo.job_costing_pct}");
+            sfDirty = true;
+          }
+        }
+      }
+      let extraDirty = false;
+      for (const ek of Object.keys(extra)) {
+        if (/^\d+:12$/.test(ek)) {
+          delete extra[ek];
+          extraDirty = true;
+        }
       }
       if (Object.prototype.hasOwnProperty.call(cf, "0:13") && cf["0:13"] !== rowF.equivContractorFormula) {
         cf["0:13"] = rowF.equivContractorFormula;
@@ -293,6 +311,7 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
       if (cfDirty) { update.custom_formulas = cf; dirty = true; }
       if (ffDirty) { update.field_formulas = ff; dirty = true; }
       if (sfDirty) { update.semantic_formulas = sf; dirty = true; }
+      if (extraDirty) { update.extra_fields = extra; dirty = true; }
     } else {
       // Standard client: migrate non-zero direct_costs -> K (contractor) or Q (passthrough)
       const dc = Number(j.direct_costs) || 0;
@@ -347,21 +366,30 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
     const rowF = buildWave10JobRowFormulas(rowNum);
     let lmDirty = false;
     if (isLegacyJc) {
-      if (isLegacyDayRateColKFormula(scf["0:10"])) { scf["0:10"] = rowF.autoContractorFormula; lmDirty = true; }
-      for (const mk of ["0:12", "12", "fg:0:12"]) {
-        if (Object.prototype.hasOwnProperty.call(scf, mk)) { delete scf[mk]; lmDirty = true; }
-      }
-      if (Object.prototype.hasOwnProperty.call(scf, "0:13") && scf["0:13"] !== rowF.equivContractorFormula) {
-        scf["0:13"] = rowF.equivContractorFormula;
-        lmDirty = true;
-      }
-      if (Object.prototype.hasOwnProperty.call(scf, "0:14") && scf["0:14"] !== rowF.contractorCheckFormula) {
-        scf["0:14"] = rowF.contractorCheckFormula;
-        lmDirty = true;
-      }
-      if (Object.prototype.hasOwnProperty.call(scf, "0:33") && scf["0:33"] !== rowF.totalDirectCostsFormula) {
-        scf["0:33"] = rowF.totalDirectCostsFormula;
-        lmDirty = true;
+      for (const mk of Object.keys(scf)) {
+        if (/^(?:fg:)?\d+:12$|^12$/.test(mk)) {
+          delete scf[mk];
+          lmDirty = true;
+          continue;
+        }
+        const mOff = mk.match(/^(\d+):(10|13|14|33)$/);
+        if (!mOff) continue;
+        const childOffset = Number(mOff[1]);
+        const colIdx = Number(mOff[2]);
+        const targetF = childOffset === 0 ? rowF : buildWave10JobRowFormulas(rowNum + childOffset);
+        if (colIdx === 10 && isLegacyDayRateColKFormula(scf[mk])) {
+          scf[mk] = targetF.autoContractorFormula;
+          lmDirty = true;
+        } else if (colIdx === 13 && scf[mk] !== targetF.equivContractorFormula) {
+          scf[mk] = targetF.equivContractorFormula;
+          lmDirty = true;
+        } else if (colIdx === 14 && scf[mk] !== targetF.contractorCheckFormula) {
+          scf[mk] = targetF.contractorCheckFormula;
+          lmDirty = true;
+        } else if (colIdx === 33 && scf[mk] !== targetF.totalDirectCostsFormula) {
+          scf[mk] = targetF.totalDirectCostsFormula;
+          lmDirty = true;
+        }
       }
     } else if (isFormulaStr(scf["0:33"]) && !isLegacySumAhFormula(scf["0:33"])) {
       if (!isFormulaStr(scf[targetColKey])) scf[targetColKey] = scf["0:33"];

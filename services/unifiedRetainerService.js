@@ -423,12 +423,11 @@ async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesI
 }
 
 async function applyPostMutationSync_(supabase, sbCtx, tabName) {
-  const domain = tabName === "Pipeline" ? "pipeline" : "confirmed";
   await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
   await scheduleOrRunInteractivePureRecalc({
     clientId: sbCtx.clientId,
     clientName: sbCtx.clientName || "",
-    dirtyDomains: [domain],
+    dirtyDomains: [tabName === "Pipeline" ? "pipeline" : "confirmed"],
     onPersisted: () => invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId).catch(() => {}),
   }).catch((err) => {
     console.error("[unifiedRetainerService] pure-relational recalc warning:", err?.message || err);

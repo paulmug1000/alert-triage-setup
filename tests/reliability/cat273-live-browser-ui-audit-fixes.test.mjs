@@ -115,7 +115,7 @@ test("Cat273.2 — Group 1B: unifiedRetainerService uses scheduleOrRunInteractiv
     "unifiedRetainerService must not call recalculateClientPureRelational directly"
   );
   assert.ok(
-    src.includes('dirtyDomains: [domain]'),
+    src.includes('dirtyDomains: [tabName === "Pipeline" ? "pipeline" : "confirmed"]'),
     "unifiedRetainerService must scope dirtyDomains to pipeline/confirmed"
   );
 });

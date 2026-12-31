@@ -3090,7 +3090,7 @@ export async function buildPortalKeyDataPayload({
   const fullDcCfg = resolveDirectCostsSettings(fullWave10Tki);
   const fullWave10Meta = { isDualDirectCostsV2: isWave10DirectCostsV2Active(fullWave10Tki), useDirectContractorCosts: fullDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: fullDcCfg.useDirectPassthroughCosts, jobCostingPct: fullDcCfg.jobCostingPct, revenueOrIncomeMode: String(fullWave10Tki?.revenue_or_income_mode || mode || "Revenue").trim().toLowerCase() === "income" ? "Income" : "Revenue" };
 
-  const keyDataPayload = {
+  const keyDataPayload = /** @type {Record<string, any>} */ ({
     _horizonV: 3,
     _salCashV: 2,
     _scenCommV: 3,
@@ -3247,7 +3247,7 @@ export async function buildPortalKeyDataPayload({
       commissionsEnabled,
       placeholderDefaults,
     },
-  };
+  });
 
   const series = await earlySeriesPromise;
 

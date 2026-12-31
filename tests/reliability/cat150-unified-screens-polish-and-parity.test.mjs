@@ -68,9 +68,10 @@ test("Cat150.4: Invoices filter pills distinguish All unpaid vs All and style hi
 
 test("Cat150.5: NB to find avoids transient fy=FY1 sync and matches KPI card to exact FY total", () => {
   const nbSrc = readRel("components/portal/PortalNBToFindView.jsx");
+  const nbHelpersSrc = readRel("components/nbtofind/nbToFindDualModeHelpers.js");
   assert.ok(nbSrc.includes("hasRealFyLabels"));
-  assert.ok(nbSrc.includes("exactFyTotal"));
-  assert.ok(nbSrc.includes("exactMonthAmounts"));
+  assert.ok(nbSrc.includes("exactFyTotal") || nbHelpersSrc.includes("exactFyTotal"));
+  assert.ok(nbSrc.includes("exactMonthAmounts") || nbHelpersSrc.includes("exactMonthAmounts"));
 
   const kpis = computeNbToFindKpis({
     nbData: {

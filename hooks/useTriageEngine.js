@@ -895,7 +895,12 @@ export function useTriageEngine({
           alert.options.some((o) => o?.matchType === "existing_job") &&
           !alert.options.some((o) => o?.rechargedMatchChecked === true) &&
           (Math.abs(resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: isCreditNoteAlert(alert) })) > 0.005 ||
-            Boolean(alert.missingInvoiceAutoMatchExcluded))
+            Boolean(alert.missingInvoiceAutoMatchExcluded) ||
+            alert.options.some((o) => {
+              const ic = String(alert.summary?.client || "").trim().toLowerCase();
+              const jc = String(o?.jobDetails?.clientName || "").trim().toLowerCase();
+              return Boolean(ic && jc && ic !== jc);
+            }))
         ) {
           return true;
         }

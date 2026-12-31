@@ -176,3 +176,24 @@ test("Cat263.3: Unified retainer modal UX, zero legacy controls, and compact sin
   assert.ok(itemsSrc.includes("resolvePaidDateLabel"));
   assert.ok(itemsSrc.includes('String(daysVal).trim() !== ""'), "Zero days must still resolve same-day payment date");
 });
+
+test("Cat263.4: unifiedRetainerService upserts pulse_retainer_periods by primary key id (avoiding partial-index ON CONFLICT 42P10)", () => {
+  const ursSrc = readRel("services/unifiedRetainerService.js");
+  assert.equal(
+    ursSrc.includes('onConflict: "job_id,period_ym"'),
+    false,
+    "uq_pulse_retainer_periods_job_ym is a partial unique index and cannot be used as a PostgREST ON CONFLICT target"
+  );
+  assert.ok(
+    ursSrc.includes("id: prev?.id || crypto.randomUUID(),"),
+    "periodPayloads must include explicit id so existing UUIDs and FKs are preserved"
+  );
+  assert.ok(
+    ursSrc.includes('.upsert(chunk, { onConflict: "id" })'),
+    "pulse_retainer_periods upsert must target primary key id"
+  );
+  assert.ok(
+    ursSrc.includes("if (needsCollisionClear)"),
+    "period_index pre-shift must be gated behind needsCollisionClear"
+  );
+});

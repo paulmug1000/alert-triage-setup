@@ -200,11 +200,11 @@ function makePhase9Seed(base, { jobs = [], jobInvoices = [], accountingInvoices 
   return tables;
 }
 
-test("Cat270.1: SYSTEM_VERSION bumped to >= 3.218", () => {
+test("Cat270.1: SYSTEM_VERSION bumped to >= 3.219", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.218,
-    `Expected SYSTEM_VERSION >= 3.218, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.219,
+    `Expected SYSTEM_VERSION >= 3.219, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -777,10 +777,15 @@ test("Cat270.5: Alert screen & Triage wiring for missingInvoice Exclude and rech
   assert.ok(analyzerSrc.includes("rechargedMatchDetails"));
   assert.ok(analyzerSrc.includes("Place invoice & update recharged expenses"));
   assert.ok(analyzerSrc.includes("Missing invoices are set to exclude in this client's invoice automation settings."));
+  assert.ok(
+    analyzerSrc.includes("const tier2RechargedMatchDetails = buildMissingInvRechargedMatchDetails_("),
+    "Tier 2 must always build rechargedMatchDetails so client-name updates always preview"
+  );
 
   const hookSrc = readRel("hooks/useTriageEngine.js");
   assert.ok(hookSrc.includes("rechargedMatchChecked"));
   assert.ok(hookSrc.includes("missingInvoiceAutoMatchExcluded"));
+  assert.ok(hookSrc.includes("o?.jobDetails?.clientName"));
 
   const selSrc = readRel("components/AlertSelectionView.jsx");
   assert.ok(selSrc.includes("Manual review (missing invoices excluded)"));
@@ -789,6 +794,7 @@ test("Cat270.5: Alert screen & Triage wiring for missingInvoice Exclude and rech
   assert.ok(cardSrc.includes("Proposed match and actions"));
   assert.ok(cardSrc.includes("Detected recharged invoice lines"));
   assert.ok(cardSrc.includes("Actions that will be applied"));
+  assert.ok(cardSrc.includes("willUpdateClientNameCard"));
   assert.ok(cardSrc.includes("Customise placement"));
   assert.ok(cardSrc.includes("onQuickPlace"));
   assert.ok(cardSrc.includes("overflowWrap: \"anywhere\""));

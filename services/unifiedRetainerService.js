@@ -552,7 +552,11 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     todayYm,
   });
 
-  const existingByYm = new Map(existingPeriods.map((ep) => [String(ep.period_ym || "").trim(), ep]));
+  const existingByYm = new Map();
+  for (const ep of existingPeriods) {
+    const ym = String(ep?.period_ym || "").trim();
+    if (ym && !existingByYm.has(ym)) existingByYm.set(ym, ep);
+  }
   const periodPayloads = compiled.periods.map((cp) => {
     const prev = existingByYm.get(cp.periodYm);
     const prevMeta = prev?.metadata && typeof prev.metadata === "object" ? { ...prev.metadata } : {};
@@ -589,6 +593,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     );
 
     return {
+      id: prev?.id || crypto.randomUUID(),
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName || jobRow.client_name || "",
       tab_type: tabType,
@@ -613,10 +618,13 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     };
   });
 
-  // Replace/upsert periods safely for this job (avoiding (job_id, period_index) vs (job_id, period_ym) 23505 collisions on start-month shifts)
-  const keptYms = new Set(periodPayloads.map((p) => String(p.period_ym || "").trim()).filter(Boolean));
+  // Replace/upsert periods safely by primary key (id) because uq_pulse_retainer_periods_job_ym is a partial unique index
+  // (PostgREST ON CONFLICT (job_id, period_ym) lacks the WHERE predicate and fails with 42P10).
+  const keptExistingIds = new Set(
+    compiled.periods.map((cp) => existingByYm.get(cp.periodYm)?.id).filter(Boolean)
+  );
   const existingPeriodRows = (Array.isArray(existingPeriods) ? existingPeriods : []).filter((p) => p?.id);
-  const obsoletePeriods = existingPeriodRows.filter((p) => p?.id && !keptYms.has(String(p.period_ym || "").trim()));
+  const obsoletePeriods = existingPeriodRows.filter((p) => p?.id && !keptExistingIds.has(p.id));
   if (obsoletePeriods.length > 0) {
     const obsIds = obsoletePeriods.map((p) => p.id);
     const { error: obsInvErr } = await supabase
@@ -643,14 +651,19 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
       .in("id", obsIds);
     if (obsPerErr) throw new Error(`Failed clearing obsolete retainer periods: ${obsPerErr.message}`);
   }
-  const survivingIds = existingPeriodRows
-    .filter((p) => p?.id && keptYms.has(String(p.period_ym || "").trim()))
-    .map((p) => p.id);
-  if (survivingIds.length > 0) {
-    for (const ep of existingPeriodRows.filter((p) => survivingIds.includes(p?.id))) {
+  const targetIndexById = new Map(periodPayloads.map((p) => [p.id, Number(p.period_index)]));
+  const survivingRows = existingPeriodRows.filter((p) => keptExistingIds.has(p.id));
+  const needsCollisionClear = survivingRows.some((ep) => {
+    const curIdx = Number(ep.period_index);
+    const nextIdx = targetIndexById.get(ep.id);
+    return curIdx !== nextIdx && curIdx >= 0 && curIdx < periodPayloads.length;
+  });
+  if (needsCollisionClear) {
+    for (let sIdx = 0; sIdx < survivingRows.length; sIdx++) {
+      const ep = survivingRows[sIdx];
       const { error: shiftErr } = await supabase
         .from("pulse_retainer_periods")
-        .update({ period_index: Number(ep.period_index || 0) + 10000 })
+        .update({ period_index: 100000 + sIdx })
         .eq("client_id", sbCtx.clientId)
         .eq("id", ep.id);
       if (shiftErr) throw new Error(`Failed preparing retainer period reindex: ${shiftErr.message}`);
@@ -661,7 +674,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     const chunk = periodPayloads.slice(i, i + 200);
     const { data: upData, error: upErr } = await supabase
       .from("pulse_retainer_periods")
-      .upsert(chunk, { onConflict: "job_id,period_ym" })
+      .upsert(chunk, { onConflict: "id" })
       .select("*");
     if (upErr) throw new Error(`Failed saving retainer periods: ${upErr.message}`);
     if (Array.isArray(upData)) upsertedPeriods.push(...upData);

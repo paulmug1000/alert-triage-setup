@@ -1842,7 +1842,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           }
           if (
             isInvAlert && !isInvMismatch && validCachedOptions.some((o) => o?.matchType === "existing_job") && !validCachedOptions.some((o) => o?.rechargedMatchChecked === true) &&
-            (Math.abs(resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: isCreditNoteAlert(alert) })) > 0.005 || Boolean(alert.missingInvoiceAutoMatchExcluded))
+            (Math.abs(resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: isCreditNoteAlert(alert) })) > 0.005 || Boolean(alert.missingInvoiceAutoMatchExcluded) || validCachedOptions.some((o) => { const ic = String(alert.summary?.client || "").trim().toLowerCase(); const jc = String(o?.jobDetails?.clientName || "").trim().toLowerCase(); return Boolean(ic && jc && ic !== jc); }))
           ) return true;
           const isCrmAlert = alert.type === "crm" || alert.sheetName === "CRMComp" || Boolean(alert.alertType?.startsWith("crm")) || Boolean(alert.flagType?.startsWith("crm"));
           const isCrmMismatch = isCrmAlert && alert.subType === "field_mismatch";
@@ -4216,7 +4216,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       let optExplanation = "";
       let confidence = "Medium";
 
-      const tier2RechargedMatchDetails = (missingInvRecharged > 0.005 || isMissingInvoiceExcluded) ? buildMissingInvRechargedMatchDetails_({ job, targetSlot, isRechargedFeeMatch, effectiveInvClient, feeOnlyAmt: feeOnlyAmtForMatch }) : null;
+      const tier2RechargedMatchDetails = buildMissingInvRechargedMatchDetails_({ job, targetSlot, isRechargedFeeMatch, effectiveInvClient, feeOnlyAmt: feeOnlyAmtForMatch });
       const willUpdateJobRecharged = Boolean(tier2RechargedMatchDetails?.willUpdateJobRecharged);
       const effectiveBillableForDisplay = tier2RechargedMatchDetails ? tier2RechargedMatchDetails.newJobBillable : job.revenueNum;
 

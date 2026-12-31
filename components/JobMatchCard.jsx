@@ -448,6 +448,18 @@ export default function JobMatchCard({
           : Math.max(0, incomingDetectedRech)
       )
     : 0;
+  const fromClientForAction = String(rechargedMatchDetails?.fromClientName || clientName || "").trim();
+  const toClientForAction = String(rechargedMatchDetails?.toClientName || alertSummary?.client || "").trim();
+  const willUpdateClientNameCard =
+    mode === "invoice" &&
+    (rechargedMatchDetails?.clientNameWillUpdate !== undefined
+      ? Boolean(rechargedMatchDetails.clientNameWillUpdate && toClientForAction)
+      : Boolean(
+          fromClientForAction &&
+          fromClientForAction !== "(No client)" &&
+          toClientForAction &&
+          fromClientForAction.toLowerCase() !== toClientForAction.toLowerCase()
+        ));
 
   let canQuickPlace = false;
   if (!infoOnly && onQuickPlace && !isReadOnly && mode === "invoice" && activeTarget && !incomingIsCn && !isVarRetainer) {
@@ -864,7 +876,7 @@ export default function JobMatchCard({
       )}
 
       {/* ── Proposed Match & Actions (Invoice matches) ── */}
-      {!infoOnly && mode === "invoice" && (rechargedMatchDetails || safeReasonText || isMissingInvExcludedCard) && (
+      {!infoOnly && mode === "invoice" && (rechargedMatchDetails || safeReasonText || isMissingInvExcludedCard || willUpdateClientNameCard) && (
         <div
           style={{
             marginTop: "12px",
@@ -959,9 +971,9 @@ export default function JobMatchCard({
                   {fmtGBP(rechargedMatchDetails.currentJobFeeRevenue)}; billable total {fmtGBP(rechargedMatchDetails.newJobBillable)})
                 </li>
               )}
-              {rechargedMatchDetails?.clientNameWillUpdate && rechargedMatchDetails.toClientName && (
+              {willUpdateClientNameCard && toClientForAction && (
                 <li>
-                  Update job client name from &ldquo;{rechargedMatchDetails.fromClientName}&rdquo; to &ldquo;{rechargedMatchDetails.toClientName}&rdquo;
+                  Update job client name from &ldquo;{fromClientForAction}&rdquo; to &ldquo;{toClientForAction}&rdquo;
                 </li>
               )}
             </ul>

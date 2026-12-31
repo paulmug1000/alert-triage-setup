@@ -1475,8 +1475,8 @@ export function generateCommissionInstalments({
         if (i >= maxRetainerMonths) break;
         const pj = sortedJobs[i];
         const pjInvs = invoicesByJobId instanceof Map ? invoicesByJobId.get(pj.id) || [] : invoices.filter((inv) => inv?.job_id === pj.id);
-        const { feeRevenue: pFee, grossMargin: pGm } = computeJobFeeAndMarginForCommission(pj, pjInvs);
-        const pAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: pFee, grossMargin: pGm });
+        const { feeRevenue: pFee, grossMargin: pGm, allDirectMargin: pAllDm } = computeJobFeeAndMarginForCommission(pj, pjInvs);
+        const pAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: pFee, grossMargin: pGm, allDirectMargin: pAllDm });
         periodsList.push({
           idx: i,
           periodId: null,
@@ -1499,8 +1499,8 @@ export function generateCommissionInstalments({
         totalMonths = countInclusiveMonthsBetweenYmds(effStart, toIsoYmdFromAny(job.end_date, effStart));
       }
       const cappedMonths = Math.min(totalMonths, maxRetainerMonths, 60);
-      const { feeRevenue: mFee, grossMargin: mGm } = computeJobFeeAndMarginForCommission(job, invoices);
-      const perMonthAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: mFee, grossMargin: mGm });
+      const { feeRevenue: mFee, grossMargin: mGm, allDirectMargin: mAllDm } = computeJobFeeAndMarginForCommission(job, invoices);
+      const perMonthAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: mFee, grossMargin: mGm, allDirectMargin: mAllDm });
       const anchorDay = Number(effStart.slice(8, 10)) || 1;
 
       for (let i = 0; i < cappedMonths; i++) {
@@ -1636,12 +1636,15 @@ export function generateCommissionInstalments({
               retainerPeriods.reduce((s, p) => s + toNum(p?.direct_costs, 0), 0)
             );
             if (Math.abs(sumPeriodRev) > 0.005) {
-              return { feeRevenue: Math.max(0, sumPeriodRev), grossMargin: round2(sumPeriodRev - sumPeriodDc) };
+              const sumAllDm = round2(sumPeriodRev - sumPeriodDc);
+              return { feeRevenue: Math.max(0, sumPeriodRev), grossMargin: sumAllDm, allDirectMargin: sumAllDm };
             }
           }
+          const baseAllDm = round2(toNum(retainerSeries.base_revenue, 0) - toNum(retainerSeries.base_direct_costs, 0));
           return {
             feeRevenue: round2(Math.max(0, toNum(retainerSeries.base_revenue, 0))),
-            grossMargin: round2(toNum(retainerSeries.base_revenue, 0) - toNum(retainerSeries.base_direct_costs, 0)),
+            grossMargin: baseAllDm,
+            allDirectMargin: baseAllDm,
           };
         })()
       : computeJobFeeAndMarginForCommission(job, invoices);
@@ -1649,6 +1652,7 @@ export function generateCommissionInstalments({
       agreement,
       feeRevenue: feeCtx.feeRevenue,
       grossMargin: feeCtx.grossMargin,
+      allDirectMargin: feeCtx.allDirectMargin,
     });
 
     const lockedSum = round2(lockedExisting.reduce((acc, inst) => acc + toNum(inst?.unweighted_amount, 0), 0));

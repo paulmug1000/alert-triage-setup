@@ -2051,6 +2051,7 @@ async function saveClientSettingsRelational_({
   settings,
   resetKpiToParent = false,
   deferMasterRecompute = true,
+  deferCalcRecompute = false,
 }) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is not configured.");
@@ -3368,7 +3369,7 @@ async function saveClientSettingsRelational_({
   );
 
   let didPureRelRecalc = false;
-  if (needsCalcRecompute && sbCtx.phase9CalcMode === "pure_relational") {
+  if (needsCalcRecompute && sbCtx.phase9CalcMode === "pure_relational" && (!deferCalcRecompute || fyStartChanged)) {
     if (
       jobs.standardChargeOutRate !== undefined ||
       jobs.contractorDayRate !== undefined ||
@@ -3475,7 +3476,8 @@ export async function saveClientSettings({
   clientSheetId = undefined,
   settings,
   resetKpiToParent = false,
-  deferMasterRecompute = true
+  deferMasterRecompute = true,
+  deferCalcRecompute = false
 }) {
   if (!clientName || !masterSheetId || !settings) {
     throw new Error("Missing clientName, masterSheetId, or settings payload.");
@@ -3497,6 +3499,7 @@ export async function saveClientSettings({
       settings,
       resetKpiToParent,
       deferMasterRecompute,
+      deferCalcRecompute,
     });
   }
 

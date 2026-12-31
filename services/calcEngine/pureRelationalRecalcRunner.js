@@ -494,7 +494,9 @@ function computeMetricSeriesScopeDigests_(desiredSeries, scopeList = []) {
   return { hashes, counts };
 }
 
-const MAX_ATOMIC_RECALC_RPC_ROWS = 25000;
+// Keep atomic RPC below Supabase PostgREST's 8s `authenticator` statement_timeout
+// on ~23k-row full-horizon updates; larger payloads use parallel chunked upserts.
+const MAX_ATOMIC_RECALC_RPC_ROWS = 8000;
 
 async function fetchPaginatedJobRecognitions_(supabase, clientId, scenarioId, selectCols) {
   const out = [];

@@ -76,8 +76,17 @@ export function createBoundedSupabaseFetch_(
 
         const bodyText = typeof res.clone === "function" ? await res.clone().text().catch(() => "") : "";
         const pgErr = isRetryableSupabasePgErrorBody_(bodyText);
+        const reqUrl =
+          typeof input === "string"
+            ? input
+            : typeof input?.url === "string"
+              ? input.url
+              : String(input || "");
+        const isCommitRecalcRpcTimeout =
+          pgErr.code === "57014" &&
+          /\/rest\/v1\/rpc\/commit_recalc_core_outputs_tx(?:\?|$)/i.test(reqUrl);
         const isTransientGateway = isReadMethod && (res.status === 502 || res.status === 503 || res.status === 504);
-        if (!pgErr.retryable && !isTransientGateway) {
+        if (isCommitRecalcRpcTimeout || (!pgErr.retryable && !isTransientGateway)) {
           return res;
         }
 

@@ -45,7 +45,7 @@ export function normalizeJobCostingPct(rawVal, fallback = 0) {
   if (!str) return fallback;
   const parsed = parseAccountingFloat(str, { stripPercent: true, strict: true });
   if (parsed === null || !Number.isFinite(parsed) || parsed < 0) return fallback;
-  const ratio = str.endsWith("%") || parsed > 1 ? parsed / 100 : parsed;
+  const ratio = !str.endsWith("%") && parsed > 1 ? parsed / 100 : parsed;
   return Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
 }
 

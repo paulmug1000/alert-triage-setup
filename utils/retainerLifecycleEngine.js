@@ -304,14 +304,14 @@ export function readRetainerPeriodLifecycle(periodRow) {
   const rateTierId = (hasTypedTier ? periodRow.rate_tier_id : metaLc?.rateTierId ?? metaLc?.rate_tier_id) || null;
 
   const hasTypedOverride = Boolean(periodRow && Object.prototype.hasOwnProperty.call(periodRow, "is_manual_override"));
+  const hasExplicitRevOrDcFlag =
+    periodRow?.metadata?.revenueOverridden === true ||
+    periodRow?.metadata?.directCostOverridden === true;
   const wholePeriodManualOverride = Boolean(
-    hasTypedOverride ? periodRow.is_manual_override : (metaLc?.isManualOverride ?? metaLc?.is_manual_override)
+    !hasExplicitRevOrDcFlag &&
+      (hasTypedOverride ? periodRow.is_manual_override : (metaLc?.isManualOverride ?? metaLc?.is_manual_override))
   );
-  const isManualOverride = Boolean(
-    wholePeriodManualOverride ||
-      periodRow?.metadata?.revenueOverridden === true ||
-      periodRow?.metadata?.directCostOverridden === true
-  );
+  const isManualOverride = Boolean(wholePeriodManualOverride || hasExplicitRevOrDcFlag);
 
   const hasTypedGroup = Boolean(periodRow && Object.prototype.hasOwnProperty.call(periodRow, "billing_group_key"));
   const billingGroupKey = String(

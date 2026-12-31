@@ -548,25 +548,13 @@ async function persistSingleIsolatedJobGridDirect_({
   preservedExtraFields = null,
   addedMetaOverride = null,
   carryOverInvs = [],
-  tenantKeyInfo = null,
-  v10Schema = null,
-  expenseMetaList = [],
-  jobCostingOptOut = undefined,
+  tenantKeyInfo = null, v10Schema = null, expenseMetaList = [], jobCostingOptOut = undefined,
 }) {
   if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
     return persistIsolatedJobPureEntityAdapter_({
-      supabase,
-      sbCtx,
-      tabName,
-      realParentRowNum,
-      existingJob,
-      headerRow,
-      mixedRows,
-      retainerSeriesId,
-      preservedNotesGrid,
-      preservedExtraFields,
-      addedMetaOverride,
-      carryOverInvs,
+      supabase, sbCtx, tabName, realParentRowNum, existingJob, headerRow, mixedRows, retainerSeriesId,
+      preservedNotesGrid, preservedExtraFields, addedMetaOverride, carryOverInvs,
+      tenantKeyInfo, v10Schema, expenseMetaList, jobCostingOptOut,
     });
   }
 
@@ -2333,7 +2321,8 @@ export async function savePortalJobDirect({
         targetParentRow,
         sheetName,
         isJobCosting,
-        true
+        true,
+        { isWave10V2 }
       );
       for (let c = 0; c < Math.min(39, rewritten.length); c++) updatedParentRow[c] = rewritten[c];
     }
@@ -2411,7 +2400,7 @@ export async function savePortalJobDirect({
         const oldChildNum = Number.isInteger(Number(sourceJob.sheet_row_num)) && Number(sourceJob.sheet_row_num) >= 2
           ? Number(sourceJob.sheet_row_num) + 1 + k
           : 2 + 1 + k;
-        const rewritten = rewriteRowFormulasToTargetRow(baseChild.slice(0, 39), oldChildNum, childRowNum, sheetName, isJobCosting, false);
+        const rewritten = rewriteRowFormulasToTargetRow(baseChild.slice(0, 39), oldChildNum, childRowNum, sheetName, isJobCosting, false, { isWave10V2 });
         for (let c = 0; c < Math.min(39, rewritten.length); c++) baseChild[c] = rewritten[c];
       }
     }
@@ -3445,7 +3434,7 @@ export async function confirmPortalJobDirect({
 
   let parentA_AM = parentData.slice(0, 39);
   while (parentA_AM.length < 39) parentA_AM.push("");
-  parentA_AM = rewriteRowFormulasToTargetRow(parentA_AM, pRow, targetParentRow, "Confirmed", isJobCosting, true).slice(0, 39);
+  parentA_AM = rewriteRowFormulasToTargetRow(parentA_AM, pRow, targetParentRow, "Confirmed", isJobCosting, true, { isWave10V2 }).slice(0, 39);
 
   const now = new Date();
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -3534,7 +3523,7 @@ export async function confirmPortalJobDirect({
     childA_AM[3] = "";
     if (isJobCosting) {
       for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 28, 29, 31]) childA_AM[c] = "";
-      childA_AM = rewriteRowFormulasToTargetRow(childA_AM, pRow + 1 + i, targetChildRow, "Confirmed", isJobCosting, false).slice(0, 39);
+      childA_AM = rewriteRowFormulasToTargetRow(childA_AM, pRow + 1 + i, targetChildRow, "Confirmed", isJobCosting, false, { isWave10V2 }).slice(0, 39);
     } else {
       childA_AM[32] = "";
       childA_AM[33] = "";
@@ -4068,7 +4057,7 @@ export async function unconfirmPortalJobDirect({
   let parentA_AM = parentData.slice(0, 39);
   while (parentA_AM.length < 39) parentA_AM.push("");
   parentA_AM[17] = ""; // Strip Col R recharged expenses
-  parentA_AM = rewriteRowFormulasToTargetRow(parentA_AM, cRow, targetPipelineRow, "Pipeline", isJobCosting, true).slice(0, 39);
+  parentA_AM = rewriteRowFormulasToTargetRow(parentA_AM, cRow, targetPipelineRow, "Pipeline", isJobCosting, true, { isWave10V2 }).slice(0, 39);
   if (!isExistingJob) {
     const nowDt = new Date();
     const mNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -4105,7 +4094,7 @@ export async function unconfirmPortalJobDirect({
     childA_AM[17] = "";
     if (isJobCosting) {
       for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 28, 29, 31]) childA_AM[c] = "";
-      childA_AM = rewriteRowFormulasToTargetRow(childA_AM, cRow + 1 + i, targetChildRow, "Pipeline", isJobCosting, false).slice(0, 39);
+      childA_AM = rewriteRowFormulasToTargetRow(childA_AM, cRow + 1 + i, targetChildRow, "Pipeline", isJobCosting, false, { isWave10V2 }).slice(0, 39);
     } else {
       childA_AM[32] = "";
       childA_AM[33] = "";

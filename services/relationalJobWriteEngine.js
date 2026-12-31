@@ -31,7 +31,7 @@ import {
 } from "./utils/retainerMatchingAndOriginalDateHelpers.js";
 import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
 import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
-import { applyWave10ExpenseWriteCategory, buildPureJobSqlPayload_, computeWave10LockedContractorFromExpenses, preserveWave10MappedExpenseFields_ } from "./directCostsV2JobReadWriteHelpers.js";
+import { applyWave10ExpenseWriteCategory, buildPureJobSqlPayload_, computeWave10LockedContractorFromExpenses, mergePreservedExpenseCategoryMeta_, preserveWave10MappedExpenseFields_ } from "./directCostsV2JobReadWriteHelpers.js";
 import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import {
   buildJobInvoiceLineIdsDbPatch,
@@ -2725,6 +2725,10 @@ export async function persistIsolatedJobPureEntityAdapter_({
   preservedExtraFields = null,
   addedMetaOverride = null,
   carryOverInvs = [],
+  tenantKeyInfo: preloadedTki = null,
+  v10Schema = null,
+  expenseMetaList = [],
+  jobCostingOptOut = undefined,
 }) {
   const vGrid = [headerRow];
   const fGrid = [headerRow];
@@ -2747,17 +2751,24 @@ export async function persistIsolatedJobPureEntityAdapter_({
 
   const mergedExtra = mergePreservedJobExtraFieldsLocal_(preservedExtraFields ?? existingJob?.extra_fields, pj.extra_fields || {});
   if (addedMetaOverride) mergedExtra._addedMeta = addedMetaOverride;
+  if (jobCostingOptOut !== undefined) {
+    pj.job_costing_opt_out = Boolean(jobCostingOptOut);
+    mergedExtra._jobCostingOptOut = Boolean(jobCostingOptOut);
+  }
   pj.extra_fields = mergedExtra;
   pj.semantic_formulas = existingJob?.semantic_formulas ? safeJsonClone_(existingJob.semantic_formulas) : {};
 
   const [{ existingInvs, existingExps, existingRetPeriods, tenantKeyInfo }, lineAllocSchema2] = await Promise.all([
     existingJob?.id
       ? loadPureJobWriteContext_(supabase, sbCtx, { tabName, job: existingJob })
-      : loadTenantKeyInfo(sbCtx.clientId, { supabase })
-          .catch(() => null)
-          .then((tki) => ({ existingInvs: [], existingExps: [], existingRetPeriods: [], tenantKeyInfo: tki || {} })),
+      : (preloadedTki
+          ? Promise.resolve({ existingInvs: [], existingExps: [], existingRetPeriods: [], tenantKeyInfo: preloadedTki })
+          : loadTenantKeyInfo(sbCtx.clientId, { supabase })
+              .catch(() => null)
+              .then((tki) => ({ existingInvs: [], existingExps: [], existingRetPeriods: [], tenantKeyInfo: tki || {} }))),
     checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false })),
   ]);
+  const effTki = preloadedTki || tenantKeyInfo;
   const lineAllocationsReady2 = Boolean(lineAllocSchema2?.lineAllocationsReady);
 
   const effectiveParentRow1 =
@@ -2895,7 +2906,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       invoiceRefs: evalRes.invoices.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
       expenseIds: evalRes.expenses.filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
     }),
-    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false })),
+    v10Schema ? Promise.resolve(v10Schema) : checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false })),
   ]);
 
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
@@ -3165,7 +3176,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
     });
     splitExp.fieldNotes = expOrigSync2.fieldNotes;
     const manualExpRecPatch2 = expOrigSync2.dbPatch;
-    const payload = applyWave10ExpenseWriteCategory({
+    const payload = mergePreservedExpenseCategoryMeta_({
       job_id: jobId,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
@@ -3189,7 +3200,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       cell_notes: exp.cell_notes || {},
       field_notes: splitExp.fieldNotes,
       ...manualExpRecPatch2,
-    }, exp, tenantKeyInfo, { jobExpensesReady: Boolean(v10SchemaSt2?.jobExpensesReady) });
+    }, exp, expenseMetaList, existingExps, effTki, { jobExpensesReady: Boolean(v10SchemaSt2?.jobExpensesReady) });
     if (typeof exp.id === "string" && UUID_REGEX.test(exp.id)) {
       keptExpIds.add(exp.id);
       expUpserts.push({ id: exp.id, payload });

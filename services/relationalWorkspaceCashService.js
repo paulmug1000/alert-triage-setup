@@ -308,17 +308,15 @@ export async function saveNBToFindSettingsDirect({
     updated++;
   }
 
+  const existingContrRatio = existing.direct_contractor_costs_pct ?? existing.field_notes?._directContractorCostsPct;
+  const existingPtRatio = existing.direct_passthrough_costs_pct ?? existing.field_notes?._directPassthroughCostsPct;
   const nbDcRes = resolveNbDualDirectCostsPctUpdate({
     existingPct: existing.direct_costs_pct || "0%",
-    directCostsPercentage,
-    directContractorCostsPct,
-    directPassthroughCostsPct,
-  });
+    existingContractorPct: existingContrRatio !== undefined && existingContrRatio !== null ? Number(existingContrRatio) * 100 : 0,
+    existingPassthroughPct: existingPtRatio !== undefined && existingPtRatio !== null ? Number(existingPtRatio) * 100 : 0,
+    directCostsPercentage, directContractorCostsPct, directPassthroughCostsPct });
   const nextDcPct = nbDcRes.nextDcPct;
-  if (nbDcRes.changed) {
-    applyNormalizedCellWrite_(rawCells, customFormulas, "20:0", "NBtoFind", 20, 0, nextDcPct);
-    updated++;
-  }
+  if (nbDcRes.changed) { applyNormalizedCellWrite_(rawCells, customFormulas, "20:0", "NBtoFind", 20, 0, nextDcPct); updated++; }
 
   if (updated === 0) return { handled: true, success: true, updated: 0 };
 

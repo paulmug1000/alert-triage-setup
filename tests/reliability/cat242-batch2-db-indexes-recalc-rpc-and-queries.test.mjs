@@ -115,7 +115,7 @@ test("Cat242.1: SYSTEM_VERSION >= 3.147 & migration 0087 achieves 100% (client_i
 
 test("Cat242.2: pureRelationalRecalcRunner removes 2500 bypass, reuses preparedRawArtifacts, orders job recs by (job_id, period_ym), and checks v_obs >= 0", () => {
   const src = readRel("services/calcEngine/pureRelationalRecalcRunner.js");
-  assert.match(src, /const MAX_ATOMIC_RECALC_RPC_ROWS = 25000;/);
+  assert.match(src, /const MAX_ATOMIC_RECALC_RPC_ROWS = 8000;/);
   assert.match(src, /totalCoreRows <= MAX_ATOMIC_RECALC_RPC_ROWS/);
   assert.doesNotMatch(src, /totalCoreRows <= 2500\b/);
   assert.match(src, /preparedRawArtifacts = null/);

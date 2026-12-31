@@ -4134,6 +4134,9 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
       .update({
         direct_costs: updPeriod.direct_costs,
         metadata: updPeriod.metadata,
+        ...(Object.prototype.hasOwnProperty.call(matchedPeriodRow, "is_manual_override")
+          ? { is_manual_override: resetToBase ? Boolean(updPeriod.metadata?.revenueOverridden) : true }
+          : {}),
       })
       .eq("id", matchedPeriodRow.id)
       .eq("client_id", sbCtx.clientId);
@@ -4575,8 +4578,38 @@ export async function updateFixedRetainerPeriodRevenueDirect({
     periodEntries: candidateEntries,
   });
 
+  const isUnifiedAnchorRetainer = periodRows.some((p) => p?.metadata?.unifiedPeriodAnchor === true);
+
+  if (resetToBase && isUnifiedAnchorRetainer && resolvedPeriodYm) {
+    const { setRetainerPeriodOverride } = await import("./unifiedRetainerService.js");
+    await setRetainerPeriodOverride({
+      sessionUser: sessionUser || { email: userEmail || "system", role: "Admin", isAdmin: true },
+      clientId: sbCtx.clientId,
+      clientSheetId: sbCtx.clientSheetId || cleanSheetId,
+      clientName: sbCtx.clientName,
+      jobId: job.id,
+      retainerSeriesId: job.retainer_series_id || "",
+      periodYm: resolvedPeriodYm,
+      resetToTier: true,
+      unlockClosedMonths: true,
+      bookingOptions,
+    });
+    return {
+      handled: true,
+      success: true,
+      mode: "unified_reset",
+      jobUuid: job.id,
+      retainerPeriodId: matchedPeriodRow?.id || null,
+      periodIndex: resolvedPeriodIndex,
+      rowOffset: resolvedRowOffset,
+      periodYm: resolvedPeriodYm,
+      isOverridden: false,
+    };
+  }
+
   // If overriding to a non-aligned amount (e.g. £0.00 pause or <50% / >=150%), carve out this period cleanly
-  if (!resetToBase && !alignment.aligned) {
+  // Never shatter unified lifecycle retainers (single-row multi-tier schedules handle arbitrary per-period overrides in place).
+  if (!resetToBase && !alignment.aligned && !isUnifiedAnchorRetainer) {
     const ymMatch = /^(\d{4})-(\d{2})$/.exec(resolvedPeriodYm);
     if (!ymMatch) {
       return {
@@ -4665,6 +4698,9 @@ export async function updateFixedRetainerPeriodRevenueDirect({
       .update({
         revenue: resetToBase ? 0 : parsedAmt,
         metadata: nextMeta,
+        ...(Object.prototype.hasOwnProperty.call(matchedPeriodRow, "is_manual_override")
+          ? { is_manual_override: resetToBase ? Boolean(nextMeta.directCostOverridden) : true }
+          : {}),
       })
       .eq("id", matchedPeriodRow.id)
       .eq("client_id", sbCtx.clientId);

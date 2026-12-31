@@ -30,7 +30,7 @@ const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 /**
  * Consolidates a legacy multi-row `[VarRetainer]` series onto its earliest anchor
  * `pulse_jobs` row in place, migrating invoices/expenses/commissions and upgrading
- * `pulse_retainer_series.series_type` to `"unified"`.
+ * `pulse_retainer_series.series_type` to `"fixed"` (with `metadata.retainerFlavor = "variable"`).
  */
 export async function consolidateLegacyVariableRetainerInPlaceImpl({
   sessionUser,
@@ -277,7 +277,7 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
   };
   const { error: serErr } = await supabase
     .from("pulse_retainer_series")
-    .update({ series_type: "unified", metadata: nextSeriesMeta })
+    .update({ series_type: "fixed", metadata: nextSeriesMeta })
     .eq("client_id", sbCtx.clientId)
     .eq("id", seriesRow.id);
   if (serErr) throw new Error(`Failed upgrading retainer series: ${serErr.message}`);

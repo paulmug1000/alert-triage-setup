@@ -576,8 +576,35 @@ test("Cat258.4: pureRelationalRecalcRunner falls back cleanly on TimeoutError an
     pulse_job_period_recognitions: [],
   });
 
-  // 1) Returned { error: TimeoutError } -> falls back cleanly
+  // Warm baseline once so incremental diff stays below MAX_ATOMIC_RECALC_RPC_ROWS (8000)
   resetOfflineHarness({ supabaseSeed: seed() });
+  await recalculateClientPureRelational({
+    clientId,
+    clientName: "Timeout Test Co",
+    persist: true,
+    supabase: globalThis.__pulseOfflineSupabase,
+  });
+  const warmSnapshot = () => {
+    const sb = globalThis.__pulseOfflineSupabase;
+    const cloneRows = (t) => JSON.parse(JSON.stringify(sb.__getRows(t) || []));
+    const dag = cloneRows("pulse_calc_dag_states");
+    if (dag[0]) dag[0].inputs_dirty_seq = (Number(dag[0].calc_clean_seq) || 0) + 1;
+    return {
+      ...seed(),
+      pulse_calc_dag_states: dag,
+      pulse_metric_series: cloneRows("pulse_metric_series"),
+      pulse_job_period_recognitions: cloneRows("pulse_job_period_recognitions"),
+      pulse_financial_statements: cloneRows("pulse_financial_statements"),
+      pulse_job_monthly_rollups: cloneRows("pulse_job_monthly_rollups"),
+      pulse_vat_summary: cloneRows("pulse_vat_summary"),
+      pulse_cashflow_monthly: cloneRows("pulse_cashflow_monthly"),
+    };
+  };
+  const warmed = warmSnapshot();
+  const cloneWarmed = () => JSON.parse(JSON.stringify(warmed));
+
+  // 1) Returned { error: TimeoutError } -> falls back cleanly
+  resetOfflineHarness({ supabaseSeed: cloneWarmed() });
   let rpcCalls = 0;
   globalThis.__pulseOfflineSupabase.__registerRpc("commit_recalc_core_outputs_tx", async () => {
     rpcCalls++;
@@ -590,13 +617,14 @@ test("Cat258.4: pureRelationalRecalcRunner falls back cleanly on TimeoutError an
     clientId,
     clientName: "Timeout Test Co",
     persist: true,
+    dirtyDomains: ["cashflow"],
     supabase: globalThis.__pulseOfflineSupabase,
   });
   assert.equal(okRes.ok, true);
   assert.equal(rpcCalls, 1);
 
   // 2) Thrown DOMException-like TimeoutError -> falls back cleanly
-  resetOfflineHarness({ supabaseSeed: seed() });
+  resetOfflineHarness({ supabaseSeed: cloneWarmed() });
   globalThis.__pulseOfflineSupabase.__registerRpc("commit_recalc_core_outputs_tx", async () => {
     const err = new Error("The operation was aborted due to timeout");
     err.name = "TimeoutError";
@@ -606,12 +634,13 @@ test("Cat258.4: pureRelationalRecalcRunner falls back cleanly on TimeoutError an
     clientId,
     clientName: "Timeout Test Co",
     persist: true,
+    dirtyDomains: ["cashflow"],
     supabase: globalThis.__pulseOfflineSupabase,
   });
   assert.equal(okThrownRes.ok, true);
 
   // 3) Non-timeout error (42501 permission denied) -> still throws
-  resetOfflineHarness({ supabaseSeed: seed() });
+  resetOfflineHarness({ supabaseSeed: cloneWarmed() });
   globalThis.__pulseOfflineSupabase.__registerRpc("commit_recalc_core_outputs_tx", async () => ({
     data: null,
     error: { code: "42501", message: "permission denied for function commit_recalc_core_outputs_tx" },
@@ -622,6 +651,7 @@ test("Cat258.4: pureRelationalRecalcRunner falls back cleanly on TimeoutError an
         clientId,
         clientName: "Timeout Test Co",
         persist: true,
+        dirtyDomains: ["cashflow"],
         supabase: globalThis.__pulseOfflineSupabase,
       }),
     /Atomic recalc commit failed: permission denied/

@@ -859,6 +859,13 @@ export async function applyFleetClientSettingsUpdates({
           let didRecalcInSaveClientSettings = false;
           let didWriteAfterStep1Recalc = false;
 
+          const hasNbEdit =
+            changes["nbToFind.useTargets"] !== undefined ||
+            changes["nbToFind.useBudgetForTargets"] !== undefined ||
+            changes["nbToFind.directCostsPct"] !== undefined ||
+            changes["nbToFind.perFyListsEnabled"] !== undefined;
+          const deferStep1Recalc = Boolean(hasNbEdit && changes["main.fyStartDate"] === undefined);
+
           // 1. Standard ClientSettingsView fields via saveClientSettings
           const settingsPatch = buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules);
           if (Object.keys(settingsPatch).length > 0) {
@@ -868,8 +875,9 @@ export async function applyFleetClientSettingsUpdates({
               clientSheetId: resolvedClientSheetId,
               settings: settingsPatch,
               deferMasterRecompute: true,
+              deferCalcRecompute: deferStep1Recalc,
             });
-            didRecalcInSaveClientSettings = true;
+            didRecalcInSaveClientSettings = !deferStep1Recalc;
           }
 
           // 2. Direct tenant_key_info: personal_income_tax_managed

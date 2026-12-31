@@ -20,8 +20,10 @@ import {
   formatVariableRetainerTag,
   formatVarRetainerMonthJobName,
   computeInclusiveRetainerMonths,
+  parseAccountingFloat,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
+const parseMoneyStrict_ = (v) => { const n = parseAccountingFloat(v, { stripPercent: false, strict: true }); return n === null ? NaN : n; };
 import { getSessionUser } from "./authService.js";
 import { invalidatePmaClientCache, memoryCache } from "./cacheService.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
@@ -1107,7 +1109,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
     const periodToInvAdjust = -invToPeriodAdjust;
 
     const hasExplicitAmount = newMonthlyAmount !== undefined && newMonthlyAmount !== null && newMonthlyAmount !== "";
-    const revenue = hasExplicitAmount ? parseFloat(newMonthlyAmount) : retParseMoney(parentRow[32]);
+    const revenue = hasExplicitAmount ? parseMoneyStrict_(newMonthlyAmount) : retParseMoney(parentRow[32]);
     const perInvoiceAmount = Math.round(revenue * intervalMonths * 100) / 100;
     const vat = parentRow[34];
 
@@ -2425,11 +2427,11 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
 
       const childDates = childRows.map(cr => retParseSheetDate(cr.row[43])).filter(Boolean);
       const intervalMonths = retDetectIntervalMonths(childDates, parentRow[35]) || 1;
-      const parsedAmount = parseFloat(newMonthlyAmount);
+      const parsedAmount = parseMoneyStrict_(newMonthlyAmount);
       const perInvoiceAmount = parsedAmount * intervalMonths;
 
       const hasDcLeg = newMonthlyDirectCosts !== undefined && newMonthlyDirectCosts !== null && String(newMonthlyDirectCosts).trim() !== "";
-      const parsedDcLeg = hasDcLeg ? parseFloat(newMonthlyDirectCosts) : NaN;
+      const parsedDcLeg = hasDcLeg ? parseMoneyStrict_(newMonthlyDirectCosts) : NaN;
       const updateData = [
         { range: `Confirmed!${revCol}${parentRowNum}`, values: [[parsedAmount]] },
         ...(hasDcLeg && Number.isFinite(parsedDcLeg) && parsedDcLeg >= 0 ? [{ range: `Confirmed!AH${parentRowNum}`, values: [[parsedDcLeg]] }] : []),
@@ -2684,13 +2686,14 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       allWriteData.push({ range: `Confirmed!${colLetter}${newParentRowNum}`, values: [[sanitizeFormulaInput(String(val))]] });
     }
     const agToAmCols = ["AG", "AH", "AI", "AJ", "AK", "AL", "AM"];
+    const parsedAmount = parseMoneyStrict_(newMonthlyAmount);
     const hasDcSplit = newMonthlyDirectCosts !== undefined && newMonthlyDirectCosts !== null && String(newMonthlyDirectCosts).trim() !== "";
-    const parsedDcSplit = hasDcSplit ? parseFloat(newMonthlyDirectCosts) : NaN;
+    const parsedDcSplit = hasDcSplit ? parseMoneyStrict_(newMonthlyDirectCosts) : NaN;
     const dirCostVal = hasDcSplit && Number.isFinite(parsedDcSplit) && parsedDcSplit >= 0 ? Math.round(parsedDcSplit * 100) / 100 : retParseMoney(copiedAGtoAM[1]);
     if (isJobCosting) {
       const newEndVal = oldEndDate ? retFmtDate(oldEndDate) : sanitizeFormulaInput(String(copiedAGtoAM[6] || ""));
       allWriteData.push(
-        { range: `Confirmed!AG${newParentRowNum}`, values: [[newMonthlyAmount]] },
+        { range: `Confirmed!AG${newParentRowNum}`, values: [[parsedAmount]] },
         { range: `Confirmed!AI${newParentRowNum}`, values: [[sanitizeFormulaInput(String(copiedAGtoAM[2] ?? ""))]] },
         { range: `Confirmed!AJ${newParentRowNum}`, values: [[sanitizeFormulaInput(String(copiedAGtoAM[3] ?? ""))]] },
         { range: `Confirmed!AK${newParentRowNum}`, values: [[sanitizeFormulaInput(String(copiedAGtoAM[4] ?? ""))]] },
@@ -2704,7 +2707,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       for (let i = 0; i < agToAmCols.length; i++) {
         const colLetter = agToAmCols[i];
         let val = copiedAGtoAM[i] !== undefined ? copiedAGtoAM[i] : "";
-        if (colLetter === "AG") val = newMonthlyAmount;
+        if (colLetter === "AG") val = parsedAmount;
         else if (colLetter === "AH") val = dirCostVal;
         else if (colLetter === "AL") val = retFmtDate(newJobStartDate);
         else if (colLetter === "AM") val = oldEndDate ? retFmtDate(oldEndDate) : sanitizeFormulaInput(String(copiedAGtoAM[i] || ""));
@@ -2713,7 +2716,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       }
     }
 
-    const newPerInvoiceAmount = newMonthlyAmount * (intervalMonths || 1);
+    const newPerInvoiceAmount = parsedAmount * (intervalMonths || 1);
     for (const rn of relabelRows) {
       allWriteData.push({ range: `Confirmed!B${rn}`, values: [[formatTextForSheetUserEntered(newJobName)]] });
       const srcOrigRow = rows[rn - 2] || [];

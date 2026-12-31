@@ -1529,6 +1529,15 @@ export function rewriteRowFormulasToTargetRow(
       }
     }
   }
+  if (options?.isWave10V2 && targetSheetName) {
+    if (isParentRow) {
+      out[12] = "";
+      out[13] = `=IF(OR(AG${targetRowNum}="",KeyInfo!$D$12=0),"",AG${targetRowNum}*KeyInfo!$D$12)`;
+      out[14] = `=IF(AND(N${targetRowNum}="",K${targetRowNum}=""),"",N(N${targetRowNum})-N(K${targetRowNum}))`;
+      out[33] = `=IF(N(K${targetRowNum})+N(Q${targetRowNum})=0,"",N(K${targetRowNum})+N(Q${targetRowNum}))`;
+    }
+    return out;
+  }
   if (isJobCosting && targetSheetName) {
     const hasCoreFields =
       (out[32] !== "" && out[32] !== null && out[32] !== undefined) ||

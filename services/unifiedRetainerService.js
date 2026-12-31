@@ -782,8 +782,8 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
           days_to_pay: keepPh?.days_to_pay ?? defaultDaysToPay,
           status: "",
           is_placeholder: true,
-          ...(keepPhRolled && keepPh?.original_send_date ? { original_send_date: keepPh.original_send_date } : {}),
-          ...(keepPhRolled && keepPh?.field_notes ? { field_notes: keepPh.field_notes } : {}),
+          original_send_date: keepPhRolled && keepPh?.original_send_date ? keepPh.original_send_date : (keepPh?.original_send_date || ""),
+          field_notes: keepPh?.field_notes && typeof keepPh.field_notes === "object" ? keepPh.field_notes : {},
           raw_cells: [cp.expectedGroupInvoiceNet, resolvedInvRef, sendInfo, keepPh?.days_to_pay ?? defaultDaysToPay, "", 0, ""],
         });
       }
@@ -830,8 +830,8 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
           row_offset: targetOff, slot_index: targetSlot, slot_order: (targetOff - rowOff) * 3 + targetSlot,
           description: descStr, amount: gapNeeded, vat_applicable: vatStr, received_date: expDate, days_to_pay: daysVal,
           status: "", external_app_id: extId, is_placeholder: true,
-          ...(keepExpRolled && keepExp?.original_received_date ? { original_received_date: keepExp.original_received_date } : {}),
-          ...(keepExpRolled && keepExp?.field_notes ? { field_notes: keepExp.field_notes } : {}),
+          original_received_date: keepExpRolled && keepExp?.original_received_date ? keepExp.original_received_date : (keepExp?.original_received_date || ""),
+          field_notes: keepExp?.field_notes && typeof keepExp.field_notes === "object" ? keepExp.field_notes : {},
           raw_cells: [descStr, gapNeeded, vatStr, expDate, daysVal, "", extId],
         });
       }
@@ -1526,7 +1526,7 @@ export async function promotePipelineRetainerToConfirmed({
 /**
  * Consolidates a legacy multi-row `[VarRetainer]` series onto its earliest anchor
  * `pulse_jobs` row in place, migrating invoices/expenses/commissions and upgrading
- * `pulse_retainer_series.series_type` to `"unified"`.
+ * `pulse_retainer_series.series_type` to `"fixed"` (with `metadata.retainerFlavor = "variable"`).
  */
 export async function consolidateLegacyVariableRetainerInPlace({
   sessionUser,

@@ -563,8 +563,14 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
             agreement: agr,
             feeRevenue: toNum(series.base_revenue, 0),
             grossMargin: round2(toNum(series.base_revenue, 0) - serDeductibleCosts),
+            allDirectMargin: round2(toNum(series.base_revenue, 0) - toNum(series?.base_direct_costs, 0)),
           })
-      : computeCommissionAgreementTotal({ agreement: agr, feeRevenue: feeCtx.feeRevenue, grossMargin: feeCtx.grossMargin });
+      : computeCommissionAgreementTotal({
+          agreement: agr,
+          feeRevenue: feeCtx.feeRevenue,
+          grossMargin: feeCtx.grossMargin,
+          allDirectMargin: feeCtx.allDirectMargin,
+        });
 
     const resolvedPayeeDisplayName =
       agr.payee_type === "employee"

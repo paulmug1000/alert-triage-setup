@@ -122,7 +122,6 @@ const THREE_BAND_TABS = new Set([
   "Budget",
   "Performance",
   "Dashboard",
-  "GPbyPL",
   "VAT",
 ]);
 const CASH_SHEET_MONTH_COLS = 36; // B (1) .. AK (36)
@@ -284,7 +283,7 @@ function resolveFormulaCellTabAndShift_(targetTab, colIdx, deltaMonths) {
  * Pure formula shifter for 3-year Sheet Bridge rollovers and non-12-month FY re-anchors.
  * Accepts either integer `deltaYears` (`-10..10`) or `{ deltaMonths }` (`-120..120`).
  * Shifts monthly column references on `Cash`, 3-band tabs (`Outgoings`,
- * `OutgNotes`, `NBtoFind`, `Budget`, `Performance`, `Dashboard`, `GPbyPL`, `VAT`),
+ * `OutgNotes`, `NBtoFind`, `Budget`, `Performance`, `Dashboard`, `VAT`),
  * and `Salaries` by `-deltaMonths`, preserving `$` anchors and string literals
  * while reporting any cell reference that falls outside the target 3-FY Sheet window.
  */

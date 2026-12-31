@@ -38,6 +38,7 @@ function timingLabel(timing) {
   return "Upfront";
 }
 
+const HOVER_SCROLL_UNLOCK_MS = 1000;
 const LATEST_LIFECYCLE_CACHE_MAX = 50;
 const latestLifecycleCacheByKey = new Map();
 
@@ -133,9 +134,56 @@ export default function RetainerLifecycleSection({
   const [splitDcVal, setSplitDcVal] = useState("");
 
   const hydratedKeyRef = useRef("");
+  const sectionRootRef = useRef(null);
   const scheduleScrollRef = useRef(null);
   const theadRef = useRef(null);
   const didInitialScrollRef = useRef(false);
+  const isPointerInsideRef = useRef(false);
+  const innerScrollUnlockedRef = useRef(false);
+  const hoverUnlockTimerRef = useRef(null);
+
+  const clearHoverUnlockTimer = useCallback(() => {
+    if (hoverUnlockTimerRef.current !== null) {
+      clearTimeout(hoverUnlockTimerRef.current);
+      hoverUnlockTimerRef.current = null;
+    }
+  }, []);
+
+  const armHoverScrollUnlock = useCallback(() => {
+    clearHoverUnlockTimer();
+    hoverUnlockTimerRef.current = setTimeout(() => {
+      hoverUnlockTimerRef.current = null;
+      if (isPointerInsideRef.current) {
+        innerScrollUnlockedRef.current = true;
+      }
+    }, HOVER_SCROLL_UNLOCK_MS);
+  }, [clearHoverUnlockTimer]);
+
+  const handleSectionMouseEnter = useCallback(() => {
+    isPointerInsideRef.current = true;
+    if (!innerScrollUnlockedRef.current) {
+      armHoverScrollUnlock();
+    }
+  }, [armHoverScrollUnlock]);
+
+  const handleSectionMouseMove = useCallback(() => {
+    isPointerInsideRef.current = true;
+    if (!innerScrollUnlockedRef.current && hoverUnlockTimerRef.current === null) {
+      armHoverScrollUnlock();
+    }
+  }, [armHoverScrollUnlock]);
+
+  const unlockInnerScrollNow = useCallback(() => {
+    isPointerInsideRef.current = true;
+    clearHoverUnlockTimer();
+    innerScrollUnlockedRef.current = true;
+  }, [clearHoverUnlockTimer]);
+
+  const lockInnerScroll = useCallback(() => {
+    isPointerInsideRef.current = false;
+    clearHoverUnlockTimer();
+    innerScrollUnlockedRef.current = false;
+  }, [clearHoverUnlockTimer]);
   const hasId = Boolean((clientId || clientName) && (jobUuid || retainerSeriesId));
 
   const hydrateSeqRef = useRef(0);
@@ -236,6 +284,64 @@ export default function RetainerLifecycleSection({
       }
     };
   }, [expanded, activeTab, loading, periods, prevCalendarYm]);
+
+  useEffect(() => {
+    const rootEl = sectionRootRef.current;
+    const outerScroller =
+      rootEl && typeof rootEl.closest === "function"
+        ? rootEl.closest(".portal-job-modal-body")
+        : null;
+    if (!outerScroller) {
+      return () => clearHoverUnlockTimer();
+    }
+    const onOuterScroll = () => {
+      if (!innerScrollUnlockedRef.current && isPointerInsideRef.current) {
+        armHoverScrollUnlock();
+      }
+    };
+    outerScroller.addEventListener("scroll", onOuterScroll, { passive: true });
+    return () => {
+      outerScroller.removeEventListener("scroll", onOuterScroll);
+      clearHoverUnlockTimer();
+    };
+  }, [armHoverScrollUnlock, clearHoverUnlockTimer]);
+
+  useEffect(() => {
+    if (!expanded || activeTab !== "schedule" || loading) {
+      clearHoverUnlockTimer();
+      innerScrollUnlockedRef.current = false;
+      return undefined;
+    }
+    const container = scheduleScrollRef.current;
+    if (!container) return undefined;
+
+    const onScheduleWheel = (e) => {
+      if (innerScrollUnlockedRef.current) return;
+      if (e.ctrlKey || e.metaKey) return;
+      if (e.deltaY === 0 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+      const outerScroller =
+        typeof container.closest === "function"
+          ? container.closest(".portal-job-modal-body")
+          : null;
+      if (!outerScroller || outerScroller.scrollHeight <= outerScroller.clientHeight + 1) {
+        return;
+      }
+      const pixelDeltaY =
+        e.deltaMode === 1
+          ? e.deltaY * 16
+          : e.deltaMode === 2
+            ? e.deltaY * (outerScroller.clientHeight || 400)
+            : e.deltaY;
+      e.preventDefault();
+      outerScroller.scrollTop += pixelDeltaY;
+      armHoverScrollUnlock();
+    };
+
+    container.addEventListener("wheel", onScheduleWheel, { passive: false });
+    return () => {
+      container.removeEventListener("wheel", onScheduleWheel);
+    };
+  }, [expanded, activeTab, loading, armHoverScrollUnlock, clearHoverUnlockTimer]);
 
   const runAction = async (payload) => {
     setSaving(true);
@@ -438,6 +544,11 @@ export default function RetainerLifecycleSection({
 
   return (
     <div
+      ref={sectionRootRef}
+      onMouseEnter={handleSectionMouseEnter}
+      onMouseMove={handleSectionMouseMove}
+      onMouseDown={unlockInnerScrollNow}
+      onMouseLeave={lockInnerScroll}
       style={{
         marginTop: "0.5rem",
         marginBottom: "0.5rem",

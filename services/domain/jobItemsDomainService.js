@@ -1827,7 +1827,8 @@ export function buildRetainerPeriodPlaceholderInvoice({
     amount !== null && amount !== undefined && amount !== ""
       ? round2_(parseMoney_(amount))
       : round2_(parseMoney_(job?.revenue));
-  const rowOffset = period ? (Number(period.period_index) || 0) + 1 : 1;
+  const metaOff = Number(period?.metadata?.sourceRowOffset);
+  const rowOffset = Number.isInteger(metaOff) && metaOff >= 1 ? metaOff : (period ? (Number(period.period_index) || 0) + 1 : 1);
   const cleanRef = normalizeStr_(invoiceRef);
   const resolvedRef =
     cleanRef || preserveBlankRef

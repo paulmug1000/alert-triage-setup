@@ -405,7 +405,6 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
 
   const dashLabels = stmtLabels("dashboard", CANONICAL_DASHBOARD_LABELS);
   const perfLabels = stmtLabels("performance", {});
-  const gpLabels = stmtLabels("gp_by_pl", {});
   const y0Labels = { ...CANONICAL_YEAR0_LABELS };
   for (const r of inputs.existingYear0Rows || []) {
     if (r?.row_index && r.line_label) y0Labels[Number(r.row_index)] = r.line_label;
@@ -429,7 +428,6 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
   const scopes = {
     dashboard: createScopeStore_(fyCount),
     performance: createScopeStore_(fyCount),
-    gp_by_pl: createScopeStore_(fyCount),
     vat: createScopeStore_(fyCount),
     cashflow: createScopeStore_(fyCount),
     budget: createScopeStore_(fyCount),
@@ -441,7 +439,6 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
 
   projectScopeFromCalc_(scopes.dashboard, res.dashboardResult?.rows, res.dashboardResult?.fyTotals, totalMonths, fyCount, dashLabels);
   projectScopeFromCalc_(scopes.performance, res.performanceResult?.rows, res.performanceResult?.fyTotals, totalMonths, fyCount, perfLabels);
-  projectScopeFromCalc_(scopes.gp_by_pl, res.gpByPlResult?.rows, res.gpByPlResult?.fyTotals, totalMonths, fyCount, gpLabels);
   projectScopeFromCalc_(scopes.vat, res.vatResult?.rows, null, totalMonths, fyCount, {});
   projectScopeFromCalc_(scopes.cashflow, res.cashResult?.rows, null, totalMonths, fyCount, cashLabels);
   projectScopeFromCalc_(scopes.budget, res.budgetResult?.rows, res.budgetResult?.fyTotals, totalMonths, fyCount, budLabels);
@@ -489,7 +486,6 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
     year0Yms,
     scopes,
     dashboardByProductLine: res.dashboardResult?.byProductLine || null,
-    gpByProductLine: res.gpByPlResult?.byProductLine || null,
     outgoingsResult: res.outgoingsResult || {},
     salariesResult: res.salariesResult || {},
     nbToFindResult: res.nbToFindResult || {},
@@ -549,7 +545,6 @@ function reconstructSeriesFromSql_({
   const scopes = {
     dashboard: createScopeStore_(fyCount),
     performance: createScopeStore_(fyCount),
-    gp_by_pl: createScopeStore_(fyCount),
     vat: createScopeStore_(fyCount),
     cashflow: createScopeStore_(fyCount),
     budget: createScopeStore_(fyCount),
@@ -580,32 +575,11 @@ function reconstructSeriesFromSql_({
     "pl:total_sales": "totalSales",
     "pl:share_pct": "sharePct",
   };
-  const gpPlPropMap = {
-    "gp_pl:sal_alloc": "salAlloc",
-    "gp_pl:div_alloc": "divAlloc",
-    "gp_pl:contr_alloc": "contrAlloc",
-    "gp_pl:staff_alloc": "staffAlloc",
-    "gp_pl:exp_alloc": "expAlloc",
-    "gp_pl:retainer_sales": "retainerSales",
-    "gp_pl:project_sales": "projectSales",
-    "gp_pl:total_sales": "totalSales",
-    "gp_pl:delivery_staff": "deliveryStaff",
-    "gp_pl:delivery_expenses": "deliveryExpenses",
-    "gp_pl:direct_costs": "directCosts",
-    "gp_pl:total_cos": "totalCos",
-    "gp_pl:gross_profit": "grossProfit",
-    "gp_pl:gp_margin": "gpMargin",
-  };
 
   const dashPlSet = new Set();
   const dashPlLabels = {};
   const dashPlMonthly = {};
   const dashPlFyTotals = Array.from({ length: fyCount }, () => ({}));
-
-  const gpPlSet = new Set();
-  const gpPlLabels = {};
-  const gpPlMetrics = {};
-  const gpPlFyTotals = Array.from({ length: fyCount }, () => ({}));
 
   const nbCashKeySet = new Set(NB_CASH_METRIC_KEYS);
   const nbCashSeriesMap = {};
@@ -650,27 +624,6 @@ function reconstructSeriesFromSql_({
           if (!dashPlMonthly[plKey]) dashPlMonthly[plKey] = {};
           if (!dashPlMonthly[plKey][prop]) dashPlMonthly[plKey][prop] = new Array(totalMonths).fill(0);
           dashPlMonthly[plKey][prop][mIdx] = toNumOrZero(val);
-        }
-      }
-      continue;
-    }
-
-    if (scopeName === "gp_by_pl" && plKey && Object.prototype.hasOwnProperty.call(gpPlPropMap, mKey)) {
-      const prop = gpPlPropMap[mKey];
-      gpPlSet.add(plKey);
-      if (row.line_label) gpPlLabels[plKey] = row.line_label;
-      if (pYm.startsWith("FY:")) {
-        const fy = fyIdxByStartYm.get(pYm.slice(3));
-        if (Number.isInteger(fy) && fy >= 0 && fy < fyCount) {
-          if (!gpPlFyTotals[fy][plKey]) gpPlFyTotals[fy][plKey] = {};
-          gpPlFyTotals[fy][plKey][prop] = toNumOrZero(val);
-        }
-      } else {
-        const mIdx = calIdxByYm.get(pYm);
-        if (Number.isInteger(mIdx) && mIdx >= 0 && mIdx < totalMonths) {
-          if (!gpPlMetrics[plKey]) gpPlMetrics[plKey] = {};
-          if (!gpPlMetrics[plKey][prop]) gpPlMetrics[plKey][prop] = new Array(totalMonths).fill(0);
-          gpPlMetrics[plKey][prop][mIdx] = toNumOrZero(val);
         }
       }
       continue;
@@ -727,13 +680,10 @@ function reconstructSeriesFromSql_({
     if (!lbl) continue;
     const plCode = `PL${i + 1}`;
     dashPlSet.add(plCode);
-    gpPlSet.add(plCode);
     if (!dashPlLabels[plCode]) dashPlLabels[plCode] = lbl;
-    if (!gpPlLabels[plCode]) gpPlLabels[plCode] = lbl;
   }
 
   const dashPls = sortPls(dashPlSet);
-  const gpPls = sortPls(gpPlSet);
   for (const plCode of dashPls) {
     if (!dashPlMonthly[plCode]) dashPlMonthly[plCode] = {};
     for (const prop of Object.values(dashPlPropMap)) {
@@ -750,36 +700,10 @@ function reconstructSeriesFromSql_({
       }
     }
   }
-  for (const plCode of gpPls) {
-    if (!gpPlMetrics[plCode]) gpPlMetrics[plCode] = {};
-    for (const prop of Object.values(gpPlPropMap)) {
-      if (!Array.isArray(gpPlMetrics[plCode][prop])) {
-        gpPlMetrics[plCode][prop] = new Array(totalMonths).fill(0);
-      }
-    }
-    for (let fy = 0; fy < fyCount; fy++) {
-      if (!gpPlFyTotals[fy][plCode]) gpPlFyTotals[fy][plCode] = {};
-      for (const prop of Object.values(gpPlPropMap)) {
-        if (gpPlFyTotals[fy][plCode][prop] === undefined) {
-          gpPlFyTotals[fy][plCode][prop] = 0;
-        }
-      }
-    }
-  }
   const dashByPl =
     dashPls.length > 0
       ? { productLines: dashPls, labelsByPl: dashPlLabels, monthly: dashPlMonthly, fyTotals: dashPlFyTotals }
       : dv.dashboardResult?.byProductLine || null;
-  const gpByPl =
-    gpPls.length > 0
-      ? {
-          productLines: gpPls,
-          labelsByPl: gpPlLabels,
-          poolTotals: dv.gpByPlResult?.byProductLine?.poolTotals || {},
-          metricsByPl: gpPlMetrics,
-          fyTotals: gpPlFyTotals,
-        }
-      : dv.gpByPlResult?.byProductLine || null;
 
   const nbCashSeries = hasAnyNbCashSql
     ? {
@@ -822,7 +746,6 @@ function reconstructSeriesFromSql_({
     year0Yms,
     scopes,
     dashboardByProductLine: dashByPl,
-    gpByProductLine: gpByPl,
     outgoingsResult: rawOutg,
     salariesResult: dv.salariesResult || {},
     nbToFindResult: dv.nbToFindResult || scopes.nb_to_find.rowsByKey || {},
@@ -981,11 +904,10 @@ export async function loadClientContinuousMetricSeries(
             await Promise.all([
               fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
                 scenarioId,
-                scopes: ["dashboard", "year0", "nb_to_find", "performance", "budget", "cashflow", "gp_by_pl", "outgoings", "salaries"],
+                scopes: ["dashboard", "year0", "nb_to_find", "performance", "budget", "cashflow", "outgoings", "salaries"],
                 selectCols:
                   "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
                 concurrency: 8,
-                extraFilterFn: (q, scope) => (scope === "gp_by_pl" ? q.neq("product_line_key", "") : q),
               }),
               fetchPaginatedRowsByClientId_(
                 supabase,
@@ -1727,7 +1649,6 @@ export function buildPortalHomeAndPerformanceFromSeries({
     thresholds: perfThresholds,
     lineItemLabels,
     years,
-    gpByProductLine: series.gpByProductLine || null,
   };
 
   return { payload, performanceData };

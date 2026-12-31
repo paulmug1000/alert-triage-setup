@@ -3,7 +3,7 @@
  * PULSE STAGE GATE — OPTION 1: LIVE GOOGLE SHEETS PARITY (READ-ONLY)
  * ============================================================================
  * 100% read-only verification comparing live bridged Google Client Sheets
- * (`Performance`, `Dashboard`, `GPbyPL`, `VAT`, `Cash`) directly against
+ * (`Performance`, `Dashboard`, `VAT`, `Cash`) directly against
  * relational SQL storage (`loadRelationalFinancialGrids`).
  *
  * Usage:

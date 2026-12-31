@@ -37,7 +37,7 @@ import {
   retGeneratePlaceholderInvoiceRef,
 } from "../../services/retainersCore.js";
 import { buildRetainerChildRowsWritePlan } from "../../services/retainersFixedService.js";
-import { auditInvoiceGapsOnRepo } from "../../services/automators/pureInvoiceAutomatorService.js";
+import { auditInvoiceGapsOnRepo, auditRetainerInvoicesOnRepo_ } from "../../services/automators/pureInvoiceAutomatorService.js";
 import { findSlotWithTolerance_ } from "../../services/nativeInvoiceAutomatorService.js";
 import { inspectInboundRetainerInvoiceEdits_ } from "../../services/sheetBridge/retainerInboundGuard.js";
 import { classifyRevenueMismatchInvoiceSlot } from "../../utils/helpers.js";
@@ -338,4 +338,103 @@ test("Cat270.5: retainerInboundGuard ignores PLACE-INV -> real ref replacement a
 
   const portalModalSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalInvoiceDetailModal.jsx"), "utf8");
   assert.ok(portalModalSrc.includes("isAutoEditLocked"), "PortalInvoiceDetailModal must lock fields for automatic placeholders");
+});
+
+test("Cat270.6: auditRetainerInvoicesOnRepo_ restores missing PLACE-INV placeholders onto active unbilled periods without duplicating periods or filling paused/non-anchor rows", () => {
+  // Legacy fixed-retainer job (revenue=0 on periods) + Unified anchor job (paused + grouped quarterly + active unbilled)
+  const legacyJob = {
+    id: "j-leg-heal",
+    customer_name: "ANRPR Client",
+    job_name: "Monthly PR",
+    job_type: "Retainer",
+    revenue: 1500,
+    direct_costs: 0,
+    vat_applicable: "Yes",
+    start_date: "01-Jan-27",
+    end_date: "31-Dec-50",
+    no_end_date: true,
+    sheet_child_row_count: 2,
+    extra_fields: {},
+  };
+  const legacyPeriods = [
+    { id: "lp0", job_id: legacyJob.id, period_index: 0, period_ym: "2027-01", revenue: 0, period_status: "active", billing_group_key: "", metadata: { sourceRowOffset: 1 } },
+    { id: "lp1", job_id: legacyJob.id, period_index: 1, period_ym: "2027-02", revenue: 0, period_status: "active", billing_group_key: "", metadata: { sourceRowOffset: 2 } },
+  ];
+  const unifiedJob = {
+    id: "j-uni-heal",
+    customer_name: "Unified Client",
+    job_name: "Quarterly Retainer",
+    job_type: "Retainer",
+    revenue: 2000,
+    direct_costs: 0,
+    vat_applicable: "Yes",
+    start_date: "01-Jan-27",
+    end_date: "31-May-27",
+    no_end_date: false,
+    sheet_child_row_count: 5,
+    extra_fields: {},
+  };
+  const unifiedPeriods = [
+    { id: "up0", job_id: unifiedJob.id, period_index: 0, period_ym: "2027-01", revenue: 2000, period_status: "active", billing_group_key: "bg_q1", metadata: { sourceRowOffset: 1, unifiedPeriodAnchor: true } },
+    { id: "up1", job_id: unifiedJob.id, period_index: 1, period_ym: "2027-02", revenue: 2000, period_status: "active", billing_group_key: "bg_q1", metadata: { sourceRowOffset: 2, unifiedPeriodAnchor: true } },
+    { id: "up2", job_id: unifiedJob.id, period_index: 2, period_ym: "2027-03", revenue: 2000, period_status: "active", billing_group_key: "bg_q1", metadata: { sourceRowOffset: 3, unifiedPeriodAnchor: true } },
+    { id: "up3", job_id: unifiedJob.id, period_index: 3, period_ym: "2027-04", revenue: 0, period_status: "paused", billing_group_key: "", metadata: { sourceRowOffset: 4, unifiedPeriodAnchor: true } },
+    { id: "up4", job_id: unifiedJob.id, period_index: 4, period_ym: "2027-05", revenue: 2000, period_status: "active", billing_group_key: "", metadata: { sourceRowOffset: 5, unifiedPeriodAnchor: true } },
+  ];
+  const invByJob = new Map([[legacyJob.id, []], [unifiedJob.id, []]]);
+  const perByJob = new Map([[legacyJob.id, [...legacyPeriods]], [unifiedJob.id, [...unifiedPeriods]]]);
+  let seq = 1;
+  const repo = {
+    clientId: "c1",
+    clientName: "Tenant",
+    confirmedJobs: [legacyJob, unifiedJob],
+    seriesById: new Map(),
+    retainerRateTiers: [],
+    newUuid: () => `heal-${seq++}`,
+    getInvoicesForJob: (jId) => invByJob.get(jId) || [],
+    getExpensesForJob: () => [],
+    getPeriodsForJob: (jId) => perByJob.get(jId) || [],
+    syncInvoiceRawCells: () => {},
+    upsertInvoice: (inv) => {
+      const list = invByJob.get(inv.job_id) || [];
+      const idx = list.findIndex((x) => x.id === inv.id);
+      if (idx >= 0) list[idx] = inv;
+      else list.push(inv);
+      invByJob.set(inv.job_id, list);
+    },
+    upsertPeriod: (p) => {
+      const list = perByJob.get(p.job_id) || [];
+      const idx = list.findIndex((x) => x.id === p.id);
+      if (idx >= 0) list[idx] = p;
+      else list.push(p);
+      perByJob.set(p.job_id, list);
+    },
+    removeInvoice: () => {},
+    removeExpense: () => {},
+    upsertJob: () => {},
+    markJobTabDirty: () => {},
+  };
+
+  auditRetainerInvoicesOnRepo_(repo, { nowDate: new Date("2027-01-05T00:00:00Z") });
+
+  const healedLegacy = invByJob.get(legacyJob.id);
+  const legJan = healedLegacy.find((i) => i.retainer_period_id === "lp0");
+  const legFeb = healedLegacy.find((i) => i.retainer_period_id === "lp1");
+  assert.ok(legJan && legFeb, "Legacy active unbilled periods must be restored");
+  assert.match(legJan.invoice_ref, /^PLACE-INV-Jan-27-\d{4}$/);
+  assert.equal(legJan.amount, 1500);
+  assert.equal(legFeb.amount, 1500);
+  assert.equal(healedLegacy.filter((i) => i.retainer_period_id === "lp0").length, 1, "Must not duplicate lp0");
+  assert.equal(healedLegacy.filter((i) => i.retainer_period_id === "lp1").length, 1, "Must not duplicate lp1");
+
+  const healedUni = invByJob.get(unifiedJob.id);
+  assert.equal(healedUni.length, 2, "Only bg_q1 anchor (up0) and active standalone (up4) should be restored");
+  const uniAnchor = healedUni.find((i) => i.retainer_period_id === "up0");
+  const uniMay = healedUni.find((i) => i.retainer_period_id === "up4");
+  assert.ok(uniAnchor && uniMay);
+  assert.equal(uniAnchor.amount, 6000, "Quarterly group anchor restores 3 * £2,000");
+  assert.equal(uniMay.amount, 2000, "Active standalone month restores £2,000");
+  assert.equal(healedUni.some((i) => i.retainer_period_id === "up1" || i.retainer_period_id === "up2"), false, "Non-anchor bg_q1 months must stay blank");
+  assert.equal(healedUni.some((i) => i.retainer_period_id === "up3"), false, "Paused period must stay blank");
+  assert.equal(perByJob.get(unifiedJob.id).length, 5, "Must not duplicate unified periods");
 });

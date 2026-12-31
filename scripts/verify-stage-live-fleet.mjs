@@ -438,12 +438,10 @@ async function run() {
           let verifiedPreCutoverBaseline = false;
           if (storedDagV < DAG_VECTORS_VERSION) {
             const useLegacy3Slot = storedDagV < 3 && overflowJobs.length > 0;
-            const useLegacyGpRow49 = storedDagV < 4;
             const useLegacyRetainerSlot1 = storedDagV < 5;
             const resBaseline = runPureRelationalCalculation(inputs, {
               useStoredRollupDate: true,
               allowPipelineOverflow: !useLegacy3Slot,
-              useLegacyGpByPlRow49: useLegacyGpRow49,
               useLegacyRetainerSlot1Only: useLegacyRetainerSlot1,
             });
             const cmpBaseline = comparePureRelationalWithStored({
@@ -454,21 +452,16 @@ async function run() {
             const resFreshPass2 = runPureRelationalCalculation(inputs, {
               useStoredRollupDate: true,
               allowPipelineOverflow: true,
-              useLegacyGpByPlRow49: false,
               useLegacyRetainerSlot1Only: false,
             });
             const deterministicFresh =
               JSON.stringify(result.vatResult?.rows) === JSON.stringify(resFreshPass2.vatResult?.rows) &&
-              JSON.stringify(result.cashResult?.rows) === JSON.stringify(resFreshPass2.cashResult?.rows) &&
-              JSON.stringify(result.gpByPlResult?.rows) === JSON.stringify(resFreshPass2.gpByPlResult?.rows);
+              JSON.stringify(result.cashResult?.rows) === JSON.stringify(resFreshPass2.cashResult?.rows);
             if (cmpBaseline.ok && deterministicFresh) {
               verifiedPreCutoverBaseline = true;
               const notes = [];
               if (useLegacy3Slot) {
                 notes.push(`${overflowJobs.length} Pipeline >3 job(s) ready for Decision #1 1:N recalc`);
-              }
-              if (useLegacyGpRow49) {
-                notes.push(`GPbyPL R19 ready for Decision #3 (R113) recalc`);
               }
               if (useLegacyRetainerSlot1) {
                 notes.push(`Fixed-retainer multi-slot/credit-note recognition ready for v5 recalc`);
@@ -651,7 +644,7 @@ async function run() {
         try {
           msRows = await fetchPaginatedMetricSeriesByScopes(sb, c.id, {
             scenarioId: "base",
-            scopes: ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"],
+            scopes: ["performance", "dashboard", "vat", "cashflow"],
             selectCols: "client_id, statement_scope, row_index, period_ym, numeric_value",
             extraFilterFn: yms.length > 0 ? (q) => q.in("period_ym", yms) : null,
           });

@@ -38,7 +38,6 @@ export function mapUpdatedClientTabsToDirtyDomains_(tabs = []) {
     Cash: "cash",
     Year0Data: "year0",
     VAT: "vat",
-    GPbyPL: "gp_by_pl",
     Dashboard: "dashboard",
     Performance: "performance",
     Budget: "budget",
@@ -2001,7 +2000,7 @@ export async function recomputeClientFormulasForBridge(
 
 /**
  * Re-evaluates TODAY()-dependent client financial formulas (Calcs -> ConfCalcs/PipeCalcs
- * -> Performance -> Dashboard -> Cash -> Year0Data -> VAT -> GPbyPL -> ErrorCheck) and
+ * -> Performance -> Dashboard -> Cash -> Year0Data -> VAT -> ErrorCheck) and
  * updates `pulse_financial_statements` when the UTC date rolls over (e.g., 1st of month).
  */
 export async function recomputeClientFinancialsForDateRollover(

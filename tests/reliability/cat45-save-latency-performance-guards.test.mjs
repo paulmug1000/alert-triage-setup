@@ -50,10 +50,10 @@ const {
   clearLastClientEditTimestamp,
 } = await import("../../services/masterEngineService.js");
 
-test("Cat45.1: fetchPaginatedMetricSeriesByScopes preserves zero rows, multi-page >1000 rows, gp_by_pl filter, and deduplicates ids", async () => {
+test("Cat45.1: fetchPaginatedMetricSeriesByScopes preserves zero rows, multi-page >1000 rows, extraFilterFn, and deduplicates ids", async () => {
   const fixture = buildPureRelationalPhase9TenantFixture();
   const rows = [];
-  // 1,250 rows in dashboard (including numeric_value = 0) + 15 in calcs + 4 in gp_by_pl (2 blank PL)
+  // 1,250 rows in dashboard (including numeric_value = 0) + 15 in calcs + 2 in performance (1 blank PL)
   for (let i = 0; i < 1250; i++) {
     rows.push({
       id: crypto.randomUUID(),
@@ -94,8 +94,8 @@ test("Cat45.1: fetchPaginatedMetricSeriesByScopes preserves zero rows, multi-pag
       client_id: fixture.clientId,
       client_name: fixture.clientName,
       scenario_id: "base",
-      statement_scope: "gp_by_pl",
-      metric_key: "gp",
+      statement_scope: "performance",
+      metric_key: "rev_pl1",
       product_line_key: "PL1",
       period_ym: "2026-04",
       row_index: 10,
@@ -109,8 +109,8 @@ test("Cat45.1: fetchPaginatedMetricSeriesByScopes preserves zero rows, multi-pag
       client_id: fixture.clientId,
       client_name: fixture.clientName,
       scenario_id: "base",
-      statement_scope: "gp_by_pl",
-      metric_key: "gp_total",
+      statement_scope: "performance",
+      metric_key: "rev_total",
       product_line_key: "",
       period_ym: "2026-04",
       row_index: 11,
@@ -128,18 +128,18 @@ test("Cat45.1: fetchPaginatedMetricSeriesByScopes preserves zero rows, multi-pag
 
   const fetched = await fetchPaginatedMetricSeriesByScopes(harness.supabase, fixture.clientId, {
     scenarioId: "base",
-    scopes: ["dashboard", "gp_by_pl"],
+    scopes: ["dashboard", "performance"],
     concurrency: 4,
-    extraFilterFn: (q, scope) => (scope === "gp_by_pl" ? q.neq("product_line_key", "") : q),
+    extraFilterFn: (q, scope) => (scope === "performance" ? q.neq("product_line_key", "") : q),
   });
 
-  assert.equal(fetched.length, 1251, "Should fetch all 1250 dashboard rows (>1000 multi-page) + 1 non-blank gp_by_pl row");
+  assert.equal(fetched.length, 1251, "Should fetch all 1250 dashboard rows (>1000 multi-page) + 1 non-blank performance row");
   const zeroRows = fetched.filter((r) => r.statement_scope === "dashboard" && r.numeric_value === 0);
   assert.equal(zeroRows.length, 625, "Zero-value pulse_metric_series rows must be preserved verbatim (Rule 14)");
   assert.equal(
-    fetched.some((r) => r.statement_scope === "gp_by_pl" && r.product_line_key === ""),
+    fetched.some((r) => r.statement_scope === "performance" && r.product_line_key === ""),
     false,
-    "extraFilterFn should exclude blank product_line_key in gp_by_pl"
+    "extraFilterFn should exclude blank product_line_key in performance"
   );
   assert.equal(
     fetched.some((r) => r.statement_scope === "calcs"),

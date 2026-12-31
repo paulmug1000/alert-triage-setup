@@ -1482,6 +1482,50 @@ export async function handleRunFlagSweep(req, res, sheets) {
         const claimedMemoryRowIndices = new Set();
         const getMemoryClaimKey = (r) => r?.fingerprintHash || (r?.rowIndex != null ? `row:${r.rowIndex}` : null);
         const stagedNewAlerts = [];
+        const withItemAlertContext_ = (a) => ({
+          ...a,
+          clientName: item.clientName,
+          flagType: a?.flagType || item.alertType,
+          alertType: a?.alertType || item.alertType,
+        });
+        const findStaleIgnoredForAlert_ = (targetAlert) => {
+          const excludeFps = new Set(currentItemFingerprints);
+          if (targetAlert?._fingerprint) excludeFps.add(targetAlert._fingerprint);
+          if (targetAlert?._legacyFingerprint) excludeFps.add(targetAlert._legacyFingerprint);
+          if (Array.isArray(targetAlert?._matchedLegacyFingerprints)) {
+            for (const h of targetAlert._matchedLegacyFingerprints) {
+              if (h) excludeFps.add(h);
+            }
+          }
+          return findSupersededIgnoredMemoryRows(
+            memoryRows,
+            withItemAlertContext_(targetAlert),
+            { excludeFingerprints: excludeFps }
+          );
+        };
+        const supersedeMatchingIgnoredRows_ = async (targetAlert, tsIso, precomputed = null) => {
+          try {
+            const supersededIgnoredRows = precomputed ?? findStaleIgnoredForAlert_(targetAlert);
+            for (const supRow of supersededIgnoredRows) {
+              try {
+                await updateAlertMemoryRow(sheets, acIdSweep, supRow.rowIndex, {
+                  ...supRow,
+                  status: "superseded",
+                  lastRechecked: tsIso,
+                  preserveLastSeen: true,
+                }, { skipPulseAlertsMirror: true });
+                supRow.status = "superseded";
+                const supClaimKey = getMemoryClaimKey(supRow);
+                if (supClaimKey) claimedMemoryRowIndices.add(supClaimKey);
+                console.log(`  🧹 SUPERSEDED ignored row ${supRow.rowIndex} (${supRow.fingerprintHash}) for ${item.clientName} in favour of ${targetAlert._fingerprint}`);
+              } catch (supErr) {
+                console.log(`  ⚠️ Failed to supersede ignored row ${supRow.fingerprintHash}: ${supErr.message}`);
+              }
+            }
+          } catch (supLookupErr) {
+            console.log(`  ⚠️ Superseded ignore lookup warning for ${item.clientName}/${item.alertType}: ${supLookupErr.message}`);
+          }
+        };
 
         for (const alert of item.alerts) {
           if (req.body?.chain && Date.now() - lastSweepHeartbeatMs > 20000) {
@@ -1778,7 +1822,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 if (situationChanged) {
                   const clientMeta = clientMetaMap.get(item.clientName);
                   const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
-                  const prevIgnore = await findPreviousIgnoreReason(memoryRows, alert);
+                  const prevIgnore = await findPreviousIgnoreReason(memoryRows, withItemAlertContext_(alert));
                   const ignoreChangeReason = revivedByReviewDate
                     ? `ignore review date reached (${reviewAfterYmd})`
                     : (revivalChanges.length > 0 ? revivalChanges.join("; ") : "underlying data updated");
@@ -1891,6 +1935,19 @@ export async function handleRunFlagSweep(req, res, sheets) {
               if (oldSnap.previousAckInfo && !snapshotToSave.previousAckInfo) {
                 snapshotToSave.previousAckInfo = oldSnap.previousAckInfo;
               }
+              if (oldSnap.previousIgnoreReason && !snapshotToSave.previousIgnoreReason) {
+                snapshotToSave.previousIgnoreReason = oldSnap.previousIgnoreReason;
+              }
+              let staleIgnoredForActive = [];
+              if (item.category === "discrepancy") {
+                staleIgnoredForActive = findStaleIgnoredForAlert_(alert);
+                if (staleIgnoredForActive.length > 0 && !snapshotToSave.previousIgnoreReason) {
+                  const recoveredIgnore = await findPreviousIgnoreReason(memoryRows, withItemAlertContext_(alert));
+                  if (recoveredIgnore) {
+                    snapshotToSave.previousIgnoreReason = recoveredIgnore;
+                  }
+                }
+              }
 
               // Check if a snoozed alert ("task") has reached its snooze expiry time (or has no snooze date)
               let nextStatus = exRow.status;
@@ -1956,6 +2013,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   console.log(`  ⚠️ Failed to update snapshot: ${e.message}`);
                 }
               }
+              if (staleIgnoredForActive.length > 0) {
+                await supersedeMatchingIgnoredRows_(alert, detectedAtIso, staleIgnoredForActive);
+              }
               continue;
             }
 
@@ -1963,7 +2023,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             const clientMeta = clientMetaMap.get(item.clientName);
             const status = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
 
-            const prevIgnore = await findPreviousIgnoreReason(memoryRows, alert);
+            const prevIgnore = await findPreviousIgnoreReason(memoryRows, withItemAlertContext_(alert));
             if (prevIgnore) {
               alertForSnapshot.previousIgnoreReason = prevIgnore;
             }
@@ -2037,44 +2097,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
             // Transition any superseded ignored rows for the exact same entity to "superseded"
             // so stale ignored Draft rows do not linger alongside the newly raised alert.
-            try {
-              const excludeFps = new Set(currentItemFingerprints);
-              if (alert._fingerprint) excludeFps.add(alert._fingerprint);
-              if (alert._legacyFingerprint) excludeFps.add(alert._legacyFingerprint);
-              if (Array.isArray(alert._matchedLegacyFingerprints)) {
-                for (const h of alert._matchedLegacyFingerprints) {
-                  if (h) excludeFps.add(h);
-                }
-              }
-              const supersededIgnoredRows = findSupersededIgnoredMemoryRows(
-                memoryRows,
-                {
-                  ...alert,
-                  clientName: item.clientName,
-                  flagType: item.alertType,
-                  alertType: item.alertType,
-                },
-                { excludeFingerprints: excludeFps }
-              );
-              for (const supRow of supersededIgnoredRows) {
-                try {
-                  await updateAlertMemoryRow(sheets, acIdSweep, supRow.rowIndex, {
-                    ...supRow,
-                    status: "superseded",
-                    lastRechecked: detectedAtIso,
-                    preserveLastSeen: true,
-                  }, { skipPulseAlertsMirror: true });
-                  supRow.status = "superseded";
-                  const supClaimKey = getMemoryClaimKey(supRow);
-                  if (supClaimKey) claimedMemoryRowIndices.add(supClaimKey);
-                  console.log(`  🧹 SUPERSEDED ignored row ${supRow.rowIndex} (${supRow.fingerprintHash}) for ${item.clientName} in favour of ${alert._fingerprint}`);
-                } catch (supErr) {
-                  console.log(`  ⚠️ Failed to supersede ignored row ${supRow.fingerprintHash}: ${supErr.message}`);
-                }
-              }
-            } catch (supLookupErr) {
-              console.log(`  ⚠️ Superseded ignore lookup warning for ${item.clientName}/${item.alertType}: ${supLookupErr.message}`);
-            }
+            await supersedeMatchingIgnoredRows_(alert, detectedAtIso);
 
             flagsRaised++;
             if (status === "pending_automation") {

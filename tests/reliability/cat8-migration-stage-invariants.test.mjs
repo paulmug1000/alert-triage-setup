@@ -684,16 +684,13 @@ test("Cat8.8: FY-total persistence (Perf R66/R67, Dash scenarios/PL, GPbyPL, VAT
     }
   };
 
-  // Seed Performance R66/R67 + Dashboard extended rows + GPbyPL rows with stale 999999 totals
+  // Seed Performance R66/R67 + Dashboard extended rows with stale 999999 totals
   upsertMissingStmt("performance", 57, "Profit before tax");
   upsertMissingStmt("performance", 58, "Est. Corp Tax");
   upsertMissingStmt("performance", 66, "Actual corp tax due on FY amt:");
   upsertMissingStmt("performance", 67, "Difference:");
   for (const r of [88, 89, 90, 106, 107, 108, 109, 111, 112, 113, 114, 119, 123, 124, 155, 160, 162, 164, 166, 168, 180, 186, 200, 206]) {
     upsertMissingStmt("dashboard", r, `Dash R${r}`);
-  }
-  for (const r of [5, 10, 12, 17, 19, 24, 26, 31, 33, 38, 45, 47, 55, 57, 169]) {
-    upsertMissingStmt("gp_by_pl", r, `GPbyPL R${r}`);
   }
   fixture.tables.pulse_vat_schedules = [4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22, 25, 26, 27, 28, 29, 32, 33, 34, 35].map((rIdx) => {
     const raw = new Array(50).fill("");
@@ -754,12 +751,6 @@ test("Cat8.8: FY-total persistence (Perf R66/R67, Dash scenarios/PL, GPbyPL, VAT
   assert.notEqual(dash166.fy2_total, 999999);
   assert.equal(dash166.raw_row[34], dash166.fy2_total);
   assert.notEqual(dash88.fy1_total, 999999);
-
-  const gp5 = byKey.get("gp_by_pl:5");
-  const gp26 = byKey.get("gp_by_pl:26");
-  assert.notEqual(gp5.fy2_total, 999999);
-  assert.equal(gp5.raw_row[34], gp5.fy2_total);
-  assert.notEqual(gp26.fy1_total, 999999);
 
   const { data: vatRows } = await supabase
     .from("pulse_vat_schedules")

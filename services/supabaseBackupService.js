@@ -1531,6 +1531,11 @@ export async function restoreClientSnapshot({
       if (table === "pulse_notes" && !hasNotesInSnapshot) continue;
       if (table === "pulse_sheet_bridge_baselines" && !isSameClientTarget) continue;
       let srcRows = Array.isArray(payload.tables[table]) ? payload.tables[table] : [];
+      if (table === "pulse_financial_statements") {
+        srcRows = srcRows.filter((r) => String(r?.statement_type || "").trim().toLowerCase() !== "gp_by_pl");
+      } else if (table === "pulse_metric_series") {
+        srcRows = srcRows.filter((r) => String(r?.statement_scope || "").trim().toLowerCase() !== "gp_by_pl");
+      }
       if (srcRows.length === 0) continue;
       if (table === "pulse_automation_logs" || table === "pulse_execution_logs") {
         srcRows = sortChronologicalLogs_(table, srcRows);

@@ -1267,7 +1267,7 @@ export function verifyClientMetricSeriesVsBridgeTablesParity({
 
   for (const sr of Array.isArray(statementsRows) ? statementsRows : []) {
     const scope = String(sr?.statement_type || "").trim().toLowerCase();
-    if (scope !== "performance" && scope !== "dashboard" && scope !== "gp_by_pl") continue;
+    if (scope !== "performance" && scope !== "dashboard") continue;
     const rIdx = Number(sr?.row_index);
     if (!Number.isInteger(rIdx) || rIdx <= 1) continue;
     if (scope === "dashboard" && rIdx > 54) continue;

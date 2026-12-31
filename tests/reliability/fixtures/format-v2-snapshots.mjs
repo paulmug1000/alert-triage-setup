@@ -870,7 +870,6 @@ export function buildPureRelationalPhase9TenantFixture({
             Cash: { present: true, row_count: 77, col_count: 37, notes_grid: { "3:1": "Opening note" } },
             Performance: { present: true, row_count: 70, col_count: 50, notes_grid: {} },
             Dashboard: { present: true, row_count: 200, col_count: 50, notes_grid: {} },
-            GPbyPL: { present: true, row_count: 120, col_count: 50, notes_grid: {} },
             VAT: { present: true, row_count: 40, col_count: 45, notes_grid: {} },
             Year0Data: { present: true, row_count: 50, col_count: 20, notes_grid: {} },
           },
@@ -889,7 +888,6 @@ export function buildPureRelationalPhase9TenantFixture({
       makeStmtRow("performance", 63, "Corporation tax", "tax", -500),
       makeStmtRow("dashboard", 1, "Dashboard", "header", 0),
       makeStmtRow("dashboard", 15, "Total Revenue", "revenue", 5000),
-      makeStmtRow("gp_by_pl", 1, "GP by PL", "header", 0),
     ],
     pulse_cashflow_lines: [
       makeCashRow(1, "Cashflow", 0),

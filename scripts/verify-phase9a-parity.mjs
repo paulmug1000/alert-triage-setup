@@ -217,7 +217,6 @@ async function run() {
     const storedDagV = Number(dagStateRow?.domain_vectors?.v) || 0;
     const storedUsesPipelineOverflow =
       storedDagV >= 3 || String(c?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "off";
-    const storedUsesLegacyGpByPlRow49 = storedDagV < 4;
     const confirmedVectors = computeJobVectors({ jobs, invoices, expenses, retainerPeriods, retainerSeries, paymentTranches, tenantKeyInfo: tki, tabType: "confirmed" });
     const pipelineVectors = computeJobVectors({
       jobs,
@@ -609,12 +608,11 @@ async function run() {
       return typeof r32 === "string" && /^\s*-?\d+(?:\.\d+)?\s*$/.test(r32) && Number(r32) !== 0;
     });
     if ((maxCalcsDiff > 0.01 || (check9a2 && firstCalcsMismatch)) && stringRevJobs.length > 0 && typeof c === "object") {
-      // Handled jointly after Stage 9A-2 section below so Calcs + Perf/Dash/GPbyPL/Cash are all cross-checked together
+      // Handled jointly after Stage 9A-2 section below so Calcs + Perf/Dash/Cash are all cross-checked together
     }
 
     let maxPerfDiff = 0;
     let maxDashDiff = 0;
-    let maxGpDiff = 0;
     let maxVatDiff = 0;
     let maxCashDiff = 0;
     let maxYear0Diff = 0;
@@ -628,12 +626,10 @@ async function run() {
         asOfDate: refDateIso,
         salariesSummaryOverrides: salSummaryOverrides,
         allowPipelineOverflow: storedUsesPipelineOverflow,
-        useLegacyGpByPlRow49: storedUsesLegacyGpByPlRow49,
       });
       const cmp = comparePureRelationalWithStored({ inputs: inputs9a2, result: res9a2, tolerance: 0.01 });
       maxPerfDiff = cmp.maxDiffByTab.Performance || 0;
       maxDashDiff = cmp.maxDiffByTab.Dashboard || 0;
-      maxGpDiff = cmp.maxDiffByTab.GPbyPL || 0;
       maxVatDiff = cmp.maxDiffByTab.VAT || 0;
       maxCashDiff = cmp.maxDiffByTab.Cash || 0;
       maxYear0Diff = cmp.maxDiffByTab.Year0Data || 0;
@@ -755,7 +751,6 @@ async function run() {
           firstCalcsMismatch = null;
           maxPerfDiff = 0;
           maxDashDiff = 0;
-          maxGpDiff = 0;
           maxVatDiff = 0;
           maxCashDiff = 0;
           maxYear0Diff = 0;
@@ -822,7 +817,6 @@ async function run() {
           );
           maxPerfDiff = 0;
           maxDashDiff = 0;
-          maxGpDiff = 0;
           maxVatDiff = 0;
           maxCashDiff = 0;
           maxYear0Diff = 0;
@@ -894,7 +888,6 @@ async function run() {
           asOfDate: refDateIso,
           salariesSummaryOverrides: salSummaryOverrides,
           allowPipelineOverflow: storedUsesPipelineOverflow,
-          useLegacyGpByPlRow49: storedUsesLegacyGpByPlRow49,
         });
         // Preserve booked metrics coerced via arithmetic (`=EO-rech`) in legacy blueprint
         for (let m = 0; m < 36; m++) {
@@ -915,7 +908,6 @@ async function run() {
         firstCalcsMismatch = null;
         maxPerfDiff = 0;
         maxDashDiff = 0;
-        maxGpDiff = 0;
         maxVatDiff = 0;
         maxCashDiff = 0;
         maxYear0Diff = 0;
@@ -941,7 +933,6 @@ async function run() {
       maxContrDiff,
       maxPerfDiff,
       maxDashDiff,
-      maxGpDiff,
       maxVatDiff,
       maxCashDiff,
       maxYear0Diff,
@@ -961,11 +952,11 @@ async function run() {
   lines.push(`Generated: ${new Date().toISOString()} | Elapsed: ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
   lines.push("");
   if (check9a1 && check9a2) {
-    lines.push("| Client | Calcs | Salaries | Rech | ContrCash | Perf | Dash | GPbyPL | VAT | Cash | Y0 | Diffs | Status |");
-    lines.push("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |");
+    lines.push("| Client | Calcs | Salaries | Rech | ContrCash | Perf | Dash | VAT | Cash | Y0 | Diffs | Status |");
+    lines.push("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |");
   } else if (check9a2) {
-    lines.push("| Client | Perf | Dash | GPbyPL | VAT | Cash | Y0 | Diffs | Status |");
-    lines.push("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |");
+    lines.push("| Client | Perf | Dash | VAT | Cash | Y0 | Diffs | Status |");
+    lines.push("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |");
   } else {
     lines.push("| Client | Jobs | Inv | Emps | Contr | Max Calcs Diff | Max Salaries Diff | Max Recharged Diff | Max Contractor Cash Diff | Status |");
     lines.push("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |");
@@ -975,11 +966,11 @@ async function run() {
       lines.push(`| ${r.clientName} | ERR: ${r.error} |`);
     } else if (check9a1 && check9a2) {
       lines.push(
-        `| ${r.clientName} | £${r.maxCalcsDiff.toFixed(2)} | £${r.maxSalDiff.toFixed(2)} | £${r.maxRechDiff.toFixed(2)} | £${r.maxContrDiff.toFixed(2)} | £${r.maxPerfDiff.toFixed(2)} | £${r.maxDashDiff.toFixed(2)} | £${r.maxGpDiff.toFixed(2)} | £${r.maxVatDiff.toFixed(2)} | £${r.maxCashDiff.toFixed(2)} | £${r.maxYear0Diff.toFixed(2)} | ${r.stage9a2DiffCount} | ${r.pass ? "PASS" : "FAIL"} |`
+        `| ${r.clientName} | £${r.maxCalcsDiff.toFixed(2)} | £${r.maxSalDiff.toFixed(2)} | £${r.maxRechDiff.toFixed(2)} | £${r.maxContrDiff.toFixed(2)} | £${r.maxPerfDiff.toFixed(2)} | £${r.maxDashDiff.toFixed(2)} | £${r.maxVatDiff.toFixed(2)} | £${r.maxCashDiff.toFixed(2)} | £${r.maxYear0Diff.toFixed(2)} | ${r.stage9a2DiffCount} | ${r.pass ? "PASS" : "FAIL"} |`
       );
     } else if (check9a2) {
       lines.push(
-        `| ${r.clientName} | £${r.maxPerfDiff.toFixed(2)} | £${r.maxDashDiff.toFixed(2)} | £${r.maxGpDiff.toFixed(2)} | £${r.maxVatDiff.toFixed(2)} | £${r.maxCashDiff.toFixed(2)} | £${r.maxYear0Diff.toFixed(2)} | ${r.stage9a2DiffCount} | ${r.pass ? "PASS" : "FAIL"} |`
+        `| ${r.clientName} | £${r.maxPerfDiff.toFixed(2)} | £${r.maxDashDiff.toFixed(2)} | £${r.maxVatDiff.toFixed(2)} | £${r.maxCashDiff.toFixed(2)} | £${r.maxYear0Diff.toFixed(2)} | ${r.stage9a2DiffCount} | ${r.pass ? "PASS" : "FAIL"} |`
       );
     } else {
       lines.push(

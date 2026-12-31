@@ -6,7 +6,7 @@
  * and 100% lossless cell-for-cell reconstruction:
  *   - Phase 5A: `Calcs` -> `pulse_job_monthly_rollups`
  *               `Year0Data` -> `pulse_year0_lines`
- *   - Phase 5B: `Dashboard`, `Performance`, `GPbyPL` -> `pulse_financial_statements`
+ *   - Phase 5B: `Dashboard`, `Performance` -> `pulse_financial_statements`
  *   - Phase 5C: `VAT` -> `pulse_vat_schedules`
  *               `Cash` -> `pulse_cashflow_lines`
  *               `KeyInfo`, `ErrorCheck`, `tab_meta`, `formula_blueprints` -> `pulse_financial_configs`
@@ -42,7 +42,6 @@ export const PHASE5_FINANCIAL_TABS = [
   "Year0Data",
   "Performance",
   "Dashboard",
-  "GPbyPL",
   "VAT",
   "Cash",
   "KeyInfo",
@@ -53,7 +52,6 @@ const PHASE5_TAB_SET = new Set(PHASE5_FINANCIAL_TABS);
 const STATEMENT_TYPE_BY_TAB = {
   Dashboard: "dashboard",
   Performance: "performance",
-  GPbyPL: "gp_by_pl",
 };
 
 export function isManagedFinancialTab(tabName) {
@@ -750,7 +748,7 @@ async function runSingleFinancialsReconcilePass_(ctx, tabNames = null, options =
   const shouldSyncCalcs = targetAll || reqSet.has("Calcs");
   const shouldSyncYear0 = targetAll || reqSet.has("Year0Data");
   const shouldSyncStatements =
-    targetAll || reqSet.has("Dashboard") || reqSet.has("Performance") || reqSet.has("GPbyPL");
+    targetAll || reqSet.has("Dashboard") || reqSet.has("Performance");
   const shouldSyncVat = targetAll || reqSet.has("VAT");
   const shouldSyncCash = targetAll || reqSet.has("Cash");
 
@@ -832,7 +830,6 @@ async function runSingleFinancialsReconcilePass_(ctx, tabNames = null, options =
       : parsed.statementRows.filter((r) => {
         if (r.statement_type === "dashboard") return reqSet.has("Dashboard");
         if (r.statement_type === "performance") return reqSet.has("Performance");
-        if (r.statement_type === "gp_by_pl") return reqSet.has("GPbyPL");
         return false;
       });
     await upsertInChunks_(
@@ -853,7 +850,6 @@ async function runSingleFinancialsReconcilePass_(ctx, tabNames = null, options =
         if (!targetAll) {
           if (r.statement_type === "dashboard" && !reqSet.has("Dashboard")) return false;
           if (r.statement_type === "performance" && !reqSet.has("Performance")) return false;
-          if (r.statement_type === "gp_by_pl" && !reqSet.has("GPbyPL")) return false;
         }
         return !keepKeys.has(`${r.statement_type}::${r.row_index}`);
       })

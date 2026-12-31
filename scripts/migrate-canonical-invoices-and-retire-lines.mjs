@@ -700,7 +700,6 @@ async function simulateClientFinancialImpact_({
   const calcOpts = {
     useStoredRollupDate: true,
     allowPipelineOverflow: !(storedDagV < 3),
-    useLegacyGpByPlRow49: storedDagV < 4,
     useLegacyRetainerSlot1Only: storedDagV < 5,
   };
   const beforeCalc = runPureRelationalCalculation({ ...baseInputs, invoices: restoredBaseInvoices }, calcOpts);
@@ -714,7 +713,6 @@ async function simulateClientFinancialImpact_({
   const pnlDiff = { maxDelta: 0, firstDiff: "" };
   diffNumericTrees_(beforeCalc.dashboardResult?.rows || {}, afterCalc.dashboardResult?.rows || {}, "Dashboard", pnlDiff);
   diffNumericTrees_(beforeCalc.performanceResult?.rows || {}, afterCalc.performanceResult?.rows || {}, "Performance", pnlDiff);
-  diffNumericTrees_(beforeCalc.gpByPlResult?.rows || {}, afterCalc.gpByPlResult?.rows || {}, "GPbyPL", pnlDiff);
 
   const cashDiff = { maxDelta: 0, firstDiff: "" };
   diffNumericTrees_(beforeCalc.cashResult?.rows || {}, afterCalc.cashResult?.rows || {}, "Cash", cashDiff);

@@ -1144,7 +1144,6 @@ const ALL_METRIC_SERIES_ERROR_SCOPES = [
   "dashboard",
   "cashflow",
   "vat",
-  "gp_by_pl",
   "budget",
   "nb_to_find",
   "year0",
@@ -1885,7 +1884,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
       };
       for (const r of stmtRows) {
         const st = String(r.statement_type || "").toLowerCase();
-        const tabLabel = st === "dashboard" ? "Dashboard" : st === "gp_by_pl" ? "GPbyPL" : "Performance";
+        if (st !== "dashboard" && st !== "performance") continue;
+        const tabLabel = st === "dashboard" ? "Dashboard" : "Performance";
         const rn = Number(r.row_index) || 1;
         scanValList(tabLabel, rn, r.raw_row, 0);
         scanValList(tabLabel, rn, r.fy1_months, 6);
@@ -2172,7 +2172,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
                 async () => ({
                   data: await fetchPaginatedMetricSeriesByScopes(client, c.id, {
                     scenarioId: "base",
-                    scopes: ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"],
+                    scopes: ["performance", "dashboard", "vat", "cashflow"],
                     selectCols: "statement_scope, row_index, period_ym, numeric_value",
                     extraFilterFn: (q) => q.in("period_ym", yms),
                   }),

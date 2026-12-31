@@ -719,6 +719,127 @@ export function normalizeCategoryForType(alertType, category) {
   return category || "discrepancy";
 }
 
+function pickCrmDiscrepancyVariant_(...candidates) {
+  for (const c of candidates) {
+    const v = String(c || "").trim();
+    if (
+      v === "crmPipeDashDiscr" ||
+      v === "crmConfDashDiscr" ||
+      v === "crmPipeAppDiscr" ||
+      v === "crmConfAppDiscr"
+    ) {
+      return v;
+    }
+  }
+  return "";
+}
+
+function resolveCrmSnapshotIdentity_(src, fallbackVariant = "") {
+  if (!src || typeof src !== "object") return null;
+  const variant = pickCrmDiscrepancyVariant_(src.flagType, src.alertType, fallbackVariant);
+  if (!variant) return null;
+  const isApp = variant === "crmPipeAppDiscr" || variant === "crmConfAppDiscr";
+  const extracted = src.data
+    ? extractCrmComparisonSnapshot({ ...src, type: "crm", alertType: variant, flagType: variant })
+    : null;
+  const jobName = String(src.crmJobName || extracted?.jobName || "").trim();
+  const clientName = String(src.crmEndClient || extracted?.clientName || "").trim();
+  const fields = src.crmFields && typeof src.crmFields === "object"
+    ? src.crmFields
+    : (extracted?.fields || null);
+  const em = src.entityMeta && typeof src.entityMeta === "object" ? src.entityMeta : null;
+  const jobId = String(em?.jobId || src.jobId || "").trim();
+  const crmDealId = String(em?.crmDealId || src.crmDealId || "").trim();
+  const crmDealExternalId = String(em?.crmDealExternalId || src.crmDealExternalId || "").trim().toLowerCase();
+  const rawDashStart = String(fields?.startDate?.dashboard || src.data?.sheetData?.[5] || "").trim();
+  const dashboardStartNorm = rawDashStart ? normaliseForFingerprint(rawDashStart) : "";
+  const crmDealName = String(isApp ? (src.data?.crmData?.[2] || "") : (src.data?.crmData?.[1] || "")).trim();
+  if (!jobName && !jobId && !crmDealId && !crmDealExternalId) return null;
+  return {
+    variant,
+    isApp,
+    jobName,
+    jobNameLower: jobName.toLowerCase(),
+    clientName,
+    clientNameLower: clientName.toLowerCase(),
+    fields,
+    jobId,
+    crmDealId,
+    crmDealExternalId,
+    dashboardStartNorm,
+    crmDealName,
+  };
+}
+
+function collectActiveCrmAppStartNorms_(memoryRows, alertClientLower, variant) {
+  /** @type {Map<string, Set<string>>} */
+  const activeStartsMap = new Map();
+  if (!Array.isArray(memoryRows) || !alertClientLower || !variant) return activeStartsMap;
+  for (const r of memoryRows) {
+    if (!r) continue;
+    const status = r.status;
+    if (status !== "cached" && status !== "pending_automation" && status !== "task") continue;
+    if ((r.clientName || "").toLowerCase().trim() !== alertClientLower) continue;
+    if (!r.dataSnapshot) continue;
+    let snap = null;
+    try {
+      snap = JSON.parse(r.dataSnapshot);
+    } catch {
+      snap = null;
+    }
+    if (!snap) continue;
+    const ident = resolveCrmSnapshotIdentity_(snap, r.alertType);
+    if (!ident || !ident.isApp || ident.variant !== variant) continue;
+    if (!ident.jobNameLower || !ident.dashboardStartNorm) continue;
+    const k = `${ident.clientNameLower}|${ident.jobNameLower}`;
+    let set = activeStartsMap.get(k);
+    if (!set) {
+      set = new Set();
+      activeStartsMap.set(k, set);
+    }
+    set.add(ident.dashboardStartNorm);
+  }
+  return activeStartsMap;
+}
+
+function matchCrmSnapshotIdentities_(curr, prev, activeStartsMap = null) {
+  if (!curr || !prev || curr.variant !== prev.variant) return { matched: false, score: 0 };
+  if (curr.isApp) {
+    if (curr.jobId && prev.jobId) {
+      return curr.jobId === prev.jobId ? { matched: true, score: 3 } : { matched: false, score: 0 };
+    }
+    if (!curr.jobNameLower || !prev.jobNameLower || curr.jobNameLower !== prev.jobNameLower) {
+      return { matched: false, score: 0 };
+    }
+    if (curr.clientNameLower && prev.clientNameLower && curr.clientNameLower !== prev.clientNameLower) {
+      return { matched: false, score: 0 };
+    }
+    if (curr.dashboardStartNorm && prev.dashboardStartNorm) {
+      if (curr.dashboardStartNorm === prev.dashboardStartNorm) {
+        return { matched: true, score: 2 };
+      }
+      const siblingStarts = activeStartsMap?.get(`${curr.clientNameLower}|${curr.jobNameLower}`);
+      if (siblingStarts && siblingStarts.has(prev.dashboardStartNorm)) {
+        return { matched: false, score: 0 };
+      }
+    }
+    return { matched: true, score: 1 };
+  }
+  if (curr.crmDealExternalId && prev.crmDealExternalId) {
+    return curr.crmDealExternalId === prev.crmDealExternalId ? { matched: true, score: 3 } : { matched: false, score: 0 };
+  }
+  if (curr.crmDealId && prev.crmDealId) {
+    return curr.crmDealId === prev.crmDealId ? { matched: true, score: 3 } : { matched: false, score: 0 };
+  }
+  if (!curr.jobNameLower || !prev.jobNameLower || curr.jobNameLower !== prev.jobNameLower) {
+    return { matched: false, score: 0 };
+  }
+  if (curr.clientNameLower && prev.clientNameLower && curr.clientNameLower !== prev.clientNameLower) {
+    return { matched: false, score: 0 };
+  }
+  return { matched: true, score: 1 };
+}
+
 export async function findPreviousIgnoreReason(memoryRows, alert) {
   try {
     if (!Array.isArray(memoryRows) || memoryRows.length === 0 || !alert) return null;
@@ -734,7 +855,14 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
     const alertInvNo = String(alert.summary?.invoiceNo || alert.invoiceNo || "").trim();
     const alertRef = String(alert.summary?.reference || alert.reference || "").trim();
     const alertFlagType = (alert.flagType || alert.alertType || "").trim();
-    const crmIdentity = alertType === "crm" || alertFlagType.startsWith("crm") ? extractCrmComparisonSnapshot(alert) : null;
+    const isCrmAlert = alertType === "crm" || alertFlagType.startsWith("crm");
+    const crmIdentity = isCrmAlert ? resolveCrmSnapshotIdentity_(alert, alertFlagType) : null;
+    const activeStartsMap = crmIdentity?.isApp
+      ? collectActiveCrmAppStartNorms_(memoryRows, alertClient, crmIdentity.variant)
+      : null;
+
+    /** @type {{ row: any, snap: any, snapCrm: any, score: number } | null} */
+    let bestMatch = null;
 
     for (const row of candidateRows) {
       if ((row.clientName || "").toLowerCase().trim() !== alertClient) continue;
@@ -751,7 +879,9 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
       }
 
       let matched = false;
+      let matchScore = 1;
       let snap = null;
+      let snapCrm = null;
 
       if (row.dataSnapshot) {
         try {
@@ -762,15 +892,12 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
           if (alertInvNo && snapInvNo && snapInvNo.toLowerCase() === alertInvNo.toLowerCase()) matched = true;
           if (alertRef && snapRef && snapRef.toLowerCase() === alertRef.toLowerCase()) matched = true;
 
-          if (!matched && (alertType === "crm" || alertFlagType.startsWith("crm")) && crmIdentity && crmIdentity.jobName) {
-            const snapFlagType = (snap.flagType || "").trim();
-            const snapJobName = (snap.crmJobName || "").toLowerCase().trim();
-            const snapEndClient = (snap.crmEndClient || "").toLowerCase().trim();
-            const jobMatches = snapJobName && snapJobName === crmIdentity.jobName.toLowerCase().trim();
-            const clientMatches = !crmIdentity.clientName || !snapEndClient
-              || snapEndClient === crmIdentity.clientName.toLowerCase().trim();
-            if (alertFlagType && snapFlagType && alertFlagType === snapFlagType && jobMatches && clientMatches) {
+          if (!matched && isCrmAlert && crmIdentity) {
+            snapCrm = resolveCrmSnapshotIdentity_(snap, row.alertType);
+            const crmMatch = matchCrmSnapshotIdentities_(crmIdentity, snapCrm, activeStartsMap);
+            if (crmMatch.matched) {
               matched = true;
+              matchScore = crmMatch.score;
             }
           }
         } catch (e) { }
@@ -783,60 +910,80 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
 
       if (!matched) continue;
 
-      let changeReason = null;
-      try {
-        if (snap && Object.keys(snap).length > 0) {
-          const snapData = snap.summary || snap;
-          const changes = [];
-          const snapAmt = parseFloat(String(snapData.amount || "").replace(/[£$€,]/g, "")) || null;
-          const currentAmt = parseFloat(String(alert.summary?.amount || alert.amount || "").replace(/[£$€,]/g, "")) || null;
-          if (snapAmt !== null && currentAmt !== null && Math.abs(snapAmt - currentAmt) > 0.005) {
-            changes.push(`amount changed from £${snapAmt.toFixed(2)} to £${currentAmt.toFixed(2)}`);
-          }
+      if (isCrmAlert && crmIdentity) {
+        if (!bestMatch || matchScore > bestMatch.score) {
+          bestMatch = { row, snap, snapCrm, score: matchScore };
+          if (matchScore === 3) break;
+        }
+        continue;
+      }
 
-          const snapVAT = parseFloat(String(snapData.vatIncluded || snapData.vatAmount || "").replace(/[£$€,]/g, "")) || null;
-          const currentVAT = parseFloat(String(alert.summary?.vatIncluded || alert.summary?.vatAmount || alert.vatIncluded || "").replace(/[£$€,]/g, "")) || null;
-          if (snapVAT !== null && currentVAT !== null && Math.abs(snapVAT - currentVAT) > 0.005) {
-            changes.push(`VAT changed from £${snapVAT.toFixed(2)} to £${currentVAT.toFixed(2)}`);
-          }
+      bestMatch = { row, snap, snapCrm, score: matchScore };
+      break;
+    }
 
-          const snapStatus = (snapData.status || "").trim();
-          const currentStatus = (alert.summary?.status || alert.status || "").trim();
-          if (snapStatus && currentStatus && snapStatus !== currentStatus) {
-            changes.push(`status changed from "${snapStatus}" to "${currentStatus}"`);
-          }
+    if (!bestMatch) return null;
 
-          const snapSent = (snapData.sentDate || "").trim();
-          const currentSent = (alert.summary?.sentDate || alert.sentDate || "").trim();
-          if (snapSent && currentSent && snapSent !== currentSent) {
-            changes.push(`sent date changed from "${snapSent}" to "${currentSent}"`);
-          }
+    const { row, snap, snapCrm } = bestMatch;
+    let changeReason = null;
+    try {
+      if (snap && Object.keys(snap).length > 0) {
+        const snapData = snap.summary || snap;
+        const changes = [];
+        const snapAmt = parseFloat(String(snapData.amount || "").replace(/[£$€,]/g, "")) || null;
+        const currentAmt = parseFloat(String(alert.summary?.amount || alert.amount || "").replace(/[£$€,]/g, "")) || null;
+        if (snapAmt !== null && currentAmt !== null && Math.abs(snapAmt - currentAmt) > 0.005) {
+          changes.push(`amount changed from £${snapAmt.toFixed(2)} to £${currentAmt.toFixed(2)}`);
+        }
 
-          const snapPaid = (snapData.datePaid || "").trim();
-          const currentPaid = (alert.summary?.datePaid || alert.datePaid || "").trim();
-          if (snapPaid !== currentPaid) {
-            changes.push(`date paid changed from "${snapPaid || 'none'}" to "${currentPaid || 'none'}"`);
-          }
+        const snapVAT = parseFloat(String(snapData.vatIncluded || snapData.vatAmount || "").replace(/[£$€,]/g, "")) || null;
+        const currentVAT = parseFloat(String(alert.summary?.vatIncluded || alert.summary?.vatAmount || alert.vatIncluded || "").replace(/[£$€,]/g, "")) || null;
+        if (snapVAT !== null && currentVAT !== null && Math.abs(snapVAT - currentVAT) > 0.005) {
+          changes.push(`VAT changed from £${snapVAT.toFixed(2)} to £${currentVAT.toFixed(2)}`);
+        }
 
-          const snapClient = (snapData.client || snapData.clientName || "").trim();
-          const currentClient = (alert.summary?.client || alert.summary?.contactName || alert.clientName || "").trim();
-          if (snapClient && currentClient && snapClient !== currentClient) {
-            changes.push(`client changed from "${snapClient}" to "${currentClient}"`);
-          }
+        const snapStatus = (snapData.status || "").trim();
+        const currentStatus = (alert.summary?.status || alert.status || "").trim();
+        if (snapStatus && currentStatus && snapStatus !== currentStatus) {
+          changes.push(`status changed from "${snapStatus}" to "${currentStatus}"`);
+        }
 
-          const snapJob = (snapData.job || snapData.jobName || "").trim();
-          const currentJob = (alert.summary?.job || alert.summary?.jobName || "").trim();
-          if (snapJob && currentJob && snapJob !== currentJob) {
-            changes.push(`job changed from "${snapJob}" to "${currentJob}"`);
-          }
+        const snapSent = (snapData.sentDate || "").trim();
+        const currentSent = (alert.summary?.sentDate || alert.sentDate || "").trim();
+        if (snapSent && currentSent && snapSent !== currentSent) {
+          changes.push(`sent date changed from "${snapSent}" to "${currentSent}"`);
+        }
 
-          if ((alertType === "crm" || alertFlagType.startsWith("crm")) && snap.crmFields && crmIdentity && crmIdentity.fields) {
+        const snapPaid = (snapData.datePaid || "").trim();
+        const currentPaid = (alert.summary?.datePaid || alert.datePaid || "").trim();
+        if (snapPaid !== currentPaid) {
+          changes.push(`date paid changed from "${snapPaid || 'none'}" to "${currentPaid || 'none'}"`);
+        }
+
+        const snapClient = (snapData.client || snapData.clientName || "").trim();
+        const currentClient = (alert.summary?.client || alert.summary?.contactName || alert.clientName || "").trim();
+        if (snapClient && currentClient && snapClient !== currentClient) {
+          changes.push(`client changed from "${snapClient}" to "${currentClient}"`);
+        }
+
+        const snapJob = (snapData.job || snapData.jobName || "").trim();
+        const currentJob = (alert.summary?.job || alert.summary?.jobName || "").trim();
+        if (snapJob && currentJob && snapJob !== currentJob) {
+          changes.push(`job changed from "${snapJob}" to "${currentJob}"`);
+        }
+
+        const prevCrmFields = snapCrm?.fields || snap?.crmFields || null;
+        if (isCrmAlert && crmIdentity) {
+          if (crmIdentity.isApp && snapCrm?.crmDealName && crmIdentity.crmDealName && snapCrm.crmDealName !== crmIdentity.crmDealName) {
+            changes.push(`Job name (CRM) changed from "${snapCrm.crmDealName}" to "${crmIdentity.crmDealName}"`);
+          }
+          if (prevCrmFields && crmIdentity.fields) {
             const FIELD_LABELS = {
               revenue: "Revenue", directCosts: "Direct costs", startDate: "Start date",
               endDate: "End date", likelihood: "% Likelihood",
             };
             for (const key of Object.keys(FIELD_LABELS)) {
-              const before = snap.crmFields[key];
+              const before = prevCrmFields[key];
               const after = crmIdentity.fields[key];
               if (!before || !after) continue;
               if (before.crm && after.crm && before.crm !== after.crm) {
@@ -847,20 +994,19 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
               }
             }
           }
-
-          if (changes.length > 0) {
-            changeReason = changes.join("; ");
-          } else {
-            changeReason = "underlying data updated";
-          }
-        } else {
-          changeReason = "alert re-raised with updated data";
         }
-      } catch (e) { }
 
-      return { ignoreReason: row.ignoreReason, changeReason };
-    }
-    return null;
+        if (changes.length > 0) {
+          changeReason = changes.join("; ");
+        } else {
+          changeReason = "underlying data updated";
+        }
+      } else {
+        changeReason = "alert re-raised with updated data";
+      }
+    } catch (e) { }
+
+    return { ignoreReason: row.ignoreReason, changeReason };
   } catch (e) {
     return null;
   }
@@ -929,7 +1075,10 @@ export function findSupersededIgnoredMemoryRows(memoryRows, alert, { excludeFing
           .toLowerCase()
           .trim()
       : "";
-    const crmIdentity = isAlertCrm ? extractCrmComparisonSnapshot(alert) : null;
+    const crmIdentity = isAlertCrm ? resolveCrmSnapshotIdentity_(alert, alertFlagType) : null;
+    const activeStartsMap = crmIdentity?.isApp
+      ? collectActiveCrmAppStartNorms_(memoryRows, alertClient, crmIdentity.variant)
+      : null;
 
     const matched = [];
     for (const row of memoryRows) {
@@ -1018,20 +1167,9 @@ export function findSupersededIgnoredMemoryRows(memoryRows, alert, { excludeFing
             isMatch = true;
           }
         }
-      } else if (isAlertCrm && isRowCrm && crmIdentity && crmIdentity.jobName) {
-        const snapFlagType = String(snap?.flagType || "").trim();
-        const snapJobName = String(snap?.crmJobName || "").toLowerCase().trim();
-        const snapEndClient = String(snap?.crmEndClient || "").toLowerCase().trim();
-        if (
-          snapFlagType &&
-          alertFlagType &&
-          snapFlagType === alertFlagType &&
-          snapJobName &&
-          snapJobName === crmIdentity.jobName.toLowerCase().trim() &&
-          (!crmIdentity.clientName ||
-            !snapEndClient ||
-            snapEndClient === crmIdentity.clientName.toLowerCase().trim())
-        ) {
+      } else if (isAlertCrm && isRowCrm && crmIdentity) {
+        const snapCrm = snap ? resolveCrmSnapshotIdentity_(snap, row.alertType) : null;
+        if (matchCrmSnapshotIdentities_(crmIdentity, snapCrm, activeStartsMap).matched) {
           isMatch = true;
         }
       }

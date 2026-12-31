@@ -248,7 +248,7 @@ describe("Cat143 — Outgoings delivery % Sheet Bridge formatting, equivalence, 
 
     const bridgedTabs = [
       "Confirmed", "Pipeline", "Outgoings", "OutgNotes", "Salaries",
-      "Budget", "NBtoFind", "KeyInfo", "Performance", "Dashboard", "GPbyPL", "VAT", "Cash",
+      "Budget", "NBtoFind", "KeyInfo", "Performance", "Dashboard", "VAT", "Cash",
     ];
     const initProj = await projectRelationalTabsForBridge(
       { clientId, clientName, clientSheetId },

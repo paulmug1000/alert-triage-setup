@@ -137,11 +137,22 @@ export function buildAlertFingerprintLegacy(alert) {
 }
 
 export function extractCrmComparisonSnapshot(alert) {
-  if (!alert || alert.type !== "crm" || !alert.data) return null;
+  if (!alert || !alert.data) return null;
   const { crmData, sheetData } = alert.data;
   if (!crmData || !sheetData) return null;
 
-  const variant = alert.alertType || alert.flagType || "";
+  const rawFlag = String(alert.flagType || "").trim();
+  const rawType = String(alert.alertType || "").trim();
+  const isKnownCrmVariant = (v) =>
+    v === "crmPipeDashDiscr" ||
+    v === "crmConfDashDiscr" ||
+    v === "crmPipeAppDiscr" ||
+    v === "crmConfAppDiscr";
+  if (alert.type !== "crm" && !isKnownCrmVariant(rawFlag) && !isKnownCrmVariant(rawType)) {
+    return null;
+  }
+
+  const variant = isKnownCrmVariant(rawFlag) ? rawFlag : rawType;
   const isDash = variant === "crmPipeDashDiscr" || variant === "crmConfDashDiscr";
   const isApp = variant === "crmPipeAppDiscr" || variant === "crmConfAppDiscr";
   if (!isDash && !isApp) return null;

@@ -7,7 +7,6 @@ import { isWave9FormulaV2Active, WAVE9_TEMPLATE_VERSION } from "../../services/c
 import {
   computePerformance,
   computeDashboard,
-  computeGpByPl,
   computeVat,
   computeCash,
   isCanonicalCashBlueprintFormula,
@@ -20,7 +19,6 @@ import { buildOutboundMultiRowDividendFormulaRanges } from "../../services/sheet
 import { mutateFYDataForScenarios } from "../../services/deepDiveBuilderAndScenariosHelper.js";
 import {
   assertWave9FormulasValid,
-  buildGpByPlR33Formula,
   buildSalariesL73Formula,
   buildVatJFormula,
   buildPerformanceT66Formula,
@@ -90,29 +88,6 @@ test("cat226.1: wave9FormulaVersion gate (v9.1 vs v9.0 vs v2.458 vs explicit boo
     isWave9FormulaV2Active({ key_info_extra: { templateVersion: "v9.1", wave9FormulasMigrated: false } }),
     false
   );
-});
-
-test("cat226.2: Item 9.1 (B01-01) GPbyPL!R33 includes delivery expenses under Revenue + Contractors in v9.1", () => {
-  const fyCalendar = computeFyCalendar("2025-04-01");
-  const calcs = makeDummyCalcs(fyCalendar, { confRev: 20000, confDc: 2000 });
-  const outg = makeEmptyOutgoings(36, { R227: new Array(36).fill(5000) });
-
-  const tkiV91 = {
-    fy_start_date: "2025-04-01",
-    revenue_or_income_mode: "Revenue",
-    direct_costs_mode: "Contractors",
-    use_gross_profit_method: "Yes",
-    key_info_extra: { templateVersion: "v9.1" },
-  };
-  const perf91 = computePerformance({ calcsRollups: calcs, outgoingsResult: outg, tenantKeyInfo: tkiV91, fyCalendar });
-  const dash91 = computeDashboard({ performanceResult: perf91, calcsRollups: calcs, outgoingsResult: outg, tenantKeyInfo: tkiV91 });
-  const gp91 = computeGpByPl({ calcsRollups: calcs, outgoingsResult: outg, dashboardResult: dash91, tenantKeyInfo: tkiV91 });
-  assert.equal(gp91.rows.R33[0], 5000);
-  assert.equal(gp91.rows.R38[0], 5000);
-
-  const tkiV90 = { ...tkiV91, key_info_extra: { templateVersion: "v9.0" } };
-  const gp90 = computeGpByPl({ calcsRollups: calcs, outgoingsResult: outg, dashboardResult: dash91, tenantKeyInfo: tkiV90 });
-  assert.equal(gp90.rows.R33[0], 0);
 });
 
 test("cat226.3: Item 9.2 (B01-03) Salaries!R73 M0 deducts student_loan & ee_pension (not er_pension) in v9.1", () => {
@@ -296,7 +271,6 @@ test("cat226.6: Items 9.5 & 9.6 (Budget R40 assumedDirectCosts, Outgoings R111, 
 
 test("cat226.7: migrate-wave9-sheet-formulas builders are valid, idempotent & default to --dry-run", () => {
   assertWave9FormulasValid();
-  assert.equal(buildGpByPlR33Formula("G"), '=if(or(KeyInfo!$B$15="Income",KeyInfo!$D$8="Contractors"),Dashboard!G13,Dashboard!G14)');
   assert.equal(buildSalariesL73Formula(), "=(L355-M355-O355-P355-R355)");
   assert.equal(buildVatJFormula(8), "=if(KeyInfo!$F$6=1,-G8-H8,0)");
   assert.match(buildPerformanceT66Formula("T57"), /LET\(d,1\+MAX\(0,INT\(N\(KeyInfo!\$D\$10\)\)\)/);

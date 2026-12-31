@@ -1972,7 +1972,7 @@ export default async function handler(req, res) {
           const msRows = yms.length > 0
             ? await fetchPaginatedMetricSeriesByScopes(sb, c.id, {
                 scenarioId: "base",
-                scopes: ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"],
+                scopes: ["performance", "dashboard", "vat", "cashflow"],
                 selectCols: "statement_scope, row_index, period_ym, numeric_value",
                 extraFilterFn: (q) => q.in("period_ym", yms),
               })

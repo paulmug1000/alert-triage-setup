@@ -81,7 +81,7 @@ test("Cat43.1: Continuous multi-year persistence populates pulse_metric_series, 
 
   const seriesRows = harness.supabase.__tables.get("pulse_metric_series") || [];
   const scopes = new Set(seriesRows.map((r) => r.statement_scope));
-  for (const s of ["performance", "dashboard", "gp_by_pl", "vat", "cashflow", "budget", "nb_to_find", "year0", "calcs"]) {
+  for (const s of ["performance", "dashboard", "vat", "cashflow", "budget", "nb_to_find", "year0", "calcs"]) {
     assert.ok(scopes.has(s), `Missing continuous series scope: ${s}`);
   }
   const dashPeriods = new Set(seriesRows.filter((r) => r.statement_scope === "dashboard" && !r.period_ym.startsWith("FY:")).map((r) => r.period_ym));
@@ -211,33 +211,6 @@ test("Cat43.2: Unlimited GP-by-Product-Line (PL1..PL10) with custom PL5 allocati
     }
   );
 
-  // Seed full canonical gp_by_pl skeleton rows (by omitting the 1-row stub) and custom cost allocation on PL5
-  fixture.tables.pulse_financial_statements = fixture.tables.pulse_financial_statements.filter(
-    (r) => r.statement_type !== "gp_by_pl"
-  );
-  fixture.tables.pulse_calc_dag_states.push({
-    id: makeSyntheticUuid("dag", 1),
-    client_id: fixture.clientId,
-    client_name: fixture.clientName,
-    scenario_id: "base",
-    fy_start_date: "2025-04-01",
-    fy_count: 6,
-    reconciled_through_ym: "",
-    pipeline_date_bucket: "STATIC",
-    horizon_fy_idx: 0,
-    statement_inputs: {
-      gpAllocByPlAndYm: {
-        PL5: {
-          sal: { "2026-06": 0.25 },
-          exp: { "2026-06": 0.1 },
-        },
-      },
-    },
-    domain_vectors: {},
-    computed_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  });
-
   const harness = resetOfflineHarness({
     supabaseSeed: fixture.tables,
     supabaseOptions: { strictSchema: true },
@@ -251,37 +224,35 @@ test("Cat43.2: Unlimited GP-by-Product-Line (PL1..PL10) with custom PL5 allocati
     fyCount: 6,
   });
 
-  assert.ok(res.result.gpByPlResult.byProductLine.productLines.length >= 10);
-  assert.ok(res.result.gpByPlResult.byProductLine.metricsByPl.PL5);
-  assert.ok(res.result.gpByPlResult.byProductLine.metricsByPl.PL9);
+  assert.ok(res.result.dashboardResult.byProductLine.productLines.length >= 10);
+  assert.ok(res.result.dashboardResult.byProductLine.monthly.PL5);
+  assert.ok(res.result.dashboardResult.byProductLine.monthly.PL9);
 
-  // Check PL5 June 2026 revenue (10000) and custom salary alloc (0.25) persisted in pulse_metric_series
-  const gpSeriesRows = harness.supabase.__tables.get("pulse_metric_series") || [];
-  const pl5RevRow = gpSeriesRows.find(
-    (r) => r.statement_scope === "gp_by_pl" && r.product_line_key === "PL5" && r.metric_key === "gp_pl:total_sales" && r.period_ym === "2026-06"
+  // Check PL5 June 2026 confirmed project revenue (10000) and PL9 July 2026 (15000) persisted in dashboard pulse_metric_series
+  const seriesRows = harness.supabase.__tables.get("pulse_metric_series") || [];
+  const pl5RevRow = seriesRows.find(
+    (r) => r.statement_scope === "dashboard" && r.product_line_key === "PL5" && r.metric_key === "pl:total_sales" && r.period_ym === "2026-06"
   );
-  const pl5SalAllocRow = gpSeriesRows.find(
-    (r) => r.statement_scope === "gp_by_pl" && r.product_line_key === "PL5" && r.metric_key === "gp_pl:sal_alloc" && r.period_ym === "2026-06"
-  );
-  const pl9RevRow = gpSeriesRows.find(
-    (r) => r.statement_scope === "gp_by_pl" && r.product_line_key === "PL9" && r.metric_key === "gp_pl:total_sales" && r.period_ym === "2026-07"
+  const pl9RevRow = seriesRows.find(
+    (r) => r.statement_scope === "dashboard" && r.product_line_key === "PL9" && r.metric_key === "pl:total_sales" && r.period_ym === "2026-07"
   );
   assert.ok(pl5RevRow && Math.abs(Number(pl5RevRow.numeric_value) - 10000) < 0.01);
-  assert.ok(pl5SalAllocRow && Math.abs(Number(pl5SalAllocRow.numeric_value) - 0.25) < 1e-6);
   assert.ok(pl9RevRow && Math.abs(Number(pl9RevRow.numeric_value) - 15000) < 0.01);
 
-  // Check PL1..PL4 Bridge rows intact on pulse_financial_statements
-  const gpStmtSalesPl1 = (harness.supabase.__tables.get("pulse_financial_statements") || []).find(
-    (r) => r.statement_type === "gp_by_pl" && Number(r.row_index) === 73
+  // Retired gp_by_pl must not emit any metric series or statement rows
+  assert.equal(seriesRows.some((r) => r.statement_scope === "gp_by_pl"), false, "gp_by_pl series must no longer be persisted");
+  const gpStmtRows = (harness.supabase.__tables.get("pulse_financial_statements") || []).filter(
+    (r) => r.statement_type === "gp_by_pl"
   );
-  assert.ok(gpStmtSalesPl1, "PL1..PL4 Bridge rows must stay intact in pulse_financial_statements");
+  assert.equal(gpStmtRows.length, 0, "gp_by_pl statement rows must no longer be persisted");
 
-  // Portal Performance exposes unlimited PL1..PL10+ breakdown
+  // Portal continuous series exposes unlimited PL1..PL10+ dashboard breakdown
   const series = await loadClientContinuousMetricSeries({ clientId: fixture.clientId, clientName: fixture.clientName });
+  assert.ok(series.dashboardByProductLine.productLines.length >= 10);
+  assert.ok(series.dashboardByProductLine.monthly.PL5);
+  assert.ok(series.dashboardByProductLine.monthly.PL9);
   const { performanceData } = buildPortalHomeAndPerformanceFromSeries({ series });
-  assert.ok(performanceData.gpByProductLine.productLines.length >= 10);
-  assert.ok(performanceData.gpByProductLine.metricsByPl.PL5);
-  assert.ok(performanceData.gpByProductLine.metricsByPl.PL9);
+  assert.ok(performanceData && !Object.prototype.hasOwnProperty.call(performanceData, "gpByProductLine"));
 });
 
 test("Cat43.3: Incremental sub-DAG skips upstream queries with 0.000000 penny drift & honours fresh Performance/VAT edits", async () => {

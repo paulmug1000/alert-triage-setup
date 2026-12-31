@@ -23,11 +23,10 @@ function readSrc(rel) {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");
 }
 
-test("Cat218 W1: expandDirtyDagClosure_ sets runGp=true when budget dirty domain sets runDash=true (B07a-04)", () => {
+test("Cat218 W1: expandDirtyDagClosure_ includes budget and dashboard domains and exports DAG_DOMAIN_ALIASES (B07a-04)", () => {
   const c = expandDirtyDagClosure_(["budget"]);
   assert.equal(c.runBudget, true);
   assert.equal(c.runDash, true);
-  assert.equal(c.runGp, true, "budget dirty-DAG closure must include GPbyPL when Dashboard recomputes");
   assert.ok(DAG_DOMAIN_ALIASES && typeof DAG_DOMAIN_ALIASES === "object", "DAG_DOMAIN_ALIASES must be exported");
   assert.ok(Array.isArray(DAG_DOMAIN_ALIASES.jobs));
   assert.ok(Array.isArray(DAG_DOMAIN_ALIASES.sal));

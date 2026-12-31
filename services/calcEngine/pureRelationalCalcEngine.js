@@ -11,7 +11,7 @@
  *      `OutgNotes -> R243` Contractor Cash
  *   4. `salariesCalc.js`: Salaries & Payroll Taxes (`R60..R77`)
  *   5. `outgoingsCalc.js`: `Budget`, `NBtoFind`, `Outgoings` (`R6..R305`)
- *   6. `statementsCalc.js`: `Performance`, `Dashboard`, `GPbyPL`, `VAT`, `Cash`, `Year0Data`
+ *   6. `statementsCalc.js`: `Performance`, `Dashboard`, `VAT`, `Cash`, `Year0Data`
  *   7. Shadow parity comparator & persistence into normalized SQL tables
  *
  * Strictly zero 2D grid projections, zero A1 evaluation, zero GAS calls.
@@ -37,7 +37,7 @@ import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
 import { buildCanonicalStatementSkeletonRows } from "./canonicalStatementSkeletons.js";
 import { computeBudgetModel, computeNbToFind, computeOutgoingsRollups, colIdxForMonth36, evalSafeArithmeticFormula_, toNumOrZero, zerosN, blanksN } from "./outgoingsCalc.js";
-import { computePerformance, computeDashboard, computeGpByPl, computeVat, computeVatQuarterIndex, computeCash, computeYear0 } from "./statementsCalc.js";
+import { computePerformance, computeDashboard, computeVat, computeVatQuarterIndex, computeCash, computeYear0 } from "./statementsCalc.js";
 import { computeNbToFindCashflowSeries } from "./nbCashSeriesCalc.js";
 import { hasAnyBudgetTargetFy, resolveEffectiveMonthlyTargets } from "../../utils/clientTargetsHelper.js";
 
@@ -58,7 +58,7 @@ if (typeof window !== "undefined") {
  *      `OutgNotes -> R243` Contractor Cash
  *   4. `salariesCalc.js`: Salaries & Payroll Taxes (`R60..R77`)
  *   5. `outgoingsCalc.js`: `Budget`, `NBtoFind`, `Outgoings` (`R6..R305`)
- *   6. `statementsCalc.js`: `Performance`, `Dashboard`, `GPbyPL`, `VAT`, `Cash`, `Year0Data`
+ *   6. `statementsCalc.js`: `Performance`, `Dashboard`, `VAT`, `Cash`, `Year0Data`
  *   7. Shadow parity comparator & persistence into normalized SQL tables
  *
  * Strictly zero 2D grid projections, zero A1 evaluation, zero GAS calls.
@@ -1260,53 +1260,6 @@ function extractDashboardMeta_(
   return { a112, targetRow88, scenarios, hasR98FyTotals, hasCustomH1SummaryW77 };
 }
 
-function extractGpByPlMeta_(gpRows = [], fyCount = 3, windowOffsetMonths = 0, { statementInputs = null, fyCalendar = null } = {}) {
-  const byR = new Map(gpRows.map((r) => [Number(r.row_index), r]));
-  const get4 = (startR) => [0, 1, 2, 3].map((i) => extractNFromStmtRow_(byR.get(startR + i), fyCount, windowOffsetMonths).map(toNumOrZero));
-  const salAlloc = get4(6);
-  const divAlloc = get4(13);
-  const contrAlloc = get4(20);
-  const expAlloc = get4(34);
-
-  const allocByPl = {};
-  const siAlloc = statementInputs?.gpAllocByPlAndYm;
-  const totalMonths = Math.max(36, (Number(fyCount) || 3) * 12);
-  if (siAlloc && typeof siAlloc === "object") {
-    for (const [plCode, pools] of Object.entries(siAlloc)) {
-      if (!/^PL[1-9]\d*$/i.test(plCode) || !pools || typeof pools !== "object") continue;
-      const plUpper = plCode.toUpperCase();
-      const idx = Number(plUpper.slice(2)) - 1;
-      const fillPool = (poolKey, baseArr4) => {
-        const vec = idx >= 0 && idx < 4 && baseArr4[idx] ? [...baseArr4[idx]] : zerosN(totalMonths);
-        const ymMap = pools[poolKey];
-        if (ymMap && typeof ymMap === "object") {
-          for (let m = 0; m < totalMonths; m++) {
-            const ym = fyCalendar?.months?.[m]?.ym || "";
-            if (ym && !PROTOTYPE_KEYS.has(ym) && Object.prototype.hasOwnProperty.call(ymMap, ym)) {
-              vec[m] = toNumOrZero(ymMap[ym]);
-            }
-          }
-        }
-        return vec;
-      };
-      allocByPl[plUpper] = {
-        sal: fillPool("sal", salAlloc),
-        div: fillPool("div", divAlloc),
-        contr: fillPool("contr", contrAlloc),
-        exp: fillPool("exp", expAlloc),
-      };
-    }
-  }
-
-  return {
-    salAlloc,
-    divAlloc,
-    contrAlloc,
-    expAlloc,
-    allocByPl,
-  };
-}
-
 function extractNFromCashRow_(row, totalMonths = 36, windowOffsetMonths = 0) {
   const len = Math.max(36, Number(totalMonths) || 36);
   const fyCount = Math.max(3, Math.ceil(len / 12));
@@ -1493,7 +1446,6 @@ export const DAG_DOMAIN_ALIASES = Object.freeze({
   vat_actuals: ["outgoings"],
   recon: ["cash"],
   cashflow: ["cash"],
-  gpbypl: ["gp_by_pl"],
   perf: ["performance"],
   dash: ["dashboard"],
   sal: ["salaries"],
@@ -1511,7 +1463,6 @@ const KNOWN_CANONICAL_DAG_DOMAINS = new Set([
   "performance",
   "vat",
   "dashboard",
-  "gp_by_pl",
   "cash",
   "year0",
 ]);
@@ -1528,7 +1479,6 @@ export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null
     runOutgoings: true,
     runPerf: true,
     runDash: true,
-    runGp: true,
     runVat: true,
     runCash: true,
     runYear0: true,
@@ -1562,20 +1512,19 @@ export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null
     runOutgoings: false,
     runPerf: false,
     runDash: false,
-    runGp: false,
     runVat: false,
     runCash: false,
     runYear0: false,
   };
 
   if (set.has("confirmed")) {
-    c.runConfirmed = c.runCalcs = c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+    c.runConfirmed = c.runCalcs = c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runVat = c.runCash = true;
   }
   if (set.has("pipeline")) {
-    c.runPipeline = c.runCalcs = c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+    c.runPipeline = c.runCalcs = c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runVat = c.runCash = true;
   }
   if (set.has("salaries")) {
-    c.runSalaries = c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+    c.runSalaries = c.runOutgoings = c.runPerf = c.runDash = c.runVat = c.runCash = true;
   }
   if (set.has("budget")) {
     c.runBudget = true;
@@ -1588,30 +1537,26 @@ export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null
       (anyBudgetTarget && String(nbToFindRow.use_targets || "").trim().toLowerCase() === "yes") ||
       hasBudgetFormulaInNb_(nbToFindRow);
     if (budgetFeedsNb) {
-      c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+      c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runVat = c.runCash = true;
     } else if (anyBudgetTarget) {
       c.runNb = true;
       c.runDash = true;
-      c.runGp = true;
     }
   }
   if (set.has("nb_to_find")) {
-    c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+    c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runVat = c.runCash = true;
   }
   if (set.has("outgoings")) {
-    c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+    c.runOutgoings = c.runPerf = c.runDash = c.runVat = c.runCash = true;
   }
   if (set.has("performance")) {
-    c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+    c.runOutgoings = c.runPerf = c.runDash = c.runVat = c.runCash = true;
   }
   if (set.has("vat")) {
     c.runVat = c.runCash = true;
   }
   if (set.has("dashboard")) {
-    c.runDash = c.runGp = true;
-  }
-  if (set.has("gp_by_pl")) {
-    c.runGp = true;
+    c.runDash = true;
   }
   if (set.has("cash")) {
     c.runCash = true;
@@ -1621,7 +1566,7 @@ export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null
   }
   if (
     !c.runConfirmed && !c.runPipeline && !c.runSalaries && !c.runBudget && !c.runNb &&
-    !c.runOutgoings && !c.runPerf && !c.runDash && !c.runGp && !c.runVat && !c.runCash && !c.runYear0
+    !c.runOutgoings && !c.runPerf && !c.runDash && !c.runVat && !c.runCash && !c.runYear0
   ) {
     return full;
   }
@@ -1752,7 +1697,6 @@ export async function loadPureRelationalInputs(
     useStoredRollupDate = false,
     allowRunRateContinuation = undefined,
     allowPipelineOverflow = true,
-    useLegacyGpByPlRow49 = false,
     useLegacyRetainerSlot1Only = false,
     prefetchedTenantKeyInfo = null,
   } = {}
@@ -1767,7 +1711,6 @@ export async function loadPureRelationalInputs(
     !dirtyDomains.includes("keyinfo") &&
     !dirtyDomains.includes("full") &&
     Boolean(allowPipelineOverflow) &&
-    !useLegacyGpByPlRow49 &&
     !useLegacyRetainerSlot1Only;
 
   if (wantsNarrow) {
@@ -2180,8 +2123,6 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   const dv = unpackDomainVectorsFromStorage_(inputs?._dagState?.domain_vectors);
   const effectiveAllowPipelineOverflow =
     options.allowPipelineOverflow !== undefined ? Boolean(options.allowPipelineOverflow) : true;
-  const effectiveLegacyGpByPlRow49 =
-    options.useLegacyGpByPlRow49 !== undefined ? Boolean(options.useLegacyGpByPlRow49) : false;
   const effectiveLegacyRetainerSlot1Only =
     options.useLegacyRetainerSlot1Only !== undefined ? Boolean(options.useLegacyRetainerSlot1Only) : false;
   const calBucketForHydrate = computeClientCalendarBucket({ tenantKeyInfo, jobs });
@@ -2189,7 +2130,6 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     !inputs?._dagStateStale &&
       !_localDagStaleByClient.has(String(inputs?.clientId || "").trim()) &&
       effectiveAllowPipelineOverflow === true &&
-      effectiveLegacyGpByPlRow49 === false &&
       effectiveLegacyRetainerSlot1Only === false &&
       requestedClosure &&
       !requestedClosure.isFull &&
@@ -2464,7 +2404,6 @@ export function runPureRelationalCalculation(inputs, options = {}) {
 
   const perfStmts = existingStatements.filter((r) => r.statement_type === "performance");
   const dashStmts = existingStatements.filter((r) => r.statement_type === "dashboard");
-  const gpStmts = existingStatements.filter((r) => r.statement_type === "gp_by_pl");
 
   const perfMeta =
     options.perfMeta ||
@@ -2478,10 +2417,6 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       budgetResult,
       fyCalendar,
     });
-  const gpByPlMeta =
-    options.gpByPlMeta ||
-    (!closure.runGp && statementInputs?.gpByPlMeta ? statementInputs.gpByPlMeta : null) ||
-    extractGpByPlMeta_(gpStmts, fyCount, windowOffsetMonths, { statementInputs, fyCalendar });
   const outgoingsExtraMeta =
     options.outgoingsExtraMeta ||
     (closure.runOutgoings
@@ -2583,18 +2518,6 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     });
   }
 
-  let gpByPlResult = dv?.gpByPlResult || null;
-  if (closure.runGp || !gpByPlResult) {
-    gpByPlResult = computeGpByPl({
-      calcsRollups,
-      outgoingsResult,
-      dashboardResult,
-      tenantKeyInfo,
-      gpByPlMeta,
-      useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
-    });
-  }
-
   let vatResult = dv?.vatResult || null;
   if (closure.runVat || !vatResult) {
     vatResult = computeVat({
@@ -2669,14 +2592,13 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     outgoingsResult,
     performanceResult,
     dashboardResult,
-    gpByPlResult,
     vatResult,
     cashResult,
     nbCashResult,
     year0Result,
     dagClosureUsed: closure,
     hydratedFromDag: canHydrateDag,
-    meta: { vatOverrides, cashStaticMeta, perfMeta, dashboardMeta, gpByPlMeta, pipelineBridgeOverflowJobs },
+    meta: { vatOverrides, cashStaticMeta, perfMeta, dashboardMeta, pipelineBridgeOverflowJobs },
   };
 }
 
@@ -2996,7 +2918,7 @@ function buildStatementUpsertRows_(
   } else if (!processedRowNums.has(1) && existingByRow.has(1) && Array.isArray(bridgeMonths) && bridgeMonths.length >= 36) {
     const prevR1 = existingByRow.get(1);
     const hasMonthHdr = Array.isArray(prevR1?.fy1_months) && prevR1.fy1_months.some((v) => v !== "" && v !== null && v !== undefined);
-    if (hasMonthHdr || statementType === "performance" || statementType === "gp_by_pl") {
+    if (hasMonthHdr || statementType === "performance") {
       const hdr = refreshRow1MonthHeaders_(prevR1, bridgeMonths, allFyMonths, fyCount, persistAllFys, nowIso, {
         clientId,
         clientName,
@@ -3114,7 +3036,6 @@ export function serializeDomainVectorsForDag_({ inputs, result }) {
     outgoingsResult: serializedOutg,
     performanceResult: result?.performanceResult || null,
     dashboardResult: result?.dashboardResult || null,
-    gpByPlResult: result?.gpByPlResult || null,
     vatResult: result?.vatResult || null,
     cashResult: result?.cashResult || null,
     year0Result: result?.year0Result || null,
@@ -3232,7 +3153,6 @@ function buildStatementInputsForDag_({ prevStatementInputs = null, result }) {
     vatInitialOverridesByYm,
     perfMeta,
     dashboardMeta: result?.meta?.dashboardMeta || prev.dashboardMeta || null,
-    gpByPlMeta: result?.meta?.gpByPlMeta || prev.gpByPlMeta || null,
     vatOverrides,
   };
   return { statementInputs: next, reconciledThroughYm };

@@ -1670,7 +1670,8 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         return res.status(403).json({ success: false, error: "Forbidden: Target AlertMemory row belongs to an unauthorized client." });
       }
       const alertSummary = alert.summary?.summary || `${alert.type || "alert"} ${alert.summary?.invoiceNo || ""} £${alert.summary?.amount || ""}`.trim();
-      const crmIdentitySnap = alert.type === "crm" ? extractCrmComparisonSnapshot(alert) : null;
+      const isCrmIgnore = alert.type === "crm" || String(alert.flagType || alert.alertType || "").startsWith("crm");
+      const crmIdentitySnap = isCrmIgnore ? extractCrmComparisonSnapshot(alert) : null;
       const dataSnapshot = JSON.stringify({
         alertType: alert.type || alert.flagType || "", invoiceNo: alert.summary?.invoiceNo || "",
         transactionId: String(alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || ""),
@@ -1680,6 +1681,7 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         job: String(alert.summary?.job || ""), flagType: alert.flagType || "",
         masterSheetId: alert.masterSheetId || "", crmJobName: crmIdentitySnap?.jobName || "",
         crmEndClient: crmIdentitySnap?.clientName || "", crmFields: crmIdentitySnap?.fields || null,
+        ...(alert.entityMeta && typeof alert.entityMeta === "object" ? { entityMeta: alert.entityMeta } : {}),
         ignoredAt: ignoredAtIso,
         ignoredByEmail,
         ignoredByName,

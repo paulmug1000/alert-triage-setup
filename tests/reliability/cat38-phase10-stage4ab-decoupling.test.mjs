@@ -236,7 +236,6 @@ test("Stage4B.2: seedNewClientTemplatesToSupabase seeds pure-relational SQL tabl
     "Cash",
     "Performance",
     "Dashboard",
-    "GPbyPL",
     "Year0Data",
     "VAT",
     "Calcs",

@@ -24,7 +24,8 @@ import {
   notifyShadowAlertsRuntimeError,
 } from "../../services/alertsParityWatchdogService.js";
 import { resetPulseAlertsSchemaStatusCache } from "../../services/pulseAlertsSchemaStatus.js";
-import { findSupersededIgnoredMemoryRows } from "../../services/alertMemory.js";
+import { findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "../../services/alertMemory.js";
+import { extractCrmComparisonSnapshot } from "../../services/alertFingerprint.js";
 
 const CLIENT_ID = "11111111-1111-4111-8111-111111111111";
 const JOB_ID = "22222222-2222-4222-8222-222222222222";
@@ -1832,4 +1833,305 @@ test("Cat166.sub_zero: client-scoped cash_dip:client identity and seamless legac
   assert.equal(after2[0].id, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2");
   assert.equal(after2[0].status, "active");
   assert.match(after2[0].previous_ack_info?.changeReason || "", /including weighted pipeline/i);
+});
+
+test("Cat166.16: Full-snapshot ignored CRM alerts supersede cleanly without cross-matching sibling jobs", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  // 1. extractCrmComparisonSnapshot handles alertType="crm" with flagType="crmConfAppDiscr"
+  const snapFromCrmType = extractCrmComparisonSnapshot({
+    alertType: "crm",
+    flagType: "crmConfAppDiscr",
+    data: {
+      crmData: ["RSC-296", "Gong cha Ltd", "GC: Support & Maintenance 2026", "28500", "0", "1-Jan-26", "31-Dec-26", "100%", "Won - In Progress", "Project"],
+      sheetData: ["Gong cha Ltd", "GC : S&M : Sep", "RSC-296", "2500", "0", "1-Sep-26", "30-Sep-26", "", "", "", "", "", "Yes"],
+    },
+  });
+  assert.ok(snapFromCrmType);
+  assert.equal(snapFromCrmType.clientName, "Gong cha Ltd");
+  assert.equal(snapFromCrmType.jobName, "GC : S&M : Sep");
+  assert.equal(snapFromCrmType.fields.revenue.dashboard, "2500");
+
+  // 2. Sibling monthly jobs share customer + jobName ("GC : S&M : Sep") with distinct start dates & UUIDs
+  const dealId = "ae80608d-ea2b-43a6-8a04-90539b7553bd";
+  const jobSep = {
+    id: "f9774377-a6e8-4610-97bf-d435ffe4de84",
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 171,
+    customer_name: "Gong cha Ltd",
+    job_name: "GC : S&M : Sep",
+    project_code: "RSC-296",
+    start_date: "1-Sep-26",
+    end_date: "30-Sep-26",
+    revenue: 2500,
+  };
+  const jobOct = {
+    id: "fba6ca5d-33b4-44a5-a42f-09eeae026c08",
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 172,
+    customer_name: "Gong cha Ltd",
+    job_name: "GC : S&M : Sep",
+    project_code: "RSC-296",
+    start_date: "1-Oct-26",
+    end_date: "31-Oct-26",
+    revenue: 2500,
+  };
+
+  // Full-snapshot ignored rows (no crmJobName / crmEndClient / entityMeta)
+  const oldIgnoredSep = {
+    rowIndex: 1,
+    fingerprintHash: "old-fp-sep",
+    alertType: "crmConfAppDiscr",
+    clientName: "Rascal Test",
+    alertSummary: "CRM crmConfAppDiscr RSC-296 - Gong cha Ltd - GC: Support & Maintenance 2026",
+    status: "ignored",
+    ignoreReason: "Correct in pulse (Sep)",
+    lastSeen: "2026-11-08T11:30:43.941Z",
+    dataSnapshot: JSON.stringify({
+      type: "crm",
+      alertType: "crmConfAppDiscr",
+      flagType: "crmConfAppDiscr",
+      mode: "Confirmed",
+      data: {
+        crmData: ["RSC-296", "Gong cha Ltd", "GC: Support & Maintenance 2026", "28,500.00", "0.00", "1-Jan-26", "31-Dec-26", "100%", "Won - In Progress", "Project"],
+        sheetData: ["Gong cha Ltd", "GC : S&M : Sep", "RSC-296", "2,500.00", "0.00", "1-Sep-26", "30-Sep-26", "", "", "", "", "", "Yes"],
+        flags: ["", "", "1", "1", "", "1", "1", "0"],
+      },
+    }),
+  };
+  const oldIgnoredOct = {
+    rowIndex: 2,
+    fingerprintHash: "old-fp-oct",
+    alertType: "crmConfAppDiscr",
+    clientName: "Rascal Test",
+    alertSummary: "CRM crmConfAppDiscr RSC-296 - Gong cha Ltd - GC: Support & Maintenance 2026",
+    status: "ignored",
+    ignoreReason: "Correct in pulse (Oct)",
+    lastSeen: "2026-11-08T11:30:44.941Z",
+    dataSnapshot: JSON.stringify({
+      type: "crm",
+      alertType: "crmConfAppDiscr",
+      flagType: "crmConfAppDiscr",
+      mode: "Confirmed",
+      data: {
+        crmData: ["RSC-296", "Gong cha Ltd", "GC: Support & Maintenance 2026", "28,500.00", "0.00", "1-Jan-26", "31-Dec-26", "100%", "Won - In Progress", "Project"],
+        sheetData: ["Gong cha Ltd", "GC : S&M : Sep", "RSC-296", "2,500.00", "0.00", "1-Oct-26", "31-Oct-26", "", "", "", "", "", "Yes"],
+        flags: ["", "", "1", "1", "", "1", "1", "0"],
+      },
+    }),
+  };
+
+  const newAlertSep = {
+    type: "crm",
+    flagType: "crmConfAppDiscr",
+    alertType: "crmConfAppDiscr",
+    mode: "Confirmed",
+    clientName: "Rascal Test",
+    _fingerprint: "new-fp-sep",
+    fingerprintHash: "new-fp-sep",
+    entityMeta: { jobId: jobSep.id, crmDealId: dealId },
+    data: {
+      crmData: ["RSC-296", "Gong cha Ltd", "GC : Support & Maintenance 2026", "28500", "0", "1-Jan-26", "31-Dec-26", "100.00%", "Won - In Progress", "Project"],
+      sheetData: ["Gong cha Ltd", "GC : S&M : Sep", "RSC-296", "2500", "0", "1-Sep-26", "30-Sep-26", "", "", "", "", "PL1 - Big & Corporate", "Yes", "Project"],
+      flags: ["", "", "1", "1", "", "1", "1", "0", "", "", "", "0"],
+    },
+  };
+  const newAlertOct = {
+    type: "crm",
+    flagType: "crmConfAppDiscr",
+    alertType: "crmConfAppDiscr",
+    mode: "Confirmed",
+    clientName: "Rascal Test",
+    _fingerprint: "new-fp-oct",
+    fingerprintHash: "new-fp-oct",
+    entityMeta: { jobId: jobOct.id, crmDealId: dealId },
+    data: {
+      crmData: ["RSC-296", "Gong cha Ltd", "GC : Support & Maintenance 2026", "28500", "0", "1-Jan-26", "31-Dec-26", "100.00%", "Won - In Progress", "Project"],
+      sheetData: ["Gong cha Ltd", "GC : S&M : Sep", "RSC-296", "2500", "0", "1-Oct-26", "31-Oct-26", "", "", "", "", "PL1 - Big & Corporate", "Yes", "Project"],
+      flags: ["", "", "1", "1", "", "1", "1", "0", "", "", "", "0"],
+    },
+  };
+
+  const memoryRows = [
+    oldIgnoredSep,
+    oldIgnoredOct,
+    {
+      rowIndex: 3,
+      fingerprintHash: "new-fp-sep",
+      alertType: "crmConfAppDiscr",
+      clientName: "Rascal Test",
+      status: "cached",
+      ignoreReason: "",
+      lastSeen: "2026-12-31T11:50:46.807Z",
+      dataSnapshot: JSON.stringify(newAlertSep),
+    },
+    {
+      rowIndex: 4,
+      fingerprintHash: "new-fp-oct",
+      alertType: "crmConfAppDiscr",
+      clientName: "Rascal Test",
+      status: "cached",
+      ignoreReason: "",
+      lastSeen: "2026-12-31T11:50:46.840Z",
+      dataSnapshot: JSON.stringify(newAlertOct),
+    },
+  ];
+
+  // Each sibling only supersedes its own stale ignored row
+  const supSep = findSupersededIgnoredMemoryRows(memoryRows, newAlertSep, {
+    excludeFingerprints: new Set(["new-fp-sep", "new-fp-oct"]),
+  });
+  assert.deepEqual(supSep.map((r) => r.fingerprintHash), ["old-fp-sep"]);
+
+  const supOct = findSupersededIgnoredMemoryRows(memoryRows, newAlertOct, {
+    excludeFingerprints: new Set(["new-fp-sep", "new-fp-oct"]),
+  });
+  assert.deepEqual(supOct.map((r) => r.fingerprintHash), ["old-fp-oct"]);
+
+  // Each sibling resolves its own previousIgnoreReason and captures CRM job-name change
+  const prevIgnoreSep = await findPreviousIgnoreReason(memoryRows, newAlertSep);
+  assert.equal(prevIgnoreSep?.ignoreReason, "Correct in pulse (Sep)");
+  assert.match(prevIgnoreSep?.changeReason || "", /Job name \(CRM\) changed/i);
+
+  const prevIgnoreOct = await findPreviousIgnoreReason(memoryRows, newAlertOct);
+  assert.equal(prevIgnoreOct?.ignoreReason, "Correct in pulse (Oct)");
+  assert.match(prevIgnoreOct?.changeReason || "", /Job name \(CRM\) changed/i);
+
+  // After superseding stale ignored rows and preserving previousIgnoreReason on resurfaced rows, parity matches 100%
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Rascal Test", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [jobSep, jobOct],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      crm_deals_raw: [{ id: dealId, client_id: CLIENT_ID, external_id: "8698ay8zk", project_code: "RSC-296" }],
+      pulse_alerts: [
+        {
+          id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+          client_id: CLIENT_ID,
+          client_name: "Rascal Test",
+          category: "discrepancy",
+          alert_type: "crmConfAppDiscr",
+          subject_key: `job_crm:conf:${jobSep.id}`,
+          condition_hash: "old-cond-sep",
+          legacy_fingerprint_hash: "old-fp-sep",
+          status: "ignored",
+          ignore_reason: "Correct in pulse (Sep)",
+          job_id: jobSep.id,
+          crm_deal_id: dealId,
+          payload: JSON.parse(oldIgnoredSep.dataSnapshot),
+          history: [],
+        },
+        {
+          id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2",
+          client_id: CLIENT_ID,
+          client_name: "Rascal Test",
+          category: "discrepancy",
+          alert_type: "crmConfAppDiscr",
+          subject_key: `job_crm:conf:${jobOct.id}`,
+          condition_hash: "old-cond-oct",
+          legacy_fingerprint_hash: "old-fp-oct",
+          status: "ignored",
+          ignore_reason: "Correct in pulse (Oct)",
+          job_id: jobOct.id,
+          crm_deal_id: dealId,
+          payload: JSON.parse(oldIgnoredOct.dataSnapshot),
+          history: [],
+        },
+      ],
+      pma_tasks: [],
+      alert_memory: [
+        {
+          id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+          fingerprint_hash: "old-fp-sep",
+          alert_type: "crmConfAppDiscr",
+          client_name: "Rascal Test",
+          alert_summary: oldIgnoredSep.alertSummary,
+          status: "superseded",
+          ignore_reason: oldIgnoredSep.ignoreReason,
+          last_seen: oldIgnoredSep.lastSeen,
+          data_snapshot: oldIgnoredSep.dataSnapshot,
+          category: "discrepancy",
+        },
+        {
+          id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc2",
+          fingerprint_hash: "old-fp-oct",
+          alert_type: "crmConfAppDiscr",
+          client_name: "Rascal Test",
+          alert_summary: oldIgnoredOct.alertSummary,
+          status: "superseded",
+          ignore_reason: oldIgnoredOct.ignoreReason,
+          last_seen: oldIgnoredOct.lastSeen,
+          data_snapshot: oldIgnoredOct.dataSnapshot,
+          category: "discrepancy",
+        },
+        {
+          id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc3",
+          fingerprint_hash: "new-fp-sep",
+          alert_type: "crmConfAppDiscr",
+          client_name: "Rascal Test",
+          alert_summary: "crmConfAppDiscr - Rascal Test",
+          status: "cached",
+          ignore_reason: "",
+          last_seen: "2026-12-31T11:50:46.807Z",
+          data_snapshot: JSON.stringify({ ...newAlertSep, previousIgnoreReason: prevIgnoreSep }),
+          category: "discrepancy",
+        },
+        {
+          id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc4",
+          fingerprint_hash: "new-fp-oct",
+          alert_type: "crmConfAppDiscr",
+          client_name: "Rascal Test",
+          alert_summary: "crmConfAppDiscr - Rascal Test",
+          status: "cached",
+          ignore_reason: "",
+          last_seen: "2026-12-31T11:50:46.840Z",
+          data_snapshot: JSON.stringify({ ...newAlertOct, previousIgnoreReason: prevIgnoreOct }),
+          category: "discrepancy",
+        },
+      ],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  const nowIso = "2026-12-31T11:50:47.000Z";
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Rascal Test",
+    nowIso,
+    clientMeta: { crmFreq: "1 hr", crmAutoLastRunMs: Date.parse(nowIso) - 3600_000 },
+    legacyCachedFingerprints: new Set(["new-fp-sep", "new-fp-oct"]),
+    sweepItems: [
+      {
+        clientName: "Rascal Test",
+        alertType: "crmConfAppDiscr",
+        category: "discrepancy",
+        alerts: [newAlertSep, newAlertOct],
+      },
+    ],
+  });
+
+  // Verify reconcileClientPulseAlerts resurfaced both rows in place (with previous_ignore_reason)
+  const { data: afterRel } = await sb
+    .from("pulse_alerts")
+    .select("subject_key, status, previous_ignore_reason")
+    .eq("client_id", CLIENT_ID)
+    .order("subject_key", { ascending: true });
+  assert.equal(afterRel.length, 2);
+  assert.equal(afterRel.every((r) => Boolean(r.previous_ignore_reason)), true);
+
+  const parity = await verifyRelationalAlertsParity({ clientName: "Rascal Test", onlyActive: false, supabase: sb });
+  assert.equal(parity.parityReport.results[0].matched, true, JSON.stringify(parity.parityReport.results[0]));
+  assert.equal(parity.parityReport.results[0].mismatchCount, 0);
 });

@@ -238,7 +238,7 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       supabaseOptions: { strictSchema: true },
       sheetsOptions: { emulateUserEnteredCoercion: true },
     });
-    const budTabs = ["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "Salaries", "Budget", "NBtoFind", "KeyInfo", "Performance", "Dashboard", "GPbyPL", "VAT", "Cash"];
+    const budTabs = ["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "Salaries", "Budget", "NBtoFind", "KeyInfo", "Performance", "Dashboard", "VAT", "Cash"];
     const fullProjBud = await projectRelationalTabsForBridge({ clientId, clientName, clientSheetId }, budTabs, { includeNotes: true, valuesOnly: false, bypassCache: true });
     const budSheetSeed = {};
     const budBookSheets = budTabs.map((t, idx) => {
@@ -309,7 +309,6 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       "KeyInfo",
       "Performance",
       "Dashboard",
-      "GPbyPL",
       "VAT",
       "Cash",
     ];
@@ -1242,7 +1241,7 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
 
     const bridgedTabs = [
       "Confirmed", "Pipeline", "Outgoings", "OutgNotes", "Salaries",
-      "Budget", "NBtoFind", "KeyInfo", "Performance", "Dashboard", "GPbyPL", "VAT", "Cash",
+      "Budget", "NBtoFind", "KeyInfo", "Performance", "Dashboard", "VAT", "Cash",
     ];
     const initProj = await projectRelationalTabsForBridge(
       { clientId, clientName, clientSheetId },

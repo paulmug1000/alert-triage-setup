@@ -548,7 +548,6 @@ async function run() {
           for (const [label, expMap, actMap] of [
             ["perf", coldStoredDate.performanceResult?.rows, dv.performanceResult?.rows],
             ["dash", coldStoredDate.dashboardResult?.rows, dv.dashboardResult?.rows],
-            ["gp", coldStoredDate.gpByPlResult?.rows, dv.gpByPlResult?.rows],
             ["vat", coldStoredDate.vatResult?.rows, dv.vatResult?.rows],
             ["cash", coldStoredDate.cashResult?.rows, dv.cashResult?.rows],
             ["year0", coldStoredDate.year0Result?.rows, dv.year0Result?.rows],
@@ -575,7 +574,7 @@ async function run() {
       }
 
       // Audit pulse_metric_series vs stored statements/cash/vat/year0 & cold recalc
-      const scopes = ["performance", "dashboard", "gp_by_pl", "vat", "cashflow", "year0", "budget", "calcs"];
+      const scopes = ["performance", "dashboard", "vat", "cashflow", "year0", "budget", "calcs"];
       const storedSeries = await fetchPaginatedMetricSeriesByScopes(sb, cid, {
         scenarioId: "base",
         scopes,
@@ -618,7 +617,6 @@ async function run() {
       };
       checkScopeRows("performance", coldStoredDate.performanceResult?.rows);
       checkScopeRows("dashboard", coldStoredDate.dashboardResult?.rows);
-      checkScopeRows("gp_by_pl", coldStoredDate.gpByPlResult?.rows);
       checkScopeRows("vat", coldStoredDate.vatResult?.rows);
       checkScopeRows("cashflow", coldStoredDate.cashResult?.rows);
       if (report.t32_metricSeriesParity.missing > 0 || report.t32_metricSeriesParity.valueDiffs > 0) {
@@ -867,7 +865,7 @@ async function run() {
 
         const tabsToCheck = [
           "Confirmed", "Pipeline", "Outgoings", "Salaries", "Budget", "NBtoFind", "KeyInfo",
-          "Performance", "Dashboard", "GPbyPL", "VAT", "Cash", "Year0Data",
+          "Performance", "Dashboard", "VAT", "Cash", "Year0Data",
         ].filter((t) => tabProps.has(t));
         const projected = await projectRelationalTabsForBridge(ctx, tabsToCheck, {
           includeNotes: false,
@@ -886,7 +884,6 @@ async function run() {
           KeyInfo: { maxR: 40, colLet: "R", maxC: 18 },
           Performance: { maxR: 83, colLet: "AX", maxC: 50 },
           Dashboard: { maxR: 54, colLet: "AX", maxC: 50 },
-          GPbyPL: { maxR: 201, colLet: "AX", maxC: 50 },
           VAT: { maxR: 35, colLet: "AX", maxC: 50 },
           Cash: { maxR: 76, colLet: "AK", maxC: 37 },
           Year0Data: { maxR: 60, colLet: "T", maxC: 20 },
@@ -1083,9 +1080,6 @@ async function run() {
         }
         if (tabProps.has("Dashboard")) {
           cmpCells(false, "Dashboard", liveByTab.Dashboard || [], projected.Dashboard?.values_grid || [], rangeArr(3, Math.min(54, tabProps.get("Dashboard").rows)), STMT_COLS);
-        }
-        if (tabProps.has("GPbyPL")) {
-          cmpCells(false, "GPbyPL", liveByTab.GPbyPL || [], projected.GPbyPL?.values_grid || [], rangeArr(4, Math.min(201, tabProps.get("GPbyPL").rows)), STMT_COLS);
         }
         if (tabProps.has("VAT")) {
           cmpCells(false, "VAT", liveByTab.VAT || [], projected.VAT?.values_grid || [], rangeArr(3, Math.min(35, tabProps.get("VAT").rows)), STMT_COLS);

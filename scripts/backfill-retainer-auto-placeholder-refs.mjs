@@ -31,7 +31,10 @@ import {
   isFixedScheduleRetainerEntity,
   retDetectIntervalMonths,
 } from "../services/domain/jobItemsDomainService.js";
+import { healMissingRetainerPeriodPlaceholders } from "../services/utils/retainerPeriodPlaceholderHealer.js";
 import {
+  computeInclusiveRetainerMonths,
+  isNoEndDateSentinel,
   parseSheetDate,
   resolveFixedRetainerPeriodTargetRevenue,
 } from "../utils/helpers.js";
@@ -113,8 +116,10 @@ async function run() {
   );
 
   let totalEligible = 0;
+  let totalRestore = 0;
   let totalSkippedManual = 0;
   let totalUpdated = 0;
+  let totalInserted = 0;
   let totalErrors = 0;
 
   for (const c of targets) {
@@ -203,6 +208,7 @@ async function run() {
     }
 
     const toUpdate = [];
+    const toInsert = [];
     const skippedManual = [];
 
     for (const job of jobs) {
@@ -302,15 +308,52 @@ async function run() {
           });
         }
       }
+
+      if (jobPeriods.length > 0) {
+        const startD = job.start_date ? parseSheetDate(job.start_date) : null;
+        const endD =
+          job.no_end_date || isNoEndDateSentinel(job.end_date) || !job.end_date
+            ? null
+            : parseSheetDate(job.end_date);
+        const isFiniteEnd = Boolean(startD && endD && !Number.isNaN(endD.getTime()) && endD.getFullYear() < 2035);
+        const safeDur = isFiniteEnd ? computeInclusiveRetainerMonths(startD, endD) : 999;
+        const effEndYmVal = isFiniteEnd
+          ? startD.getFullYear() * 12 + startD.getMonth() + safeDur - 1
+          : 2050 * 12 + 11;
+        const validDays = jobInvs
+          .filter((i) => (Number(i.row_offset) || 0) >= 1 && Number.isFinite(Number(i.days_to_pay)))
+          .map((i) => Number(i.days_to_pay));
+        const defaultDaysToPay = validDays.length > 0 ? validDays[validDays.length - 1] : 30;
+        const sendDay =
+          (childDates.length > 0 ? childDates[childDates.length - 1].getDate() : 0) ||
+          Number(seriesRec?.invoice_send_day) ||
+          28;
+        const healed = healMissingRetainerPeriodPlaceholders({
+          clientId,
+          clientName,
+          job,
+          periods: jobPeriods,
+          existingInvoices: jobInvs,
+          rateTiers: seriesTiers,
+          intervalMonths: detectedInterval,
+          sendDay,
+          defaultDaysToPay,
+          effectiveEndYmVal: effEndYmVal,
+        });
+        for (const hInv of healed) {
+          toInsert.push(hInv);
+        }
+      }
     }
 
     totalEligible += toUpdate.length;
+    totalRestore += toInsert.length;
     totalSkippedManual += skippedManual.length;
 
-    if (toUpdate.length === 0 && skippedManual.length === 0) continue;
+    if (toUpdate.length === 0 && toInsert.length === 0 && skippedManual.length === 0) continue;
 
     console.log(
-      `  ${clientName}: eligible=${toUpdate.length}, skipped_manual=${skippedManual.length}` +
+      `  ${clientName}: eligible_update=${toUpdate.length}, eligible_restore=${toInsert.length}, skipped_manual=${skippedManual.length}` +
         (isLiveBridge ? " [live bridge]" : "")
     );
     if (!apply && skippedManual.length > 0) {
@@ -324,7 +367,7 @@ async function run() {
       }
     }
 
-    if (!apply || toUpdate.length === 0) continue;
+    if (!apply || (toUpdate.length === 0 && toInsert.length === 0)) continue;
 
     for (const item of toUpdate) {
       const nextRow = { ...item.inv, invoice_ref: item.nextRef, is_placeholder: true };
@@ -339,6 +382,17 @@ async function run() {
         console.error(`    ERROR updating invoice ${item.inv.id} (${clientName}): ${uErr.message}`);
       } else {
         totalUpdated++;
+      }
+    }
+
+    for (let idx = 0; idx < toInsert.length; idx += 200) {
+      const chunk = toInsert.slice(idx, idx + 200);
+      const { error: insErr } = await supabase.from("pulse_job_invoices").insert(chunk);
+      if (insErr) {
+        totalErrors++;
+        console.error(`    ERROR inserting restored retainer placeholders (${clientName}): ${insErr.message}`);
+      } else {
+        totalInserted += chunk.length;
       }
     }
 
@@ -359,8 +413,8 @@ async function run() {
   }
 
   console.log(
-    `\nSummary (${apply ? "APPLY" : "DRY-RUN"}): eligible=${totalEligible}, skipped_manual=${totalSkippedManual}` +
-      (apply ? `, updated=${totalUpdated}, errors=${totalErrors}` : "")
+    `\nSummary (${apply ? "APPLY" : "DRY-RUN"}): eligible_update=${totalEligible}, eligible_restore=${totalRestore}, skipped_manual=${totalSkippedManual}` +
+      (apply ? `, updated=${totalUpdated}, inserted=${totalInserted}, errors=${totalErrors}` : "")
   );
   if (totalErrors > 0) process.exit(1);
   process.exit(0);

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { SYSTEM_VERSION } from "../../config/version.js";
 import { DAG_VECTORS_VERSION } from "../../services/calcEngine/pureRelationalCalcEngine.js";
 import { computeOutgoingsRollups, computeBudgetModel } from "../../services/calcEngine/outgoingsCalc.js";
-import { computeGpByPl, computeCash } from "../../services/calcEngine/statementsCalc.js";
+import { computeCash } from "../../services/calcEngine/statementsCalc.js";
 import { computeFyCalendar } from "../../services/tenantKeyInfoService.js";
 import { buildCashSalariesBreakdownNodes } from "../../services/performanceExpansionHelper.js";
 import {
@@ -171,25 +171,6 @@ test("Cat173.2: Decision #2 multi-row dividends & Decision #3 GPbyPL Row 19 -> R
   assert.equal(outRes.R120[0], 2500, "R120 must reflect multi-row delivery dividends");
   assert.equal(outRes.R121[0], 1000, "R121 must reflect multi-row non-delivery dividends");
   assert.equal(outRes.R113[0], 2500, "R113 must sum both delivery contractors (2000 + 500)");
-
-  // Decision #3: GPbyPL Row 19 uses R113 (2500) by default, NOT row 49 (500); legacy opt-in restores row 49 (500)
-  const gpNew = computeGpByPl({
-    calcsRollups,
-    outgoingsResult: outRes,
-    dashboardResult: { rows: { R13: new Array(36).fill(0), R14: new Array(36).fill(0) } },
-    tenantKeyInfo,
-  });
-  assert.equal(gpNew.rows.R19[0], 2500, "GPbyPL R19 must equal total delivery contractors (R113)");
-  assert.equal(gpNew.rows.R201[0], 2500, "GPbyPL R201 must equal summed delivery dividends (divDelByMonth)");
-
-  const gpLegacy = computeGpByPl({
-    calcsRollups,
-    outgoingsResult: outRes,
-    dashboardResult: { rows: { R13: new Array(36).fill(0), R14: new Array(36).fill(0) } },
-    tenantKeyInfo,
-    useLegacyGpByPlRow49: true,
-  });
-  assert.equal(gpLegacy.rows.R19[0], 500, "Legacy GPbyPL flag must reproduce row 49 for pre-v4 parity sweeps");
 
   // Cashflow Dividends outgoing uses summed R118
   const cashRes = computeCash({

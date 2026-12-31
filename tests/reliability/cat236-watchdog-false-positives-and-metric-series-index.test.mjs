@@ -853,7 +853,6 @@ test("cat236.6: pulse_metric_series_errors falls back across all 12 scopes on st
     "dashboard",
     "cashflow",
     "vat",
-    "gp_by_pl",
     "budget",
     "nb_to_find",
     "year0",

@@ -4,12 +4,12 @@
  * ============================================================================
  * Runs 100% read-only twin-track verification against `pure_relational`:
  *   Option 1 — Live Google Sheets Parity: compares relational SQL financial
- *     tabs (`Performance`, `Dashboard`, `GPbyPL`, `VAT`, `Cash`) directly against
+ *     tabs (`Performance`, `Dashboard`, `VAT`, `Cash`) directly against
  *     active bridged Google Client Sheets (`UNFORMATTED_VALUE`), distinguishing
  *     normal 10-minute outbound bridge lag (`bridgePendingSync`) from real drift.
  *   Option 2 — Retired in Stage 4C-2 (legacy AST shadow removed): runs pure-relational calculations
  *     from typed SQL tables side-by-side against `evaluateClientAstShadowInMemory`
- *     across `Salaries`, `Outgoings`, `Performance`, `Dashboard`, `GPbyPL`,
+ *     across `Salaries`, `Outgoings`, `Performance`, `Dashboard`,
  *     `VAT`, and `Cash` without writing anything to Supabase or Google Sheets.
  * ============================================================================
  */
@@ -55,23 +55,6 @@ export const DASH_CHECK_ROWS = [
 export const DASH_RATIO_ROWS = new Set([
   20, 28, 32, 34, 42, 46, 48, 52,
 ]);
-
-const GP_CHECK_ROWS = [
-  5, 6, 7, 8, 9, 10,
-  12, 13, 14, 15, 16, 17,
-  19, 20, 21, 22, 23, 24,
-  26, 27, 28, 29, 30, 31,
-  33, 34, 35, 36, 37, 38,
-  45, 46, 47, 50, 51, 52, 53, 55, 57,
-  63, 64, 65, 68, 69, 70, 71, 73, 75,
-  81, 82, 83, 86, 87, 88, 89, 91, 93,
-  99, 100, 101, 104, 105, 106, 107, 109, 111,
-  117, 118, 119, 122, 123, 124, 125, 127, 129,
-  135, 136, 137, 140, 141, 142, 143, 145, 147,
-  153, 154, 155, 158, 159, 160, 161, 163, 165,
-  171, 172, 173, 176, 177, 178, 179, 181, 183,
-];
-const GP_RATIO_ROWS = new Set([57, 75, 93, 111, 129, 147, 165, 183]);
 
 const VAT_CHECK_ROWS = [
   4, 5, 6, 7, 8,
@@ -283,7 +266,6 @@ export async function runLiveGoogleSheetsParityCheck({
       const allFinSpecs = [
         { tabName: "Performance", maxR: 83, maxC: 50, rows: PERF_CHECK_ROWS, ratios: PERF_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
         { tabName: "Dashboard", maxR: 54, maxC: 50, rows: DASH_CHECK_ROWS, ratios: DASH_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
-        { tabName: "GPbyPL", maxR: 201, maxC: 50, rows: GP_CHECK_ROWS, ratios: GP_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
         { tabName: "VAT", maxR: 35, maxC: 50, rows: VAT_CHECK_ROWS, ratios: new Set(), cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
         { tabName: "Cash", maxR: 76, maxC: 37, rows: CASH_CHECK_ROWS, ratios: new Set(), cols: Array.from({ length: 36 }, (_, k) => k + 1) },
       ];
@@ -378,7 +360,7 @@ export async function runLiveGoogleSheetsParityCheck({
 
       let diffs = [];
       let diffsByTab = {};
-      const evalSpecsWithGrids_ = (vatOverride = null, cashOverride = null, gpByPlOverride = null) => {
+      const evalSpecsWithGrids_ = (vatOverride = null, cashOverride = null) => {
         const nextDiffs = [];
         const nextByTab = {};
         const addTabDiff_ = (tabName, row1, col0, expectedVal, actualVal, isRatio = false) => {
@@ -407,9 +389,7 @@ export async function runLiveGoogleSheetsParityCheck({
               ? vatOverride
               : spec.tabName === "Cash" && cashOverride
                 ? cashOverride
-                : spec.tabName === "GPbyPL" && gpByPlOverride
-                  ? gpByPlOverride
-                  : relRes?.tabs?.[spec.tabName]?.values_grid || [];
+                : relRes?.tabs?.[spec.tabName]?.values_grid || [];
           for (const row1 of spec.rows) {
             if (p && row1 > p.rows) continue;
             const r0 = row1 - 1;
@@ -541,15 +521,13 @@ export async function runLiveGoogleSheetsParityCheck({
           clientId: ctx.clientId,
           supaVatGrid: relRes?.tabs?.VAT?.values_grid || null,
           supaCashGrid: relRes?.tabs?.Cash?.values_grid || null,
-          supaGpByPlGrid: relRes?.tabs?.GPbyPL?.values_grid || null,
         }).catch(() => null);
         if (overflowAdj?.applied) {
           pipelineBridgeOverflowJobsCount = overflowAdj.overflowJobsCount;
           pipelineOverflowAdjustedCellsCount = overflowAdj.adjustedCellsCount;
           ({ nextDiffs: diffs, nextByTab: diffsByTab } = evalSpecsWithGrids_(
             overflowAdj.vatValuesGrid,
-            overflowAdj.cashValuesGrid,
-            overflowAdj.gpByPlValuesGrid
+            overflowAdj.cashValuesGrid
           ));
         }
       }

@@ -366,3 +366,16 @@ test("Cat263.7: per-month actualInvoicedNet, actualDirectCosts, Match pills, and
   const ursSrc = readRel("services/unifiedRetainerService.js");
   assert.ok(ursSrc.includes("classifyExpenseEntityTier"));
 });
+
+test("Cat263.8: retainer contract timeline yields vertical wheel scroll to main modal body until hovered (~1s) or clicked", () => {
+  const lifecycleSrc = readRel("components/portal/jobs/RetainerLifecycleSection.jsx");
+  assert.ok(lifecycleSrc.includes("const HOVER_SCROLL_UNLOCK_MS = 1000;"));
+  assert.ok(lifecycleSrc.includes('container.addEventListener("wheel", onScheduleWheel, { passive: false });'));
+  assert.ok(lifecycleSrc.includes('container.closest(".portal-job-modal-body")'));
+  assert.ok(lifecycleSrc.includes("outerScroller.scrollTop += pixelDeltaY;"));
+  assert.ok(lifecycleSrc.includes("e.preventDefault();"));
+  assert.ok(lifecycleSrc.includes("onMouseEnter={handleSectionMouseEnter}"));
+  assert.ok(lifecycleSrc.includes("onMouseMove={handleSectionMouseMove}"));
+  assert.ok(lifecycleSrc.includes("onMouseDown={unlockInnerScrollNow}"));
+  assert.ok(lifecycleSrc.includes("onMouseLeave={lockInnerScroll}"));
+});

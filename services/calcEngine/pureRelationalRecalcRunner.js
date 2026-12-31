@@ -155,56 +155,6 @@ function buildContinuousMetricSeriesRows_({
       }
     }
   }
-  if (scopes.has("gp_by_pl")) {
-    emitRowSeries("gp_by_pl", result.gpByPlResult?.rows, result.gpByPlResult?.fyTotals, stmtLabelLookup("gp_by_pl"));
-    const byPl = result.gpByPlResult?.byProductLine;
-    if (byPl && Array.isArray(byPl.productLines)) {
-      const gpFields = [
-        ["gp_pl:sal_alloc", "salAlloc"],
-        ["gp_pl:div_alloc", "divAlloc"],
-        ["gp_pl:contr_alloc", "contrAlloc"],
-        ["gp_pl:staff_alloc", "staffAlloc"],
-        ["gp_pl:exp_alloc", "expAlloc"],
-        ["gp_pl:retainer_sales", "retainerSales"],
-        ["gp_pl:project_sales", "projectSales"],
-        ["gp_pl:total_sales", "totalSales"],
-        ["gp_pl:delivery_staff", "deliveryStaff"],
-        ["gp_pl:delivery_expenses", "deliveryExpenses"],
-        ["gp_pl:direct_costs", "directCosts"],
-        ["gp_pl:total_cos", "totalCos"],
-        ["gp_pl:gross_profit", "grossProfit"],
-        ["gp_pl:gp_margin", "gpMargin"],
-      ];
-      for (const pl of byPl.productLines) {
-        const lbl = byPl.labelsByPl?.[pl] || pl;
-        const mo = byPl.metricsByPl?.[pl];
-        if (!mo) continue;
-        for (const [mKey, prop] of gpFields) {
-          const arr = mo[prop];
-          if (!Array.isArray(arr)) continue;
-          for (let m = 0; m < fyMonths.length; m++) {
-            const ym = fyMonths[m]?.ym;
-            const v = arr[m];
-            if (ym && Math.abs(toNumOrZero(v)) > 1e-9) {
-              pushCell("gp_by_pl", mKey, pl, ym, null, lbl, v);
-            }
-          }
-        }
-        for (let fy = 0; fy < Math.min(fyCount, (byPl.fyTotals || []).length); fy++) {
-          const fyStartYm = fyMonths[fy * 12]?.ym;
-          const fyData = byPl.fyTotals?.[fy]?.[pl];
-          if (!fyStartYm || !fyData) continue;
-          const fyKey = `FY:${fyStartYm}`;
-          for (const [mKey, prop] of gpFields) {
-            const v = fyData[prop];
-            if (Math.abs(toNumOrZero(v)) > 1e-9) {
-              pushCell("gp_by_pl", mKey, pl, fyKey, null, lbl, v);
-            }
-          }
-        }
-      }
-    }
-  }
   if (scopes.has("vat")) {
     const vatLabelMap = new Map();
     for (const sk of buildCanonicalVatSkeletonRows()) {
@@ -600,7 +550,6 @@ async function persistStage5ContinuousArtifacts_({
   if (closure.isFull || closure.runCalcs) scopes.add("calcs");
   if (closure.isFull || closure.runPerf) scopes.add("performance");
   if (closure.isFull || closure.runDash) scopes.add("dashboard");
-  if (closure.isFull || closure.runGp) scopes.add("gp_by_pl");
   if (closure.isFull || closure.runVat) scopes.add("vat");
   if (closure.isFull || closure.runCash) scopes.add("cashflow");
   if (closure.isFull || closure.runBudget) scopes.add("budget");
@@ -1042,7 +991,6 @@ async function executeRecalculateClientPureRelational_({
   skipCommissionsSync = false,
   skipBudgetSalarySync = false,
   allowPipelineOverflow = true,
-  useLegacyGpByPlRow49 = false,
   useLegacyRetainerSlot1Only = false,
   readConcurrency = 8,
   writeConcurrency = 4,
@@ -1150,7 +1098,6 @@ async function executeRecalculateClientPureRelational_({
     }
   }
   const effectiveAllowOverflow = persist ? true : Boolean(allowPipelineOverflow);
-  const effectiveLegacyGpByPlRow49 = persist ? false : Boolean(useLegacyGpByPlRow49);
   const effectiveLegacyRetainerSlot1Only = persist ? false : Boolean(useLegacyRetainerSlot1Only);
   const preLoadStage5Status =
     rollingHorizon === undefined && persist
@@ -1173,7 +1120,6 @@ async function executeRecalculateClientPureRelational_({
     asOfDate,
     useStoredRollupDate,
     allowPipelineOverflow: effectiveAllowOverflow,
-    useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
     useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
     prefetchedTenantKeyInfo: prefetchedTkiForLoad,
   });
@@ -1199,7 +1145,6 @@ async function executeRecalculateClientPureRelational_({
     forwardYearsAfterCurrent,
     dirtyDomains: effectiveDirtyDomains,
     allowPipelineOverflow: effectiveAllowOverflow,
-    useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
     useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
     ...(salariesSummaryOverrides ? { salariesSummaryOverrides } : {}),
   };
@@ -1226,7 +1171,6 @@ async function executeRecalculateClientPureRelational_({
       asOfDate,
       useStoredRollupDate,
       allowPipelineOverflow: effectiveAllowOverflow,
-      useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
       useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
     });
     result = runPureRelationalCalculation(inputs, { ...calcOpts, dirtyDomains: null });
@@ -1328,7 +1272,7 @@ async function executeRecalculateClientPureRelational_({
         })
       : [];
 
-  // 2. Statements (`performance`, `dashboard`, `gp_by_pl`)
+  // 2. Statements (`performance`, `dashboard`)
   const stmtOpts = {
     fyCount: totalFyCount,
     windowOffsetMonths: wStart,
@@ -1360,20 +1304,6 @@ async function executeRecalculateClientPureRelational_({
         inputs.existingStatements.filter((r) => r.statement_type === "dashboard"),
         result.dashboardResult.rows,
         result.dashboardResult.fyTotals,
-        nowIso,
-        stmtOpts
-      )
-    );
-  }
-  if (closure.isFull || closure.runGp) {
-    stmtUpserts.push(
-      ...buildStatementUpsertRows_(
-        clientId,
-        resolvedName,
-        "gp_by_pl",
-        inputs.existingStatements.filter((r) => r.statement_type === "gp_by_pl"),
-        result.gpByPlResult.rows,
-        result.gpByPlResult.fyTotals,
         nowIso,
         stmtOpts
       )
@@ -3357,7 +3287,6 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
 
   compareStmts("Performance", "performance", result.performanceResult.rows, result.performanceResult.fyTotals, RATIO_ROWS_PERF);
   compareStmts("Dashboard", "dashboard", result.dashboardResult.rows, result.dashboardResult.fyTotals, RATIO_ROWS_DASH, RATIO_ROWS_DASH_FY_ONLY);
-  compareStmts("GPbyPL", "gp_by_pl", result.gpByPlResult.rows, result.gpByPlResult.fyTotals, RATIO_ROWS_GP);
 
   // VAT
   const vatByR = new Map((inputs.existingVatRows || []).map((r) => [Number(r.row_index), r]));
@@ -3411,7 +3340,6 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
   const maxDiffByTab = {
     Performance: 0,
     Dashboard: 0,
-    GPbyPL: 0,
     VAT: 0,
     Cash: 0,
     Year0Data: 0,
@@ -3432,9 +3360,8 @@ export async function computePipelineBridge3SlotAdjustedGrids({
   clientId = undefined,
   supaVatGrid = null,
   supaCashGrid = null,
-  supaGpByPlGrid = null,
 } = {}) {
-  if (!clientId || (!supaVatGrid && !supaCashGrid && !supaGpByPlGrid)) {
+  if (!clientId || (!supaVatGrid && !supaCashGrid)) {
     return {
       applied: false,
       storedDagV: 0,
@@ -3442,7 +3369,6 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       adjustedCellsCount: 0,
       vatValuesGrid: supaVatGrid,
       cashValuesGrid: supaCashGrid,
-      gpByPlValuesGrid: supaGpByPlGrid,
     };
   }
   const supabase = getSupabaseAdmin();
@@ -3454,7 +3380,6 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       adjustedCellsCount: 0,
       vatValuesGrid: supaVatGrid,
       cashValuesGrid: supaCashGrid,
-      gpByPlValuesGrid: supaGpByPlGrid,
     };
   }
   const inputs = await loadPureRelationalInputs(supabase, clientId);
@@ -3463,12 +3388,10 @@ export async function computePipelineBridge3SlotAdjustedGrids({
   const resCur = runPureRelationalCalculation(inputs, {
     useStoredRollupDate: true,
     allowPipelineOverflow: storedDagV >= 3,
-    useLegacyGpByPlRow49: storedDagV < 4,
   });
   const overflowJobs = resCur?.meta?.pipelineBridgeOverflowJobs || [];
   const applyDecision1 = storedDagV >= 3 && overflowJobs.length > 0 && Boolean(supaVatGrid || supaCashGrid);
-  const applyDecision3 = storedDagV >= 4 && Boolean(supaGpByPlGrid);
-  if (!applyDecision1 && !applyDecision3) {
+  if (!applyDecision1) {
     return {
       applied: false,
       storedDagV,
@@ -3476,14 +3399,12 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       adjustedCellsCount: 0,
       vatValuesGrid: supaVatGrid,
       cashValuesGrid: supaCashGrid,
-      gpByPlValuesGrid: supaGpByPlGrid,
     };
   }
 
   const resSheetLegacy = runPureRelationalCalculation(inputs, {
     useStoredRollupDate: true,
-    allowPipelineOverflow: applyDecision1 ? false : storedDagV >= 3,
-    useLegacyGpByPlRow49: applyDecision3 ? true : storedDagV < 4,
+    allowPipelineOverflow: false,
   });
   const winFyOffset = Math.max(0, Number(resCur?.bridgeOffsetYears) || 0);
   const wStart = winFyOffset * 12;
@@ -3542,37 +3463,6 @@ export async function computePipelineBridge3SlotAdjustedGrids({
     }
   }
 
-  const gpByPlValuesGrid = Array.isArray(supaGpByPlGrid)
-    ? supaGpByPlGrid.map((r) => (Array.isArray(r) ? [...r] : r))
-    : supaGpByPlGrid;
-  if (applyDecision3 && Array.isArray(gpByPlValuesGrid)) {
-    const gpTotCols = [19, 34, 49];
-    for (const [rKey, arrCur] of Object.entries(resCur.gpByPlResult?.rows || {})) {
-      const rNum = Number(rKey.slice(1));
-      const r0 = rNum - 1;
-      if (!Array.isArray(gpByPlValuesGrid[r0])) continue;
-      const arrLeg = resSheetLegacy.gpByPlResult?.rows?.[rKey] || [];
-      for (let m = 0; m < 36; m++) {
-        const col0 = 6 + Math.floor(m / 12) * 15 + (m % 12);
-        const legVal = arrLeg[wStart + m];
-        const curVal = arrCur[wStart + m];
-        if (legVal !== curVal && Math.abs(toNumOrZero(legVal) - toNumOrZero(curVal)) > 1e-12) {
-          gpByPlValuesGrid[r0][col0] = legVal;
-          adjustedCellsCount++;
-        }
-      }
-      for (let fy = 0; fy < 3; fy++) {
-        const col0 = gpTotCols[fy];
-        const legFy = resSheetLegacy.gpByPlResult?.fyTotals?.[winFyOffset + fy]?.[rKey];
-        const curFy = resCur.gpByPlResult?.fyTotals?.[winFyOffset + fy]?.[rKey];
-        if (legFy !== curFy && Math.abs(toNumOrZero(legFy) - toNumOrZero(curFy)) > 1e-12) {
-          gpByPlValuesGrid[r0][col0] = legFy;
-          adjustedCellsCount++;
-        }
-      }
-    }
-  }
-
   return {
     applied: adjustedCellsCount > 0,
     storedDagV,
@@ -3580,6 +3470,5 @@ export async function computePipelineBridge3SlotAdjustedGrids({
     adjustedCellsCount,
     vatValuesGrid,
     cashValuesGrid,
-    gpByPlValuesGrid,
   };
 }

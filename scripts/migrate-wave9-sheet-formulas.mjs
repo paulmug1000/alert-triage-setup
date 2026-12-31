@@ -54,10 +54,6 @@ export function colLetterToIdx0(colLetter) {
   return idx1 - 1;
 }
 
-export function buildGpByPlR33Formula(colLetter) {
-  return `=if(or(KeyInfo!$B$15="Income",KeyInfo!$D$8="Contractors"),Dashboard!${colLetter}13,Dashboard!${colLetter}14)`;
-}
-
 export function buildSalariesL73Formula() {
   return "=(L355-M355-O355-P355-R355)";
 }
@@ -194,9 +190,6 @@ async function planSheetFormulaUpdates({ rawSheets, sheetId, assocCount = 0 }) {
   if (hasTabCell("KeyInfo", 10, 4)) readRanges.push("'KeyInfo'!A1:D10");
   else if (hasTabCell("KeyInfo", 1, 1)) readRanges.push("'KeyInfo'!A1:A1");
 
-  if (hasTabCell("GPbyPL", 33, 48)) {
-    for (const b of FY_MONTH_BANDS) readRanges.push(`'GPbyPL'!${b.startCol}33:${b.endCol}33`);
-  }
   if (hasTabCell("Salaries", 73, 12)) readRanges.push("'Salaries'!L73:L73");
   if (hasTabCell("VAT", 35, 10)) readRanges.push("'VAT'!J32:J35");
   if (hasTabCell("Performance", 66, 20)) readRanges.push("'Performance'!T66:T66");
@@ -240,7 +233,6 @@ async function planSheetFormulaUpdates({ rawSheets, sheetId, assocCount = 0 }) {
   const updates = [];
   const countsByItem = {
     keyInfo: 0,
-    "9.1_gpByPlR33": 0,
     "9.2_salariesL73": 0,
     "9.3_vatJ32_35": 0,
     "9.4_perfT66": 0,
@@ -267,31 +259,6 @@ async function planSheetFormulaUpdates({ rawSheets, sheetId, assocCount = 0 }) {
       if (curLbl !== "Associated companies" || curVal !== assocCount) {
         updates.push({ range: "'KeyInfo'!C10:D10", values: [["Associated companies", assocCount]] });
         countsByItem.keyInfo += 1;
-      }
-    }
-  }
-
-  // 9.1 GPbyPL!R33
-  if (hasTabCell("GPbyPL", 33, 48)) {
-    for (const b of FY_MONTH_BANDS) {
-      const curRow = getRangeVals("GPbyPL", `${b.startCol}33:${b.endCol}33`)?.[0] || [];
-      const startIdx = colLetterToIdx0(b.startCol);
-      const nextRow = [];
-      let changed = false;
-      for (let i = 0; i < 12; i++) {
-        const col = colIdx0ToLetter(startIdx + i);
-        const cur = String(curRow[i] ?? "").trim();
-        const target = buildGpByPlR33Formula(col);
-        nextRow.push(target);
-        if (cur !== target) {
-          changed = true;
-          countsByItem["9.1_gpByPlR33"] += 1;
-        }
-      }
-      if (changed) {
-        const range = `'GPbyPL'!${b.startCol}33:${b.endCol}33`;
-        updates.push({ range, values: [nextRow] });
-        verifyRanges.push(range);
       }
     }
   }

@@ -37,6 +37,7 @@ import {
   evaluateRelationalInvDomain,
   loadRelationalDiscrepancies,
 } from "../relationalComparisonEngine.js";
+import { healMissingRetainerPeriodPlaceholders } from "../utils/retainerPeriodPlaceholderHealer.js";
 import {
   buildCompatRawCellsForExpense,
   buildCompatRawCellsForInvoice,
@@ -1109,27 +1110,23 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
       }
     }
 
-    const targetCount = usePeriodTimeline ? pastCount + 18 : pastCount + Math.ceil(18 / intervalMonths);
     const perInvoiceFee = Math.round(monthlyFee * intervalMonths * 100) / 100;
     const stepMonths = usePeriodTimeline ? 1 : intervalMonths;
     const seriesIdForTiers = String(job.retainer_series_id || job.series_id || "");
-    const rawSeriesTiers =
-      usePeriodTimeline && seriesIdForTiers && typeof repo.getRateTiersForSeries === "function"
-        ? repo.getRateTiersForSeries(seriesIdForTiers)
-        : (usePeriodTimeline && Array.isArray(repo.retainerRateTiers)
-            ? repo.retainerRateTiers.filter((t) => String(t?.retainer_series_id || "") === seriesIdForTiers)
-            : []);
+    const rawSeriesTiers = usePeriodTimeline && seriesIdForTiers && typeof repo.getRateTiersForSeries === "function"
+      ? repo.getRateTiersForSeries(seriesIdForTiers)
+      : (usePeriodTimeline && Array.isArray(repo.retainerRateTiers) ? repo.retainerRateTiers.filter((t) => String(t?.retainer_series_id || "") === seriesIdForTiers) : []);
     const resolveTierForYm_ = (ym) => {
       if (!Array.isArray(rawSeriesTiers) || rawSeriesTiers.length === 0) return null;
-      const matches = rawSeriesTiers
-        .filter((t) => {
-          const fromYm = String(t?.effective_from_ym || "").trim();
-          const toYm = String(t?.effective_to_ym || "").trim();
-          return (!fromYm || ym >= fromYm) && (!toYm || ym <= toYm);
-        })
-        .sort((a, b) => String(b?.effective_from_ym || "").localeCompare(String(a?.effective_from_ym || "")));
-      return matches[0] || null;
+      return rawSeriesTiers.filter((t) => (!String(t?.effective_from_ym || "").trim() || ym >= String(t.effective_from_ym).trim()) && (!String(t?.effective_to_ym || "").trim() || ym <= String(t.effective_to_ym).trim())).sort((a, b) => String(b?.effective_from_ym || "").localeCompare(String(a?.effective_from_ym || "")))[0] || null;
     };
+    const healedInvs = periods.length > 0 ? healMissingRetainerPeriodPlaceholders({ clientId: repo.clientId, clientName: repo.clientName, job, periods, existingInvoices: repo.getInvoicesForJob(job.id), rateTiers: rawSeriesTiers, intervalMonths, sendDay: childDates.length > 0 ? lastDate.getDate() : jobTargetDay, defaultDaysToPay: defaultDays, effectiveEndYmVal: effectiveEndVal, timingMonthAdjust }) : [];
+    if (healedInvs.length > 0) {
+      for (const hi of healedInvs) { hi.id = hi.id || repo.newUuid(); repo.syncInvoiceRawCells(hi); repo.upsertInvoice(hi); const d = parseDateAny_(hi.send_date); childEntries.push({ rowOffset: hi.row_offset, inv: hi, allInvs: [hi], allExps: [], amt: hi.amount, netAmt: hi.amount, isStandaloneCreditRow: false, date: d }); if (d) { childDates.push(d); if (!maxChildDate || d.getTime() > maxChildDate.getTime()) { maxChildDate = d; lastDate = d; } } }
+      if (!usePeriodTimeline) { pastCount = childDates.filter((d) => d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust <= currentMonthVal).length; }
+      repo.markJobTabDirty("Confirmed"); fixesApplied++; logs.push(`[Retainers - Confirmed] Restored ${healedInvs.length} missing period placeholder invoice(s) for ${job.customer_name} | ${job.job_name}`);
+    }
+    const targetCount = usePeriodTimeline ? pastCount + 18 : pastCount + Math.ceil(18 / intervalMonths);
 
     const nonCreditChildCount = usePeriodTimeline
       ? periods.length

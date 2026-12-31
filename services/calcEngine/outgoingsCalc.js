@@ -1855,7 +1855,7 @@ export function computeNbToFind({
  * Computes all `Outgoings` rollup rows (`R6..R9`, `R111..R123`, `R225..R228`,
  * `R233..R237`, `R242..R250`, `R273`, `R293`, `R304`, `R305`), as well as the
  * exact 36-month contractor (`R12..R111`) and expense (`R125..R226`) vectors needed
- * by `VAT` and `GPbyPL`.
+ * by `VAT`.
  */
 export function computeOutgoingsRollups({
   outgoingItems = [],

@@ -15,7 +15,6 @@ import {
 import {
   computePerformance,
   computeDashboard,
-  computeGpByPl,
   computeVatQuarterIndex,
   computeVat,
   computeCash,
@@ -213,7 +212,7 @@ test("computeOutgoingsRollups solves Making up CoS <-> Profit Share fixed point 
   assert.ok(Math.abs(outg.R246[1] - (2000 + outg.R245[0]) * 1.2) < 1e-6);
 });
 
-test("computePerformance, computeDashboard, computeGpByPl handle Revenue/Contractors vs Income/Pass-through & useGP=No", () => {
+test("computePerformance and computeDashboard handle Revenue/Contractors vs Income/Pass-through & useGP=No", () => {
   const tkiInc = makeBaseTenantKeyInfo({
     revenue_or_income_mode: "Income",
     direct_costs_mode: "Pass-through",
@@ -234,11 +233,6 @@ test("computePerformance, computeDashboard, computeGpByPl handle Revenue/Contrac
   const dash = computeDashboard({ performanceResult: perf, calcsRollups: calcs, outgoingsResult: outg, tenantKeyInfo: tkiInc });
   assert.equal(dash.rows.R4[0], 40000);
   assert.equal(dash.rows.R9[0], 48000);
-
-  const gp = computeGpByPl({ calcsRollups: calcs, outgoingsResult: outg, dashboardResult: dash, tenantKeyInfo: tkiInc });
-  assert.equal(gp.rows.R45[0], 24000);
-  assert.equal(gp.rows.R46[0], 16000);
-  assert.equal(gp.rows.R52[0], "");
 
   // Negative margin sign-flip check: num = -1000, denom = -2000 -> -0.5
   const perfLoss = computePerformance({

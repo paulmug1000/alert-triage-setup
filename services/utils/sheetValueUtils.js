@@ -282,9 +282,6 @@ export function isDateCellCoord(sheetRole, tabName, row0, col0, val, fullGrid = 
   if (tabName === "Calcs" && row0 >= 1 && (col0 === 1 || col0 === 2) && isPlausibleSerial) {
     return true;
   }
-  if (tabName === "GPbyPL" && (row0 === 0 || row0 === 1) && col0 >= 6 && isPlausibleSerial) {
-    return true;
-  }
   if (tabName === "Report" && (row0 === 0 || row0 === 230) && col0 === 1 && isPlausibleSerial) {
     return true;
   }

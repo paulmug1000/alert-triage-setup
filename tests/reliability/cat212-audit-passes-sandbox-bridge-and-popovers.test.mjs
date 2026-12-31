@@ -486,6 +486,7 @@ test("Cat212.6: verifyClientMetricSeriesVsBridgeTablesParity passes on exact mat
   const statementsRows = [
     { statement_type: "performance", row_index: 5, fy1_months: ones(100), fy2_months: ones(200), fy3_months: ones(300) },
     { statement_type: "dashboard", row_index: 4, fy1_months: ones(100), fy2_months: ones(200), fy3_months: ones(300) },
+    // Retired gp_by_pl rows left in DB pre-purge must be ignored cleanly
     { statement_type: "gp_by_pl", row_index: 117, fy1_months: ones(50), fy2_months: ones(60), fy3_months: ones(70) },
   ];
   const vatScheduleRows = [
@@ -509,7 +510,6 @@ test("Cat212.6: verifyClientMetricSeriesVsBridgeTablesParity passes on exact mat
   };
   pushRow("performance", 5, [...ones(100), ...ones(200), ...ones(300)]);
   pushRow("dashboard", 4, [...ones(100), ...ones(200), ...ones(300)]);
-  pushRow("gp_by_pl", 117, [...ones(50), ...ones(60), ...ones(70)]);
   pushRow("vat", 4, [...ones(20), ...ones(40), ...ones(60)]);
   pushRow("cashflow", 34, Array(36).fill(15000));
 
@@ -523,11 +523,11 @@ test("Cat212.6: verifyClientMetricSeriesVsBridgeTablesParity passes on exact mat
   });
   assert.equal(clean.ok, true);
   assert.equal(clean.diffCount, 0);
-  assert.equal(clean.checkedCells, 36 * 5);
+  assert.equal(clean.checkedCells, 36 * 4);
 
-  // Inject drift of 12.50 into gp_by_pl!R117 month 15
+  // Inject drift of 12.50 into dashboard!R4 month 15
   const driftedSeries = metricSeriesRows.map((r) =>
-    r.statement_scope === "gp_by_pl" && r.row_index === 117 && r.period_ym === yms[14]
+    r.statement_scope === "dashboard" && r.row_index === 4 && r.period_ym === yms[14]
       ? { ...r, numeric_value: r.numeric_value + 12.5 }
       : r
   );
@@ -542,7 +542,7 @@ test("Cat212.6: verifyClientMetricSeriesVsBridgeTablesParity passes on exact mat
   assert.equal(drifted.ok, false);
   assert.equal(drifted.diffCount, 1);
   assert.equal(drifted.maxDiff, 12.5);
-  assert.ok(drifted.violations[0].includes("gp_by_pl!R117"));
+  assert.ok(drifted.violations[0].includes("dashboard!R4"));
 });
 
 // ---------------------------------------------------------------------------

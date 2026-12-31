@@ -3558,7 +3558,6 @@ async function saveClientSettingsRelational_({
         "Budget",
         "NBtoFind",
         "Year0Data",
-        "GPbyPL",
         "Performance",
         "Dashboard",
         "Cash",

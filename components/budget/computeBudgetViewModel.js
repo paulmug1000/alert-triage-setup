@@ -916,6 +916,8 @@ export function computeBudgetViewModel({
 
     return {
       useGpMethod,
+      useDirectContractorCosts: Boolean(budgetData?.useDirectContractorCosts),
+      useDirectPassthroughCosts: Boolean(budgetData?.useDirectPassthroughCosts),
       conf: confWithTot,
       pipe: pipeWithTot,
       nb: nbWithTot,

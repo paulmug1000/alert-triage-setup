@@ -157,6 +157,7 @@ export default function CommissionsSettingsPanel({
     [expenseCategories]
   );
   const isJobCostingClient = Boolean(data?.isJobCosting);
+  const isWave10Active = Boolean(data?.wave10DirectCostsActive);
 
   const primaryBtnStyle = styles?.button || DEFAULT_PRIMARY_BTN_STYLE;
   const fmtErr = (msg) =>
@@ -191,7 +192,7 @@ export default function CommissionsSettingsPanel({
             defaultRetainerDurationMonths: Math.max(1, Math.min(120, Math.trunc(Number(settingsForm.defaultRetainerDurationMonths) || 12))),
             defaultCalcBasis: settingsForm.defaultCalcBasis || "none",
             defaultRatePct:
-              settingsForm.defaultCalcBasis === "pct_fee_revenue" || settingsForm.defaultCalcBasis === "pct_gross_margin"
+              settingsForm.defaultCalcBasis === "pct_fee_revenue" || settingsForm.defaultCalcBasis === "pct_gross_margin" || settingsForm.defaultCalcBasis === "pct_all_direct_margin"
                 ? Math.max(0, Math.min(100, Number(settingsForm.defaultRatePct) || 0)) / 100
                 : 0,
             defaultFixedAmount:
@@ -941,11 +942,15 @@ export default function CommissionsSettingsPanel({
                   rule.calcBasis === "fixed_amount"
                     ? fmtMoney(rule.fixedAmount, currencySymbol, thousandsSeparator)
                     : `${Math.round((Number(rule.ratePct) || 0) * 10000) / 100}% ${
-                        rule.calcBasis === "pct_gross_margin"
-                          ? isJobCostingClient
-                            ? "net of ext. costs"
-                            : "net of direct costs"
-                          : "fee"
+                        rule.calcBasis === "pct_all_direct_margin"
+                          ? "net of all direct costs"
+                          : rule.calcBasis === "pct_gross_margin"
+                            ? isWave10Active
+                              ? "net of pass-through costs"
+                              : isJobCostingClient
+                                ? "net of ext. costs"
+                                : "net of direct costs"
+                            : "fee"
                       }`;
                 return (
                   <div key={rule.id || idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", padding: "8px 12px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0", fontSize: "var(--pma-text-sm, 12.5px)" }}>
@@ -1062,8 +1067,13 @@ export default function CommissionsSettingsPanel({
                 >
                   <option value="pct_fee_revenue">Percentage of full revenue</option>
                   <option value="pct_gross_margin">
-                    {isJobCostingClient ? "Percentage of revenue minus external costs" : "Percentage of revenue minus direct costs"}
+                    {isWave10Active
+                      ? "Percentage of revenue minus pass-through costs"
+                      : isJobCostingClient
+                        ? "Percentage of revenue minus external costs"
+                        : "Percentage of revenue minus direct costs"}
                   </option>
+                  <option value="pct_all_direct_margin">Percentage of revenue minus all direct costs</option>
                   <option value="fixed_amount">Fixed amount</option>
                 </select>
               </label>

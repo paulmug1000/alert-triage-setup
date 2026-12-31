@@ -559,6 +559,9 @@ export default function PortalSalariesView({
     const list = Array.isArray(data?.directorDividends?.schedules) ? data.directorDividends.schedules : [];
     return list.filter((s) => s?.is_active !== false).length;
   });
+  const handleDividendSchedulesChange = useCallback((list) => {
+    setActiveDividendScheduleCount((Array.isArray(list) ? list : []).filter((s) => s?.is_active !== false).length);
+  }, []);
 
   // Edit mode & grid states
   const [isEditing, setIsEditing] = useState(false);
@@ -3905,9 +3908,7 @@ export default function PortalSalariesView({
               currencySymbol={currencySymbol}
               isReadOnly={isReadOnly}
               onRefresh={refreshAllSalaryData}
-              onSchedulesChange={(list) =>
-                setActiveDividendScheduleCount((Array.isArray(list) ? list : []).filter((s) => s?.is_active !== false).length)
-              }
+              onSchedulesChange={handleDividendSchedulesChange}
             >
             {activeDividendScheduleCount >= 2 && (
               <div

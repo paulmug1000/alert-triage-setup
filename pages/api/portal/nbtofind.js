@@ -251,7 +251,14 @@ export default async function handler(req, res) {
     };
 
     if (action === "save_settings") {
-      const { useTargets, useBudgetForIncomeTargets, fyStartYm, directCostsPercentage } = body;
+      const {
+        useTargets,
+        useBudgetForIncomeTargets,
+        fyStartYm,
+        directCostsPercentage,
+        directContractorCostsPct,
+        directPassthroughCostsPct,
+      } = body;
       const cleanFyStartYm =
         typeof fyStartYm === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(fyStartYm.trim())
           ? fyStartYm.trim()
@@ -263,6 +270,8 @@ export default async function handler(req, res) {
         useBudgetForIncomeTargets,
         fyStartYm: cleanFyStartYm,
         directCostsPercentage,
+        directContractorCostsPct,
+        directPassthroughCostsPct,
         userEmail: sessionUser.email,
       });
       await invalidateAllCaches();

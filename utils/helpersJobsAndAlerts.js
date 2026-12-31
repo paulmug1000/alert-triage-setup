@@ -3481,17 +3481,22 @@ export function getAlertSnoozePresets(now = new Date()) {
     { key: "1_week", title: "One week's time" },
     { key: "next_month", title: "Next month" },
   ];
-  return definitions.map(({ key, title }) => {
-    const iso = computeSnoozePresetIso(key, now);
+  const base = now instanceof Date && !isNaN(now.getTime()) ? now : new Date();
+  const seenIsos = new Set();
+  const results = [];
+  for (const { key, title } of definitions) {
+    let iso = computeSnoozePresetIso(key, base);
+    if (key === "next_month" && iso && seenIsos.has(iso)) {
+      const f = new Date(base.getFullYear(), base.getMonth() + 2, 1);
+      if (f.getDay() === 6) f.setDate(3); else if (f.getDay() === 0) f.setDate(2);
+      iso = `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, "0")}-${String(f.getDate()).padStart(2, "0")}T07:00:00`;
+    }
+    if (!iso || seenIsos.has(iso)) continue;
+    seenIsos.add(iso);
     const shortDate = formatSnoozePresetShortDate(iso);
-    return {
-      key,
-      title,
-      iso,
-      shortDate,
-      label: shortDate ? `${title} (${shortDate})` : title,
-    };
-  });
+    results.push({ key, title, iso, shortDate, label: shortDate ? `${title} (${shortDate})` : title });
+  }
+  return results;
 }
 
 export const RECENT_CUSTOM_SNOOZES_STORAGE_PREFIX = "pma_recent_custom_snoozes";

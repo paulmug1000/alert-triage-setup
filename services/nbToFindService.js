@@ -42,6 +42,7 @@ import {
 import { deriveCalendarFyLabelFromEndYm, resolveCalendarFyLabel, isInternalFySlotLabel } from "../utils/fyLabelHelper.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveNbToFindDualPcts } from "./calcEngine/directCostsV2Helpers.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import {
   ISO_YM_RE,
@@ -111,13 +112,14 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
     let rows = [];
+    let rowsRaw = [];
     let gridRowData = [];
     let keyInfoB15 = "";
     let currencyRows = [];
     let keyInfoD8 = "";
     let usedRelReads = false;
     let relBundleRef = null;
-    let relTkiForNb = null;
+    let relTkiForNb = sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null;
     let dash88Row = null;
     let dash4Row = null;
     let dash5Row = null;
@@ -171,13 +173,15 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
 
       if (relBundle?.nbRecord?.reconciled_rollups?._nbMeta || (isPureRel && relBundle)) {
         usedRelReads = true;
-        const relTki = isPureRel ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null;
-        relTkiForNb = relTki;
+        const relTki = relTkiForNb;
         const relFyCount = isPureRel ? Math.max(3, Number(relTki?.fy_count) || 3) : 3;
         const nbState = reconstructRelationalTabFromBundle(relBundle, "NBtoFind");
         rows = relFyCount > 3
           ? sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 6 + relFyCount * 15 - 1, formatted: true })
           : sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, formatted: true });
+        rowsRaw = relFyCount > 3
+          ? sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 6 + relFyCount * 15 - 1, formatted: false })
+          : sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, formatted: false });
         gridRowData = relFyCount > 3
           ? buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 6 + relFyCount * 15 - 1, notesOnly: false })
           : buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, notesOnly: false });
@@ -202,7 +206,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
 
     if (!usedRelReads) {
       const sheets = await getSheetsClient();
-      const [response, gridResponse] = await Promise.all([
+      const [response, rawResponse, gridResponse] = await Promise.all([
         withRetry(async () => {
           return await sheets.spreadsheets.values.batchGet({
             spreadsheetId: cleanClientId,
@@ -217,6 +221,13 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           });
         }),
         withRetry(async () => {
+          return await sheets.spreadsheets.values.get({
+            spreadsheetId: cleanClientId,
+            range: "NBtoFind!A1:AX25",
+            valueRenderOption: "UNFORMATTED_VALUE",
+          });
+        }),
+        withRetry(async () => {
           return await sheets.spreadsheets.get({
             spreadsheetId: cleanClientId,
             ranges: ["NBtoFind!A1:AX25"],
@@ -227,6 +238,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
 
       const valueRanges = response.data.valueRanges || [];
       rows = valueRanges[0]?.values || [];
+      rowsRaw = rawResponse?.data?.values || [];
       gridRowData = gridResponse.data?.sheets?.[0]?.data?.[0]?.rowData || [];
       keyInfoB15 = String(valueRanges[1]?.values?.[0]?.[0] || "").trim();
       currencyRows = valueRanges[2]?.values || [];
@@ -267,8 +279,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         if (inferred > fyCount) fyCount = inferred;
       }
       if (usedRelReads && isPureRel) {
-        const relTkiForCount = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
-        const cfgCount = Number(relTkiForCount?.fy_count) || 3;
+        const cfgCount = Number(relTkiForNb?.fy_count) || 3;
         if (cfgCount > fyCount) fyCount = cfgCount;
       }
       /** @type {Array<{ index: number, id: string, startCol: number, count: number, totalCol: number, totalColLetter: string, label: string, monthCols: Array<{ colIdx: number, colLetter: string, label: string, isoMonth: string | null }>, fyStartYm: string }>} */
@@ -377,33 +388,51 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
       // Helper to extract a row's data across each FY
       const extractRowData = (rowIdx, defaultLabel) => {
         const r = rows[rowIdx] || [];
+        const rRaw = rowsRaw[rowIdx] || [];
         const rGrid = gridRowData[rowIdx]?.values || [];
         const label = String(r[0] || defaultLabel).trim();
         const result = {};
 
         fyConfigs.forEach((fy) => {
-          const months = fy.monthCols.map((m) => ({
-            colLetter: m.colLetter,
-            monthLabel: m.label,
-            isoMonth: m.isoMonth || null,
-            value: r[m.colIdx] || "",
-            note: rGrid[m.colIdx]?.note || "",
-          }));
+          const months = fy.monthCols.map((m) => {
+            const rawVal = rRaw[m.colIdx];
+            const formattedVal = r[m.colIdx] || "";
+            const numVal =
+              typeof rawVal === "number" && Number.isFinite(rawVal)
+                ? rawVal
+                : parseFiniteTargetNumber(rawVal !== undefined && rawVal !== "" ? rawVal : formattedVal);
+            return {
+              colLetter: m.colLetter,
+              monthLabel: m.label,
+              isoMonth: m.isoMonth || null,
+              value: formattedVal,
+              ...(numVal !== null ? { numericValue: numVal } : {}),
+              note: rGrid[m.colIdx]?.note || "",
+            };
+          });
           const rawTotal = String(r[fy.totalCol] ?? "").trim();
+          const rawTotalNum = rRaw[fy.totalCol];
+          let numericTotal =
+            typeof rawTotalNum === "number" && Number.isFinite(rawTotalNum)
+              ? rawTotalNum
+              : parseFiniteTargetNumber(rawTotalNum !== undefined && rawTotalNum !== "" ? rawTotalNum : rawTotal);
           let total = rawTotal;
           if (!total) {
             let sum = 0;
             let hasAny = false;
             months.forEach((mObj) => {
-              const n = parseFiniteTargetNumber(mObj.value);
+              const n = mObj.numericValue !== undefined ? mObj.numericValue : parseFiniteTargetNumber(mObj.value);
               if (n !== null) {
                 sum += n;
                 hasAny = true;
               }
             });
             total = hasAny ? formatNbAmtLocal_(sum) : `${currencySymbol}0`;
+            numericTotal = hasAny ? sum : 0;
+          } else if (numericTotal === null) {
+            numericTotal = 0;
           }
-          result[fy.id] = { label, months, total };
+          result[fy.id] = { label, months, total, numericTotal };
         });
 
         return { label, fyData: result };
@@ -452,12 +481,14 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
             }
             if (fallbackNum !== null) {
               mObj.value = formatNbAmtLocal_(fallbackNum);
+              mObj.numericValue = fallbackNum;
               sum += fallbackNum;
               hasAny = true;
             }
           });
           if (hasAny) {
             fyEntry.total = formatNbAmtLocal_(sum);
+            fyEntry.numericTotal = sum;
           }
         });
       }
@@ -552,6 +583,27 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         };
       });
 
+      const dcCfgForNb = resolveDirectCostsSettings(
+        relTkiForNb || {
+          revenue_or_income_mode: revenueFocus,
+          direct_costs_mode: directCostsMode,
+        }
+      );
+      const dualPcts = resolveNbToFindDualPcts(
+        relBundleRef?.nbRecord || { direct_costs_pct: directCostsPercentage },
+        relTkiForNb || {
+          revenue_or_income_mode: revenueFocus,
+          direct_costs_mode: directCostsMode,
+        }
+      );
+      const fmtNbPctStr_ = (ratio) => `${Math.round((Number(ratio) || 0) * 10000) / 100}%`;
+      const useDirectContractorCosts = Boolean(dcCfgForNb.useDirectContractorCosts);
+      const useDirectPassthroughCosts = Boolean(dcCfgForNb.useDirectPassthroughCosts);
+      const contractorPctRatio = Number(dualPcts.contractorPct) || 0;
+      const passthroughPctRatio = Number(dualPcts.passthroughPct) || 0;
+      const directContractorCostsPct = fmtNbPctStr_(contractorPctRatio);
+      const directPassthroughCostsPct = fmtNbPctStr_(passthroughPctRatio);
+
       const result = {
         success: true,
         clientName,
@@ -559,6 +611,12 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         revenueFocus,
         modeTerm,
         directCostsMode,
+        useDirectContractorCosts,
+        useDirectPassthroughCosts,
+        directContractorCostsPct,
+        directPassthroughCostsPct,
+        contractorPctRatio,
+        passthroughPctRatio,
         currencySymbol,
         thousandsSeparator,
         defaultFyIndex,
@@ -568,13 +626,12 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           useBudgetForIncomeTargets, // Cell A12
           useBudgetByFy,
           directCostsPercentage,     // Cell A21
-          ...(relBundleRef?.nbRecord ? (() => {
-            const dualPcts = resolveNbToFindDualPcts(relBundleRef.nbRecord, relTkiForNb);
-            return {
-              directContractorCostsPct: dualPcts.contractorPct,
-              directPassthroughCostsPct: dualPcts.passthroughPct,
-            };
-          })() : {}),
+          useDirectContractorCosts,
+          useDirectPassthroughCosts,
+          directContractorCostsPct,
+          directPassthroughCostsPct,
+          contractorPctRatio,
+          passthroughPctRatio,
           revenueFocus,
           modeTerm,
           directCostsMode,
@@ -608,7 +665,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     minBypassAgeMs: options?.minBypassAgeMs || 0,
     l1TtlSecs: 120,
     redisTtlSecs: 86400,
-    isValidPayload: (p) => Boolean(p && p.success && p.sections),
+    isValidPayload: (p) => Boolean(p && p.success && p.sections && typeof p.useDirectContractorCosts === "boolean"),
     fetchFreshFn,
   });
 
@@ -625,6 +682,8 @@ export async function saveNBToFindSettings({
   useBudgetForIncomeTargets = undefined, // "Yes" | "No" (Cell A12)
   fyStartYm = "",
   directCostsPercentage = undefined, // e.g. "0%", "15%" (Cell A21)
+  directContractorCostsPct = undefined,
+  directPassthroughCostsPct = undefined,
   userEmail,
   skipCommit = false,
 }) {
@@ -637,6 +696,8 @@ export async function saveNBToFindSettings({
     useBudgetForIncomeTargets,
     fyStartYm,
     directCostsPercentage,
+    directContractorCostsPct,
+    directPassthroughCostsPct,
     skipCommit,
   });
   if (directRes?.handled) {
@@ -684,9 +745,16 @@ export async function saveNBToFindSettings({
     });
   }
 
-  if (directCostsPercentage !== undefined) {
-    const pctNum = parseFloat(String(directCostsPercentage ?? "").replace(/%/g, "").trim());
-    const cleanPct = Number.isFinite(pctNum) ? `${Math.max(0, Math.min(100, pctNum))}%` : "0%";
+  if (directCostsPercentage !== undefined || directContractorCostsPct !== undefined || directPassthroughCostsPct !== undefined) {
+    const parsePctLocal = (raw) => {
+      const n = parseFloat(String(raw ?? "").replace(/%/g, "").trim());
+      return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+    };
+    const pctNum =
+      directCostsPercentage !== undefined
+        ? parsePctLocal(directCostsPercentage)
+        : Math.min(100, parsePctLocal(directContractorCostsPct) + parsePctLocal(directPassthroughCostsPct));
+    const cleanPct = `${Math.round(pctNum * 100) / 100}%`;
     updates.push({
       range: "NBtoFind!A21",
       values: [[cleanPct]],

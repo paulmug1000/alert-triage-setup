@@ -1531,6 +1531,7 @@ export async function handleClassifyPLCategory(sheets, {
     cos_staff: "CoS staff cost",
     non_cos_staff: "Non-CoS staff cost",
     contractor: "Track as a Contractor",
+    passthrough: "Track as pass-through",
     corporation_tax: "Corporation tax",
     depreciation: "Depreciation",
     non_operating_income: "Non-operating income",
@@ -1571,7 +1572,8 @@ export async function handleClassifyPLCategory(sheets, {
       (classification === "non_delivery_expense" || classification === "delivery_expense")
   );
   const needsContractorKeyInfo = classification === "contractor";
-  const needsSectionKeyInfo = !needsContractorKeyInfo && classification !== "non_delivery_expense";
+  const needsPassthroughKeyInfo = classification === "passthrough";
+  const needsSectionKeyInfo = !needsContractorKeyInfo && !needsPassthroughKeyInfo && classification !== "non_delivery_expense";
 
   if (needsSectionKeyInfo && !SECTION_MAPPING[classification]) {
     throw new Error(`Unknown classification: "${classification}"`);
@@ -1665,7 +1667,7 @@ export async function handleClassifyPLCategory(sheets, {
         /** @type {any} */
         const syncCfg = syncCfgLoaded || {};
         const tkiPatch = {};
-        if (needsContractorKeyInfo) {
+        if (needsContractorKeyInfo || needsPassthroughKeyInfo) {
           const coaList = (
             Array.isArray(tki?.chart_of_accounts) && tki.chart_of_accounts.length > 0
               ? tki.chart_of_accounts
@@ -1674,28 +1676,49 @@ export async function handleClassifyPLCategory(sheets, {
                 : []
           ).map((v) => String(v || "").trim()).filter(Boolean);
 
-          let contractorEntry = coaList.find((item) => {
+          let trackedEntry = coaList.find((item) => {
             const itemClean = item.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
             return itemClean === cleanName.toLowerCase() || item.toLowerCase() === categoryName.toLowerCase();
           });
-          if (!contractorEntry) {
-            contractorEntry = coaList.find((item) => item.toLowerCase().includes(cleanName.toLowerCase())) || categoryName;
+          if (!trackedEntry) {
+            trackedEntry = coaList.find((item) => item.toLowerCase().includes(cleanName.toLowerCase())) || categoryName;
           }
+          const matchesTracked_ = (v) => {
+            const s = String(v || "").trim();
+            const sClean = s.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+            return Boolean(s && (s.toLowerCase() === String(trackedEntry || "").trim().toLowerCase() || sClean === cleanName.toLowerCase() || s.toLowerCase() === categoryName.toLowerCase()));
+          };
 
-          const existingContractors = Array.isArray(tki?.contractor_categories) ? [...tki.contractor_categories] : [];
-          const alreadyInContractors = existingContractors.some(
-            (v) => String(v || "").trim().toLowerCase() === String(contractorEntry || "").trim().toLowerCase()
-          );
-          if (!alreadyInContractors) {
-            const emptyIdx = existingContractors.findIndex((v) => !String(v || "").trim());
+          const targetField = needsPassthroughKeyInfo ? "passthrough_categories" : "contractor_categories";
+          const targetLabel = needsPassthroughKeyInfo ? "pass-through" : "contractor";
+          const existingList = Array.isArray(tki?.[targetField]) ? [...tki[targetField]] : [];
+          if (!existingList.some(matchesTracked_)) {
+            const emptyIdx = existingList.findIndex((v) => !String(v || "").trim());
             if (emptyIdx !== -1 && emptyIdx < 500) {
-              existingContractors[emptyIdx] = contractorEntry;
-            } else if (existingContractors.length < 500) {
-              existingContractors.push(contractorEntry);
+              existingList[emptyIdx] = trackedEntry;
+            } else if (existingList.length < 500) {
+              existingList.push(trackedEntry);
             } else {
-              throw new Error("Maximum contractor category mappings limit (500) reached.");
+              throw new Error(`Maximum ${targetLabel} category mappings limit (500) reached.`);
             }
-            tkiPatch.contractor_categories = existingContractors;
+            tkiPatch[targetField] = existingList;
+          }
+          if (needsPassthroughKeyInfo) {
+            const prevContractors = Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [];
+            const nextContractors = prevContractors.filter((v) => !matchesTracked_(v));
+            if (nextContractors.length !== prevContractors.length) {
+              tkiPatch.contractor_categories = nextContractors;
+            }
+            const curMap = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+              ? { ...tki.accounting_category_mappings }
+              : null;
+            if (curMap && Array.isArray(curMap.ignore)) {
+              const nextIgnore = curMap.ignore.filter((v) => !matchesTracked_(v));
+              if (nextIgnore.length !== curMap.ignore.length) {
+                curMap.ignore = nextIgnore;
+                tkiPatch.accounting_category_mappings = curMap;
+              }
+            }
           }
         } else if (needsSectionKeyInfo) {
           const secCfg = SECTION_TO_ACC_MAP[classification];
@@ -2005,8 +2028,9 @@ export async function handleClassifyPLCategory(sheets, {
   // Stage 1 (Legacy Google Sheets path): Single parallel prefetch across Master Sheet, Client Sheet, AlertMemory, and caller Redis session
   const tPrefetchStart = Date.now();
   const masterRanges = ["PLComp!B180:B229"];
-  if (needsContractorKeyInfo) {
+  if (needsContractorKeyInfo || needsPassthroughKeyInfo) {
     masterRanges.push("KeyInfo!AW2:AW161", "KeyInfo!AT4:AT22");
+    if (needsPassthroughKeyInfo) masterRanges.push("KeyInfo!AT24:AT40");
   } else if (needsSectionKeyInfo) {
     masterRanges.push("KeyInfo!AZ1:BA185");
   }
@@ -2061,8 +2085,9 @@ export async function handleClassifyPLCategory(sheets, {
   const masterValueRanges = masterBatchRes?.data?.valueRanges || [];
   let mrIdx = 0;
   const plCompQuarantineRows = masterValueRanges[mrIdx++]?.values || [];
-  const awRawRows = needsContractorKeyInfo ? (masterValueRanges[mrIdx++]?.values || []) : [];
-  const atRows = needsContractorKeyInfo ? (masterValueRanges[mrIdx++]?.values || []) : [];
+  const awRawRows = (needsContractorKeyInfo || needsPassthroughKeyInfo) ? (masterValueRanges[mrIdx++]?.values || []) : [];
+  const atRows = (needsContractorKeyInfo || needsPassthroughKeyInfo) ? (masterValueRanges[mrIdx++]?.values || []) : [];
+  const atPtRows = needsPassthroughKeyInfo ? (masterValueRanges[mrIdx++]?.values || []) : [];
   const azBaRows = needsSectionKeyInfo ? (masterValueRanges[mrIdx++]?.values || []) : [];
   const jnlsRows = needsOutgoingsProvision ? (masterValueRanges[mrIdx++]?.values || []) : null;
   const plAppRows = needsOutgoingsProvision ? (masterValueRanges[mrIdx++]?.values || []) : null;
@@ -2087,36 +2112,59 @@ export async function handleClassifyPLCategory(sheets, {
 
   // Validate slots synchronously before firing any parallel writes
   let keyInfoUpdatePromise = null;
-  if (needsContractorKeyInfo) {
+  if (needsContractorKeyInfo || needsPassthroughKeyInfo) {
     const awRows = awRawRows.map(r => String(r[0] || "").trim()).filter(Boolean);
-    let contractorEntry = awRows.find(item => {
+    let trackedEntry = awRows.find(item => {
       const itemClean = item.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
       return itemClean === cleanName.toLowerCase() || item.toLowerCase() === categoryName.toLowerCase();
     });
-    if (!contractorEntry) {
-      contractorEntry = awRows.find(item => item.toLowerCase().includes(cleanName.toLowerCase())) || categoryName;
+    if (!trackedEntry) {
+      trackedEntry = awRows.find(item => item.toLowerCase().includes(cleanName.toLowerCase())) || categoryName;
     }
 
-    let targetAtRow = -1;
-    for (let i = 0; i < 19; i++) {
-      const val = String(atRows[i]?.[0] || "").trim();
-      if (!val) {
-        targetAtRow = 4 + i;
-        break;
+    const slotRows = needsPassthroughKeyInfo ? atPtRows : atRows;
+    const slotCount = needsPassthroughKeyInfo ? 17 : 19;
+    const slotStartRow = needsPassthroughKeyInfo ? 24 : 4;
+    const slotRangeLabel = needsPassthroughKeyInfo ? "KeyInfo!AT24:AT40 for pass-through categories" : "KeyInfo!AT4:AT22 for Contractors";
+    const matchesTracked_ = (v) => {
+      const s = String(v || "").trim();
+      const sClean = s.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+      return Boolean(s && (s.toLowerCase() === String(trackedEntry || "").trim().toLowerCase() || sClean === cleanName.toLowerCase() || s.toLowerCase() === categoryName.toLowerCase()));
+    };
+    const alreadyExists = slotRows.slice(0, slotCount).some(r => matchesTracked_(r?.[0]));
+    const batchData = [];
+    if (!alreadyExists) {
+      let targetAtRow = -1;
+      for (let i = 0; i < slotCount; i++) {
+        if (!String(slotRows[i]?.[0] || "").trim()) {
+          targetAtRow = slotStartRow + i;
+          break;
+        }
+      }
+      if (targetAtRow === -1) {
+        throw new Error(`No empty slots available in ${slotRangeLabel}.`);
+      }
+      batchData.push({
+        range: `KeyInfo!AT${targetAtRow}`,
+        values: [[formatTextForSheetUserEntered(String(trackedEntry || ""))]],
+      });
+    }
+    if (needsPassthroughKeyInfo) {
+      for (let i = 0; i < 19; i++) {
+        if (matchesTracked_(atRows[i]?.[0])) {
+          batchData.push({ range: `KeyInfo!AT${4 + i}`, values: [[""]] });
+        }
       }
     }
-    if (targetAtRow === -1) {
-      throw new Error("No empty slots available in KeyInfo!AT4:AT22 for Contractors.");
-    }
 
-    mutatedMasterTabs.add("KeyInfo");
-    keyInfoUpdatePromise = withRetry(() => sheets.spreadsheets.values.update({
-      spreadsheetId: masterSheetId,
-      range: `KeyInfo!AT${targetAtRow}`,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[formatTextForSheetUserEntered(String(contractorEntry || ""))]] },
-      _skipMasterFormulaRecompute: true,
-    })).catch((writeErr) => throwProtectedKeyInfoError_(writeErr));
+    if (batchData.length > 0) {
+      mutatedMasterTabs.add("KeyInfo");
+      keyInfoUpdatePromise = withRetry(() => sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: masterSheetId,
+        requestBody: { valueInputOption: "USER_ENTERED", data: batchData },
+        _skipMasterFormulaRecompute: true,
+      })).catch((writeErr) => throwProtectedKeyInfoError_(writeErr));
+    }
   } else if (needsSectionKeyInfo) {
     const targetConfig = SECTION_MAPPING[classification];
     let sectionStartRow = -1;

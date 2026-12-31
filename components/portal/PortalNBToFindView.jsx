@@ -13,6 +13,11 @@ import {
   NBFormulaOverrideModal,
   NBModeSwitchConfirmModal,
 } from "../nbtofind/NBToFindModals";
+import {
+  resolveNbToFindDualBucketState,
+  buildNbToFindNetIncomeState,
+  buildNbToFindKpisForDetail,
+} from "../nbtofind/nbToFindDualModeHelpers";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
@@ -300,7 +305,11 @@ export default function PortalNBToFindView({
     const n = parseFloat(String(directCostsPctStr || "0").replace(/[^0-9.]/g, ""));
     return Number.isFinite(n) ? n : 0;
   }, [directCostsPctStr]);
-  const isDcManualMode = parsedDirectCostsPct === 0;
+  const {
+    useDirectContractorCosts, useDirectPassthroughCosts, hasBothDcBuckets, isPassThroughOnly,
+    contractorPctRatio, passthroughPctRatio, directContractorCostsPctStr, directPassthroughCostsPctStr,
+    effectiveTotalDcPctStr, isDcManualMode, showDirectCostsRow, rowDPillText,
+  } = useMemo(() => resolveNbToFindDualBucketState({ activeDetail, isRevenueMode, isPassThroughCosts, parsedDirectCostsPct, directCostsPctStr, dcTerm }), [activeDetail, isRevenueMode, isPassThroughCosts, parsedDirectCostsPct, directCostsPctStr, dcTerm]);
 
   // Waterfall rows from detail payload (with clean fallback to key-data + performanceData while detail hydrates)
   const fyRow3 = activeDetail?.sections?.row3?.fyData?.[fyId] || null;
@@ -446,7 +455,7 @@ export default function PortalNBToFindView({
 
   // Save settings: 3-mode switch or direct cost %
   const handleSaveSettings = useCallback(
-    async (newTargets, newBudget, newDirectPct) => {
+    async (newTargets, newBudget, newDirectPct, dualPcts = null) => {
       if (!canEditNbToFind || (!clientId && !clientName)) return;
       setSaving(true);
       try {
@@ -461,6 +470,12 @@ export default function PortalNBToFindView({
             ...(newBudget !== undefined ? { useBudgetForIncomeTargets: newBudget } : {}),
             ...(newBudget !== undefined && activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
             ...(newDirectPct !== undefined ? { directCostsPercentage: newDirectPct } : {}),
+            ...(dualPcts?.directContractorCostsPct !== undefined
+              ? { directContractorCostsPct: dualPcts.directContractorCostsPct }
+              : {}),
+            ...(dualPcts?.directPassthroughCostsPct !== undefined
+              ? { directPassthroughCostsPct: dualPcts.directPassthroughCostsPct }
+              : {}),
           }),
         });
         const json = await res.json().catch(() => ({}));
@@ -753,9 +768,9 @@ export default function PortalNBToFindView({
     const rows = [];
     if (activeMode === "custom" && fyRow10) rows.push(10);
     if (activeMode === "manual" && fyRow3) rows.push(3);
-    if (isRevenueMode && isDcManualMode && fyRow5) rows.push(5);
+    if (showDirectCostsRow && isDcManualMode && fyRow5) rows.push(5);
     return rows;
-  }, [canEditNbToFind, activeMode, fyRow10, fyRow3, isRevenueMode, isDcManualMode, fyRow5]);
+  }, [canEditNbToFind, activeMode, fyRow10, fyRow3, showDirectCostsRow, isDcManualMode, fyRow5]);
 
   const startInlineNbCellEdit = useCallback(
     (rowNum, colIdx, { initialValue = null, quickEntry = false, selectAllOnOpen = true, caretAtEnd = false } = {}) => {
@@ -1171,57 +1186,31 @@ export default function PortalNBToFindView({
     return formatGBP(sum);
   }, [isDcManualMode, directCostMonths, monthActiveFlags, thousandsSeparator, formatGBP, fyRow23, fallbackDirectCosts]);
 
-  const nbKpis = useMemo(() => {
-    if (!showKpis) return null;
-    if (!nbData) return null;
-    const exactMonthAmounts = Array.isArray(nbOutputMonths) && nbOutputMonths.length > 0
-      ? nbOutputMonths.map((m) => {
-          if (m?.isClosed && m?.displayOverride !== undefined) {
-            return parseMoney(m.displayOverride, thousandsSeparator) || 0;
-          }
-          if (m?.numericValue !== undefined && Number.isFinite(Number(m.numericValue))) {
-            return Number(m.numericValue);
-          }
-          return parseMoney(m?.displayOverride ?? m?.value, thousandsSeparator) || 0;
-        })
-      : undefined;
-    const exactDirectCostAmounts = Array.isArray(directCostMonths) && directCostMonths.length > 0
-      ? directCostMonths.map((m) => {
-          if (m?.isClosed && m?.displayOverride !== undefined) {
-            return parseMoney(m.displayOverride, thousandsSeparator) || 0;
-          }
-          if (m?.numericValue !== undefined && Number.isFinite(Number(m.numericValue))) {
-            return Number(m.numericValue);
-          }
-          return parseMoney(m?.displayOverride ?? m?.value, thousandsSeparator) || 0;
-        })
-      : undefined;
-    const exactFyTotal = activeDetail ? parseMoney(nbOutputTotal, thousandsSeparator) : undefined;
-    const exactDcTotal = activeDetail ? parseMoney(directCostTotal, thousandsSeparator) : undefined;
-    return computeNbToFindKpis({
-      nbData,
-      performanceData,
-      selectedYear,
-      fyLabel: fyLabels?.[selectedYear] || `FY${selectedYear}`,
-      thousandsSeparator,
-      exactMonthAmounts,
-      exactDirectCostAmounts,
-      exactFyTotal: Number.isFinite(exactFyTotal) ? exactFyTotal : undefined,
-      exactDcTotal: Number.isFinite(exactDcTotal) ? exactDcTotal : undefined,
-    });
-  }, [
-    showKpis,
-    nbData,
-    performanceData,
-    selectedYear,
-    fyLabels,
-    thousandsSeparator,
-    activeDetail,
-    nbOutputMonths,
-    directCostMonths,
-    nbOutputTotal,
-    directCostTotal,
-  ]);
+  const { isIncomeWithPassthrough, nbNetIncomeRow, rowDLabelText } = useMemo(
+    () => buildNbToFindNetIncomeState({
+      isRevenueMode, useDirectPassthroughCosts, passthroughPctRatio, isPassThroughOnly, dcTerm,
+      monthHeaders, monthActiveFlags, nbOutputMonths, directCostMonths, thousandsSeparator,
+      formatGBP, parseNbAmount, activeMode, fyRow18, nbOutputTotal, isDcManualMode, fyRow23, directCostTotal,
+    }),
+    [
+      isRevenueMode, useDirectPassthroughCosts, passthroughPctRatio, isPassThroughOnly, dcTerm,
+      monthHeaders, monthActiveFlags, nbOutputMonths, directCostMonths, thousandsSeparator,
+      formatGBP, activeMode, fyRow18, nbOutputTotal, isDcManualMode, fyRow23, directCostTotal,
+    ]
+  );
+
+  const nbKpis = useMemo(
+    () => buildNbToFindKpisForDetail({
+      showKpis, nbData, performanceData, selectedYear, fyLabels, thousandsSeparator,
+      activeDetail, activeMode, fyRow18, isIncomeWithPassthrough, nbNetIncomeRow,
+      nbOutputMonths, directCostMonths, nbOutputTotal, directCostTotal, parseMoney, computeNbToFindKpis,
+    }),
+    [
+      showKpis, nbData, performanceData, selectedYear, fyLabels, thousandsSeparator,
+      activeDetail, activeMode, fyRow18, isIncomeWithPassthrough, nbNetIncomeRow,
+      nbOutputMonths, directCostMonths, nbOutputTotal, directCostTotal,
+    ]
+  );
 
   const handleDownloadCSV = useCallback(() => {
     const dateStr = new Date().toISOString().split("T")[0];
@@ -1243,15 +1232,24 @@ export default function PortalNBToFindView({
       ]);
     }
     rows.push([
-      activeMode === "manual" ? `New business to find (${modeTermLower})` : `New business still to find (${modeTermLower})`,
+      isIncomeWithPassthrough
+        ? (activeMode === "manual" ? "New business to find (gross revenue)" : "New business still to find (gross revenue)")
+        : (activeMode === "manual" ? `New business to find (${modeTermLower})` : `New business still to find (${modeTermLower})`),
       ...monthHeaders.map((_, i) => nbOutputMonths[i]?.displayOverride || nbOutputMonths[i]?.value || formatGBP(0)),
       nbOutputTotal,
     ]);
-    if (isRevenueMode) {
+    if (showDirectCostsRow) {
       rows.push([
-        `Estimated ${dcTerm} on new business`,
+        rowDLabelText,
         ...monthHeaders.map((_, i) => directCostMonths[i]?.displayOverride || directCostMonths[i]?.value || formatGBP(0)),
         directCostTotal,
+      ]);
+    }
+    if (isIncomeWithPassthrough && nbNetIncomeRow) {
+      rows.push([
+        activeMode === "manual" ? "New business to find (income)" : "New business still to find (income)",
+        ...monthHeaders.map((_, i) => nbNetIncomeRow.months[i]?.value || formatGBP(0)),
+        nbNetIncomeRow.total,
       ]);
     }
 
@@ -1263,10 +1261,12 @@ export default function PortalNBToFindView({
     targetRowTotal,
     confirmedPipelineRow,
     modeTermLower,
+    isIncomeWithPassthrough,
+    nbNetIncomeRow,
     nbOutputMonths,
     nbOutputTotal,
-    isRevenueMode,
-    dcTerm,
+    showDirectCostsRow,
+    rowDLabelText,
     directCostMonths,
     directCostTotal,
     selectedYear,
@@ -2245,27 +2245,31 @@ export default function PortalNBToFindView({
                       if (activeMode === "manual") rowRefs.current.set(3, el);
                     }}
                     style={{
-                      background: "#eff6ff",
-                      borderBottom: isRevenueMode ? "1px solid #bfdbfe" : "none",
+                      background: isIncomeWithPassthrough ? "#f8fafc" : "#eff6ff",
+                      borderBottom: showDirectCostsRow ? "1px solid #bfdbfe" : "none",
                     }}
                   >
                     <td
                       style={{
                         padding: "9px 10px",
-                        fontWeight: 800,
-                        color: "#0047AB",
+                        fontWeight: isIncomeWithPassthrough ? 700 : 800,
+                        color: isIncomeWithPassthrough ? "#1e293b" : "#0047AB",
                         position: "sticky",
                         left: 0,
-                        background: "#eff6ff",
+                        background: isIncomeWithPassthrough ? "#f8fafc" : "#eff6ff",
                         zIndex: 5,
-                        borderRight: "1px solid #bfdbfe",
+                        borderRight: isIncomeWithPassthrough ? "1px solid #e2e8f0" : "1px solid #bfdbfe",
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
                         <span>
-                          {activeMode === "manual"
-                            ? `New business to find (${modeTermLower})`
-                            : `New business still to find (${modeTermLower})`}
+                          {isIncomeWithPassthrough
+                            ? (activeMode === "manual"
+                                ? "New business to find (gross revenue)"
+                                : "New business still to find (gross revenue)")
+                            : (activeMode === "manual"
+                                ? `New business to find (${modeTermLower})`
+                                : `New business still to find (${modeTermLower})`)}
                         </span>
                         {activeMode === "manual" && canEditNbToFind && fyRow3 && (
                           <button
@@ -2305,18 +2309,18 @@ export default function PortalNBToFindView({
                       if (activeMode === "manual" && canEditNbToFind && fyRow3) {
                         return renderEditableDataTd(3, mObj, mIdx, {
                           isClosed,
-                          isHero: true,
-                          textColor: "#0047AB",
-                          title: `new business to find ${modeTermLower}`,
+                          isHero: !isIncomeWithPassthrough,
+                          textColor: isIncomeWithPassthrough ? "#1e293b" : "#0047AB",
+                          title: isIncomeWithPassthrough ? "new business to find gross revenue" : `new business to find ${modeTermLower}`,
                         });
                       }
                       const rawV = mObj?.value !== undefined ? mObj.value : `${currencySymbol}0`;
                       const disp = formatGBP(rawV);
-                      return renderReadOnlyDataTd(`nb-${mIdx}`, disp, parseNbAmount(rawV, thousandsSeparator), {
-                        isHero: true,
+                      return renderReadOnlyDataTd(`nb-${mIdx}`, disp, Number.isFinite(Number(mObj?.numericValue)) ? Number(mObj.numericValue) : parseNbAmount(rawV, thousandsSeparator), {
+                        isHero: !isIncomeWithPassthrough,
                         isClosed,
-                        textColor: "#0047AB",
-                        bgColor: "#eff6ff",
+                        textColor: isIncomeWithPassthrough ? "#1e293b" : "#0047AB",
+                        bgColor: isIncomeWithPassthrough ? "#f8fafc" : "#eff6ff",
                       });
                     })}
 
@@ -2324,23 +2328,23 @@ export default function PortalNBToFindView({
                       style={{
                         padding: "9px 10px",
                         textAlign: "right",
-                        fontWeight: 800,
-                        color: "#0047AB",
+                        fontWeight: isIncomeWithPassthrough ? 700 : 800,
+                        color: isIncomeWithPassthrough ? "#1e293b" : "#0047AB",
                         fontSize: "var(--pma-text-sm, 12.5px)",
-                        background: "#eff6ff",
+                        background: isIncomeWithPassthrough ? "#f8fafc" : "#eff6ff",
                       }}
                     >
                       {nbOutputTotal}
                     </td>
                   </tr>
 
-                  {/* Waterfall Row D: Estimated direct / pass-through costs (Revenue mode only) */}
-                  {isRevenueMode && (
+                  {/* Waterfall Row D: Estimated direct / pass-through costs */}
+                  {showDirectCostsRow && (
                     <tr
                       ref={(el) => {
                         if (isDcManualMode) rowRefs.current.set(5, el);
                       }}
-                      style={{ background: "#fff8f8" }}
+                      style={{ background: "#fff8f8", borderBottom: isIncomeWithPassthrough ? "1px solid #fecaca" : "none" }}
                     >
                       <td
                         style={{
@@ -2356,7 +2360,7 @@ export default function PortalNBToFindView({
                       >
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
                           <div>
-                            <div>Estimated {dcTerm} on new business</div>
+                            <div>{rowDLabelText}</div>
                             <div style={{ marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                               {canEditNbToFind ? (
                                 <button
@@ -2373,7 +2377,7 @@ export default function PortalNBToFindView({
                                     cursor: "pointer",
                                   }}
                                 >
-                                  {isDcManualMode ? "Manual amounts (0%) · Edit" : `${directCostsPctStr} of revenue · Edit`}
+                                  {`${rowDPillText} · Edit`}
                                 </button>
                               ) : (
                                 <span
@@ -2387,7 +2391,7 @@ export default function PortalNBToFindView({
                                     color: "#991b1b",
                                   }}
                                 >
-                                  {isDcManualMode ? "Manual amounts" : `${directCostsPctStr} of revenue`}
+                                  {isDcManualMode ? "Manual amounts" : rowDPillText}
                                 </span>
                               )}
                               {isDcManualMode && canEditNbToFind && fyRow5 && (
@@ -2456,6 +2460,20 @@ export default function PortalNBToFindView({
                       </td>
                     </tr>
                   )}
+
+                  {/* Waterfall Row E: Synthesized net-income target row (Income mode + pass-through costs) */}
+                  {isIncomeWithPassthrough && nbNetIncomeRow && (
+                    <tr style={{ background: "#eff6ff", borderTop: "1px solid #bfdbfe" }}>
+                      <td style={{ padding: "9px 10px", fontWeight: 800, color: "#0047AB", position: "sticky", left: 0, background: "#eff6ff", zIndex: 5, borderRight: "1px solid #bfdbfe" }}>
+                        {activeMode === "manual" ? "New business to find (income)" : "New business still to find (income)"}
+                      </td>
+                      {monthHeaders.map((_, mIdx) => {
+                        const mObj = nbNetIncomeRow.months[mIdx] || { value: formatGBP(0), numericValue: 0, isClosed: false };
+                        return renderReadOnlyDataTd(`nb-net-${mIdx}`, mObj.value, mObj.numericValue, { isHero: true, isClosed: mObj.isClosed, textColor: "#0047AB", bgColor: "#eff6ff" });
+                      })}
+                      <td style={{ padding: "9px 10px", textAlign: "right", fontWeight: 800, color: "#0047AB", fontSize: "var(--pma-text-sm, 12.5px)", background: "#eff6ff" }}>{nbNetIncomeRow.total}</td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2501,12 +2519,16 @@ export default function PortalNBToFindView({
 
       <NBDirectCostPctModal
         isOpen={dcPctModalOpen}
-        currentPct={directCostsPctStr}
+        currentPct={effectiveTotalDcPctStr}
+        currentContractorPct={directContractorCostsPctStr}
+        currentPassthroughPct={directPassthroughCostsPctStr}
+        useDirectContractorCosts={useDirectContractorCosts}
+        useDirectPassthroughCosts={useDirectPassthroughCosts}
         dcTerm={dcTerm}
         saving={saving}
-        onSave={async (pctStr) => {
+        onSave={async (pctStr, dualPcts = null) => {
           setDcPctModalOpen(false);
-          await handleSaveSettings(undefined, undefined, pctStr);
+          await handleSaveSettings(undefined, undefined, pctStr, dualPcts);
         }}
         onClose={() => setDcPctModalOpen(false)}
       />

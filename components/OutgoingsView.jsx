@@ -493,14 +493,18 @@ export default function OutgoingsView({
 
   const selectorClients = useMemo(() => {
     const list = Array.isArray(allOutgoingsClients) ? allOutgoingsClients : [];
-    const hasModeMeta = list.some((c) => c?.directCostsMode || c?.revenueOrIncomeMode);
+    const hasModeMeta = list.some(
+      (c) => c?.wave10DirectCostsActive || c?.directCostsMode || c?.revenueOrIncomeMode
+    );
     if (!hasModeMeta) return list;
-    if (isPassThroughScreen) {
-      return list.filter(
-        (c) => c?.directCostsMode === "Pass-through" || c?.revenueOrIncomeMode === "Income"
-      );
-    }
-    return list.filter((c) => c?.directCostsMode !== "Pass-through");
+    return list.filter((c) => {
+      if (c?.wave10DirectCostsActive) {
+        return Boolean(isPassThroughScreen ? c.useDirectPassthroughCosts : c.useDirectContractorCosts);
+      }
+      return isPassThroughScreen
+        ? c?.directCostsMode === "Pass-through" || c?.revenueOrIncomeMode === "Income"
+        : c?.directCostsMode !== "Pass-through";
+    });
   }, [allOutgoingsClients, isPassThroughScreen]);
 
   const pageTitle = isPassThroughScreen ? "Pass-through costs" : "Contractors";

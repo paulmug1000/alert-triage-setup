@@ -140,6 +140,8 @@ export default async function handler(req, res) {
       useBudgetForIncomeTargets,
       fyStartYm,
       directCostsPercentage,
+      directContractorCostsPct,
+      directPassthroughCostsPct,
       monthlyValues,
     } = req.body || {};
 
@@ -185,6 +187,8 @@ export default async function handler(req, res) {
           useBudgetForIncomeTargets,
           fyStartYm: cleanFyStartYm,
           directCostsPercentage,
+          directContractorCostsPct,
+          directPassthroughCostsPct,
           userEmail: sessionUser.email,
         });
         return res.status(200).json(sanitizeNbPostResponse_(result, isSysAdmin));

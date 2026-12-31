@@ -12,6 +12,11 @@ import {
   normalizeFleetSettingValue,
   resolveFleetDefaultDisplayValue,
 } from "../utils/fleetClientSettingsCatalog";
+import {
+  applyIncomeModeCoercionsToDraft,
+  computeFleetMatrixValidationConflicts,
+  getIncomeModeStageWarning,
+} from "../utils/fleetMatrixStagingHelpers";
 
 const CLIENT_FILTER_PILLS = [
   { id: "all", label: "All clients" },
@@ -224,6 +229,7 @@ export default function FleetClientSettingsMatrixView({
   const visibleSettings = useMemo(() => {
     const q = settingSearch.trim().toLowerCase();
     return FLEET_SETTINGS_CATALOG.filter((field) => {
+      if (field.retired) return false;
       if (activeSectionFilter !== "all" && field.section !== activeSectionFilter) return false;
       if (showStagedOnly && isDirty && !stagedSettingIds.has(field.id)) return false;
       if (q) {
@@ -265,34 +271,14 @@ export default function FleetClientSettingsMatrixView({
       const nextVal = normalizeFleetSettingValue(field, rawValue, client.values?.[field.id]);
       const baseVal = client.values?.[field.id] ?? "";
 
-      // Cross-field safety check: directCostsMode cannot be Contractors in Income mode
-      if (field.id === "customisation.directCostsMode" && nextVal === "Contractors") {
-        const effRevFocus = getEffectiveValue(client, "customisation.revenueFocus");
-        if (effRevFocus === "Income") {
-          toast.warning(
-            `${client.clientName} uses Income focus, which requires Pass-through direct costs.`,
-            { id: "fleet-matrix-guard", duration: 5000 }
-          );
-          return;
-        }
-      }
+      const stageWarn = getIncomeModeStageWarning(field.id, nextVal, getEffectiveValue(client, "customisation.revenueFocus"), client.clientName);
+      if (stageWarn) { toast.warning(stageWarn, { id: "fleet-matrix-guard", duration: 5000 }); return; }
 
       setStagedByClient((prev) => {
         const prevClient = prev[client.clientId] ? { ...prev[client.clientId] } : {};
-        if (String(nextVal) === String(baseVal)) {
-          delete prevClient[field.id];
-        } else {
-          prevClient[field.id] = nextVal;
-        }
-        // Auto-coerce directCostsMode to Pass-through when revenueFocus switches to Income
-        if (field.id === "customisation.revenueFocus" && nextVal === "Income") {
-          const baseDc = client.values?.["customisation.directCostsMode"] ?? "";
-          if (baseDc !== "Pass-through") {
-            prevClient["customisation.directCostsMode"] = "Pass-through";
-          } else {
-            delete prevClient["customisation.directCostsMode"];
-          }
-        }
+        if (String(nextVal) === String(baseVal)) delete prevClient[field.id];
+        else prevClient[field.id] = nextVal;
+        if (field.id === "customisation.revenueFocus" && nextVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, client.values);
         const next = { ...prev };
         if (Object.keys(prevClient).length === 0) {
           delete next[client.clientId];
@@ -354,32 +340,17 @@ export default function FleetClientSettingsMatrixView({
       setStagedByClient((prev) => {
         const next = { ...prev };
         for (const c of targetClients) {
-          if (field.id === "customisation.directCostsMode" && normVal === "Contractors") {
-            const effRevFocus =
-              next[c.clientId]?.["customisation.revenueFocus"] ??
-              c.values?.["customisation.revenueFocus"];
-            if (effRevFocus === "Income") {
-              skippedIncomeCount++;
-              continue;
-            }
-          }
+          const effRevFocus = next[c.clientId]?.["customisation.revenueFocus"] ?? c.values?.["customisation.revenueFocus"];
+          if (getIncomeModeStageWarning(field.id, normVal, effRevFocus, c.clientName)) { skippedIncomeCount++; continue; }
           const baseVal = c.values?.[field.id] ?? "";
           const prevClient = next[c.clientId] ? { ...next[c.clientId] } : {};
           if (String(normVal) === String(baseVal)) {
-            if (Object.prototype.hasOwnProperty.call(prevClient, field.id)) {
-              delete prevClient[field.id];
-            }
+            if (Object.prototype.hasOwnProperty.call(prevClient, field.id)) delete prevClient[field.id];
           } else {
             prevClient[field.id] = normVal;
             stagedCount++;
           }
-          if (field.id === "customisation.revenueFocus" && normVal === "Income") {
-            if ((c.values?.["customisation.directCostsMode"] ?? "") !== "Pass-through") {
-              prevClient["customisation.directCostsMode"] = "Pass-through";
-            } else {
-              delete prevClient["customisation.directCostsMode"];
-            }
-          }
+          if (field.id === "customisation.revenueFocus" && normVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, c.values);
           if (Object.keys(prevClient).length === 0) delete next[c.clientId];
           else next[c.clientId] = prevClient;
         }
@@ -427,6 +398,7 @@ export default function FleetClientSettingsMatrixView({
             prevClient[field.id] = defVal;
             stagedCount++;
           }
+          if (field.id === "customisation.revenueFocus" && defVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, c.values);
           if (Object.keys(prevClient).length === 0) delete next[c.clientId];
           else next[c.clientId] = prevClient;
         }
@@ -449,6 +421,11 @@ export default function FleetClientSettingsMatrixView({
     dismissToast("fleet-matrix-guard");
     dismissToast("fleet-matrix-bulk");
   };
+
+  const validationConflicts = useMemo(
+    () => computeFleetMatrixValidationConflicts(clients, stagedByClient, getEffectiveValue),
+    [clients, stagedByClient, getEffectiveValue]
+  );
 
   const handleConfirmSave = async () => {
     if (isReadOnly || stagedGroups.length === 0) return;
@@ -553,7 +530,7 @@ export default function FleetClientSettingsMatrixView({
               {(field.options || []).map((opt) => {
                 const isObj = typeof opt === "object" && opt !== null;
                 const val = isObj ? opt.value : opt;
-                const lbl = isObj ? opt.label : opt;
+                const lbl = isObj ? opt.label : (field.optionLabels?.[opt] || opt);
                 return (
                   <option key={String(val)} value={val}>
                     {lbl}
@@ -681,6 +658,8 @@ export default function FleetClientSettingsMatrixView({
     const draftKey = `${client.clientId}:${field.id}`;
     const displayText =
       cellTextDrafts[draftKey] !== undefined ? cellTextDrafts[draftKey] : String(effVal);
+    const isIncomeClient = getEffectiveValue(client, "customisation.revenueFocus") === "Income";
+    const isJobPctDisabled = isReadOnly || (field.id === "jobs.jobCostingPct" && isIncomeClient);
 
     return (
       <div
@@ -691,9 +670,9 @@ export default function FleetClientSettingsMatrixView({
         }}
         title={
           isStaged
-            ? `Original: ${formatFleetSettingDisplayLabel(field, baseVal)}`
+            ? `Original: ${field.optionLabels?.[baseVal] ?? formatFleetSettingDisplayLabel(field, baseVal)}`
             : differsFromDefault
-              ? `Default: ${formatFleetSettingDisplayLabel(field, defVal)}`
+              ? `Default: ${field.optionLabels?.[defVal] ?? formatFleetSettingDisplayLabel(field, defVal)}`
               : undefined
         }
       >
@@ -714,9 +693,13 @@ export default function FleetClientSettingsMatrixView({
             {(field.options || []).map((opt) => {
               const isObj = typeof opt === "object" && opt !== null;
               const val = isObj ? opt.value : opt;
-              const lbl = isObj ? opt.label : opt;
+              const lbl = isObj ? opt.label : (field.optionLabels?.[opt] || opt);
+              const optDisabled =
+                isIncomeClient &&
+                field.id === "customisation.useDirectContractorCosts" &&
+                String(val) === "Yes";
               return (
-                <option key={String(val)} value={val}>
+                <option key={String(val)} value={val} disabled={optDisabled}>
                   {lbl}
                 </option>
               );
@@ -724,13 +707,13 @@ export default function FleetClientSettingsMatrixView({
             {!((field.options || []).some((o) =>
               String(typeof o === "object" && o !== null ? o.value : o) === String(effVal)
             )) && (
-              <option value={String(effVal)}>{String(effVal)}</option>
+              <option value={String(effVal)}>{field.optionLabels?.[effVal] || String(effVal)}</option>
             )}
           </select>
         ) : (
           <input
             type="text"
-            disabled={isReadOnly}
+            disabled={isJobPctDisabled}
             value={displayText}
             onChange={(e) => {
               const v = e.target.value;
@@ -1393,6 +1376,7 @@ export default function FleetClientSettingsMatrixView({
         stagedGroups={stagedGroups}
         totalChanges={totalStagedChanges}
         hasRecalcChanges={hasRecalcChanges}
+        validationConflicts={validationConflicts}
         saving={saving}
         errorMsg={reviewError}
         onClose={() => setShowReviewModal(false)}

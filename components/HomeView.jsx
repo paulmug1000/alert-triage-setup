@@ -833,7 +833,7 @@ export default function HomeView({
           {typeof snoozedAlertCount === "number" && snoozedAlertCount > 0 && (
             <div style={{ marginTop: "8px", textAlign: "center" }}>
               <a
-                href={managedClient?.clientName ? `/pma?nav=alerts&tab=snoozed&client=${encodeURIComponent(managedClient.clientName)}` : "/pma?nav=alerts&tab=snoozed"}
+                href={managedClient?.clientName ? `/pma/alerts?tab=snoozed&client=${encodeURIComponent(managedClient.clientName)}` : "/pma/alerts?tab=snoozed"}
                 onClick={(e) => {
                   if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
                     e.preventDefault();

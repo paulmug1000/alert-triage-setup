@@ -23,7 +23,8 @@ import { sanitizeFormulaInput } from "./userPermissions.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty } from "./calcEngine/pureRelationalCalcEngine.js";
+import { scheduleOrRunInteractivePureRecalc } from "./deferredCommitAndRecalcCoordinator.js";
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import {
   resolveClientReconciledThroughYm,
@@ -422,12 +423,15 @@ async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesI
 }
 
 async function applyPostMutationSync_(supabase, sbCtx, tabName) {
+  const domain = tabName === "Pipeline" ? "pipeline" : "confirmed";
   await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-  await recalculateClientPureRelational({
+  await scheduleOrRunInteractivePureRecalc({
     clientId: sbCtx.clientId,
-    clientName: sbCtx.clientName,
-    persist: true,
-    dirtyDomains: [tabName === "Pipeline" ? "pipeline" : "confirmed"],
+    clientName: sbCtx.clientName || "",
+    dirtyDomains: [domain],
+    onPersisted: () => invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId).catch(() => {}),
+  }).catch((err) => {
+    console.error("[unifiedRetainerService] pure-relational recalc warning:", err?.message || err);
   });
   await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId).catch(() => {});
   if (sbCtx.sheetBridgeMode === "live" && sbCtx.clientName) {

@@ -78,6 +78,7 @@ import {
 import { normalizeClientCommissionsConfig } from "../../../services/commissionsScheduleEngine.js";
 import { redactScenarioCommissionsForRestrictedUser } from "../../../services/scenarioCommissionsHelper.js";
 import { redactCommissionExpenseDetailsForRestrictedUser } from "../../../utils/commissionExpenseFolding.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "../../../services/calcEngine/wave10DirectCostsVersion.js";
 
 const KEYDATA_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const KEYDATA_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -1411,6 +1412,9 @@ export async function buildPortalKeyDataPayload({
     const totalConfirmedRev = confirmedJobs.reduce((acc, j) => acc + (Number(j?.revNum) || 0), 0);
     const totalPipelineRev = pipelineJobs.reduce((acc, j) => acc + (Number(j?.revNum) || 0), 0);
     const weightedPipeRev = pipelineJobs.reduce((acc, j) => acc + (Number(j?.weightedRevenue) || 0), 0);
+    const jobsWave10Tki = jobsCrmTki || preloadedRelBundle?.tenantKeyInfo || null;
+    const jobsDcCfg = resolveDirectCostsSettings(jobsWave10Tki);
+    const jobsWave10Meta = { isDualDirectCostsV2: isWave10DirectCostsV2Active(jobsWave10Tki), useDirectContractorCosts: jobsDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: jobsDcCfg.useDirectPassthroughCosts, jobCostingPct: jobsDcCfg.jobCostingPct, revenueOrIncomeMode: String(jobsWave10Tki?.revenue_or_income_mode || mode || "Revenue").trim().toLowerCase() === "income" ? "Income" : "Revenue" };
 
     return {
       _jobsOnlyV: 1,
@@ -1430,6 +1434,7 @@ export async function buildPortalKeyDataPayload({
       jobsReadMode: usedRelationalJobReads ? "relational" : "grid",
       isJobCosting,
       jobCostingStyle,
+      ...jobsWave10Meta,
       standardChargeOutRate,
       contractorDayRate,
       commissionsEnabled: jobsCommEnabled,
@@ -1471,6 +1476,7 @@ export async function buildPortalKeyDataPayload({
         splitMethod,
         isJobCosting,
         jobCostingStyle,
+        ...jobsWave10Meta,
         standardChargeOutRate,
         contractorDayRate,
         commissionsEnabled: jobsCommEnabled,
@@ -3080,6 +3086,10 @@ export async function buildPortalKeyDataPayload({
     ),
   };
 
+  const fullWave10Tki = preloadedKiCtx?.tki || portalSalTki || null;
+  const fullDcCfg = resolveDirectCostsSettings(fullWave10Tki);
+  const fullWave10Meta = { isDualDirectCostsV2: isWave10DirectCostsV2Active(fullWave10Tki), useDirectContractorCosts: fullDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: fullDcCfg.useDirectPassthroughCosts, jobCostingPct: fullDcCfg.jobCostingPct, revenueOrIncomeMode: String(fullWave10Tki?.revenue_or_income_mode || mode || "Revenue").trim().toLowerCase() === "income" ? "Income" : "Revenue" };
+
   const keyDataPayload = {
     _horizonV: 3,
     _salCashV: 2,
@@ -3191,6 +3201,7 @@ export async function buildPortalKeyDataPayload({
     inputsReadMode: usedRelationalInputReads ? "relational" : "grid",
     isJobCosting,
     jobCostingStyle,
+    ...fullWave10Meta,
     standardChargeOutRate,
     contractorDayRate,
     commissionsEnabled,
@@ -3201,6 +3212,7 @@ export async function buildPortalKeyDataPayload({
       splitMethod,
       isJobCosting,
       jobCostingStyle,
+      ...fullWave10Meta,
       standardChargeOutRate,
       contractorDayRate,
       commissionsEnabled,

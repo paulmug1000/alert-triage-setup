@@ -46,6 +46,7 @@ export default function PortalJobModalDirectCostsSection({
 
   const showContr = Boolean(useContr || contrNum > 0.005);
   const showPt = Boolean(usePt || ptNum > 0.005);
+  const isIncomeMode = String(editingJob?.revenueOrIncomeMode || "").trim().toLowerCase() === "income";
   const gridCols = showContr && showPt ? "2fr 2fr 2fr" : "2fr 2fr";
 
   return (
@@ -54,7 +55,11 @@ export default function PortalJobModalDirectCostsSection({
         <div title={jcRevLockedTitle}>
           <div className="modal-row3-label-wrap">
             <label style={formLabelStyle} title="Compulsory field">
-              {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
+              {isVarRetainerRow3
+                ? "Base monthly revenue (excl. VAT) *"
+                : isRetainerRow3
+                  ? (isIncomeMode ? (showPt ? "Monthly gross fee / revenue (excl. VAT) *" : "Monthly income (excl. VAT) *") : "Monthly revenue (excl. VAT) *")
+                  : (isIncomeMode ? (showPt ? "Gross fee / revenue (excl. VAT) *" : "Income (excl. VAT) *") : "Revenue (excl. VAT) *")}
             </label>
           </div>
           <input

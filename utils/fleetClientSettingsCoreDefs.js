@@ -95,6 +95,8 @@ const MOVE_CRM_DATES_OPTIONS = Object.freeze([
  * @property {"select" | "percent" | "number" | "nullable_number" | "readonly_link"} kind
  * @property {number} [tier]
  * @property {readonly (string | FleetSettingOption)[]} [options]
+ * @property {Record<string, string>} [optionLabels]
+ * @property {boolean} [retired]
  * @property {number} [min]
  * @property {number} [max]
  * @property {number | string} [step]
@@ -421,6 +423,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     jumpSection: "main",
     jumpSettingId: "setting-main-directCostsMode",
     keywords: "direct costs contractors pass-through mode",
+    retired: true,
   },
   {
     id: "customisation.useDirectContractorCosts",
@@ -569,6 +572,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     jumpSection: "main",
     jumpSettingId: "setting-main-jobCostingStyle",
     keywords: "job table style standard jobcosting",
+    retired: true,
   },
   {
     id: "jobs.standardChargeOutRate",
@@ -586,6 +590,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     jumpSection: "main",
     jumpSettingId: "setting-main-standardChargeOutRate",
     keywords: "standard charge out rate job costing",
+    retired: true,
   },
   {
     id: "jobs.contractorDayRate",
@@ -603,6 +608,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     jumpSection: "main",
     jumpSettingId: "setting-main-contractorDayRate",
     keywords: "contractor day rate job costing",
+    retired: true,
   },
   // Integration tools
   {
@@ -614,6 +620,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     kind: "select",
     tier: 1,
     options: ACCOUNTING_TOOL_OPTIONS,
+    optionLabels: Object.freeze({ Quickbooks: "QuickBooks" }),
     defaultValue: "None",
     jumpSection: "main",
     jumpSettingId: "setting-main-accountingTool",
@@ -628,6 +635,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     kind: "select",
     tier: 1,
     options: CRM_TOOL_OPTIONS,
+    optionLabels: Object.freeze({ Monday: "Monday.com", Zoho: "Zoho CRM" }),
     defaultValue: "None",
     jumpSection: "main",
     jumpSettingId: "setting-main-crmTool",
@@ -889,6 +897,15 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     kind: "select",
     tier: 3,
     options: NEW_CLIENT_DEFAULTS_OPTIONS.crmDefaultDealType,
+    optionLabels: Object.freeze({
+      "From CRM": "From CRM",
+      "All project": "All project",
+      "All retainer": "All retainer",
+      FromCRMOrAllProject: "From CRM (or all project)",
+      FromCRMOrAllRetainer: "From CRM (or all retainer)",
+      FromCRMConvertOrAllProject: "From CRM converted (or all project)",
+      FromCRMConvertOrAllRetainer: "From CRM converted (or all retainer)",
+    }),
     defaultValue: "From CRM",
     newClientDefaultPath: "automation.crmDefaultDealType",
     jumpSection: "crm",

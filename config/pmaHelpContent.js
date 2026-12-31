@@ -1116,7 +1116,7 @@ export const PMA_SETTING_HELP = {
     summary: "Controls what happens when an accounting invoice in Xero/QuickBooks has no matching invoice row in Pulse.",
     options: [
       { label: "Auto-match using handling method", description: "Matches an open invoice slot or creates a new job according to your Handling method setting." },
-      { label: "Hold for Triage & alert", description: "Skips automatic slotting and raises an alert in PMA Triage so you can allocate or create the job manually." },
+      { label: "Hold for triage & alert", description: "Skips automatic slotting and raises an alert in PMA Triage so you can allocate or create the job manually." },
       { label: "Ignore (do not match or alert)", description: "Skips unmatched accounting invoices completely with no Triage alert." },
     ],
     settingId: "setting-automation-inv-discrepancies",
@@ -1298,7 +1298,7 @@ export const PMA_SETTING_HELP = {
     summary: "Controls what happens when an accounting supplier bill has no matching direct-cost entry in Pulse.",
     options: [
       { label: "Auto-match using handling method", description: "Matches an open direct-cost slot or creates a new contractor row according to your Handling method setting." },
-      { label: "Hold for Triage & alert", description: "Skips automatic slotting and raises an alert in PMA Triage for manual review." },
+      { label: "Hold for triage & alert", description: "Skips automatic slotting and raises an alert in PMA Triage for manual review." },
       { label: "Ignore (do not match or alert)", description: "Skips unmatched supplier bills completely with no Triage alert." },
     ],
     settingId: "setting-automation-exp-discrepancies",

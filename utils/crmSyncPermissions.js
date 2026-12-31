@@ -871,7 +871,7 @@ export function getAccountingRuleModeOptions({ kind = "accountingField", current
   if (kind === "unmatched") {
     options = [
       { value: "Include", label: "Auto-match using handling method" },
-      { value: "Exclude", label: "Hold for Triage & alert" },
+      { value: "Exclude", label: "Hold for triage & alert" },
       { value: "Ignore", label: "Ignore (do not match or alert)" },
     ];
   } else if (kind === "duplicate") {

@@ -31,7 +31,21 @@ export default function BudgetAssumptionsBar({
   const [dcPct, setDcPct] = useState(String(assumedDirectCostsConfig?.pctOfRevenue ?? 0));
   const [dcContrPct, setDcContrPct] = useState(String(assumedDirectCostsConfig?.contractorPctOfRevenue ?? ""));
   const [dcPtPct, setDcPtPct] = useState(String(assumedDirectCostsConfig?.passthroughPctOfRevenue ?? ""));
-  const isDualDcMode = Boolean(useDirectContractorCosts && useDirectPassthroughCosts);
+  const hasBothBuckets = Boolean(useDirectContractorCosts && useDirectPassthroughCosts);
+  const isPassThroughOnly = Boolean(!useDirectContractorCosts && useDirectPassthroughCosts);
+  const isDualDcMode = hasBothBuckets;
+  const dcCostLabelLower = isPassThroughOnly ? "pass-through costs" : "direct costs";
+  const dcCostTitle = isPassThroughOnly ? "Assumed pass-through costs" : "Assumed direct costs";
+  const effectiveDefaultPct = useMemo(() => {
+    if (hasBothBuckets) {
+      const c = parseFloat(String(dcContrPct || "0").replace(/%/g, ""));
+      const p = parseFloat(String(dcPtPct || "0").replace(/%/g, ""));
+      const tot = (Number.isFinite(c) ? c : 0) + (Number.isFinite(p) ? p : 0);
+      return Math.round(tot * 100) / 100;
+    }
+    const n = parseFloat(String(dcPct || "0").replace(/%/g, ""));
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  }, [hasBothBuckets, dcContrPct, dcPtPct, dcPct]);
   const [dcMonthlyOv, setDcMonthlyOv] = useState(() => ({ ...(assumedDirectCostsConfig?.monthlyPctOverrides || {}) }));
   const [dcShowMonthly, setDcShowMonthly] = useState(false);
   const [dcSaving, setDcSaving] = useState(false);
@@ -57,13 +71,19 @@ export default function BudgetAssumptionsBar({
   const resetSyncKey = `${selectedClient?.clientId || selectedClient?.clientName || ""}::${fyStartYm}::${selectedFyIdx}`;
   useEffect(() => {
     setDcEnabled(Boolean(assumedDirectCostsConfig?.enabled));
-    setDcPct(String(assumedDirectCostsConfig?.pctOfRevenue ?? 0));
+    setDcPct(
+      String(
+        isPassThroughOnly && assumedDirectCostsConfig?.passthroughPctOfRevenue !== undefined && assumedDirectCostsConfig?.passthroughPctOfRevenue !== null && assumedDirectCostsConfig?.passthroughPctOfRevenue !== ""
+          ? assumedDirectCostsConfig.passthroughPctOfRevenue
+          : (assumedDirectCostsConfig?.pctOfRevenue ?? 0)
+      )
+    );
     setDcContrPct(String(assumedDirectCostsConfig?.contractorPctOfRevenue ?? ""));
     setDcPtPct(String(assumedDirectCostsConfig?.passthroughPctOfRevenue ?? ""));
     setDcMonthlyOv({ ...(assumedDirectCostsConfig?.monthlyPctOverrides || {}) });
     setDcError("");
     setDcShowMonthly(Object.keys(assumedDirectCostsConfig?.monthlyPctOverrides || {}).length > 0);
-  }, [resetSyncKey, assumedDirectCostsConfig]);
+  }, [resetSyncKey, assumedDirectCostsConfig, isPassThroughOnly]);
 
   useEffect(() => {
     setCommEnabled(Boolean(commissionsConfig?.enabled));
@@ -104,7 +124,7 @@ export default function BudgetAssumptionsBar({
         ? ((Number.isFinite(cNum) ? cNum : 0) + (Number.isFinite(pNum) ? pNum : 0))
         : parseFloat(String(dcPct || "0").replace(/%/g, ""));
       if (dcEnabled && (!Number.isFinite(parsedPct) || parsedPct < 0 || parsedPct > 100)) {
-        throw new Error("Assumed direct costs percentage must be between 0% and 100%.");
+        throw new Error(`Assumed ${dcCostLabelLower} percentage must be between 0% and 100%.`);
       }
       const cleanMonthly = {};
       for (const [mKey, val] of Object.entries(dcMonthlyOv || {})) {
@@ -112,11 +132,12 @@ export default function BudgetAssumptionsBar({
         if (!s) continue;
         const n = parseFloat(s.replace(/%/g, ""));
         if (!Number.isFinite(n) || n < 0 || n > 100) {
-          throw new Error("Monthly direct cost overrides must be between 0% and 100%.");
+          throw new Error(`Monthly ${dcCostLabelLower} overrides must be between 0% and 100%.`);
         }
         cleanMonthly[mKey] = Math.round(n * 100) / 100;
       }
 
+      const pctRounded = Number.isFinite(parsedPct) ? Math.max(0, Math.min(100, Math.round(parsedPct * 100) / 100)) : 0;
       const res = await fetch("/api/pma/budget", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -128,30 +149,35 @@ export default function BudgetAssumptionsBar({
           fyStartYm,
           config: {
             enabled: Boolean(dcEnabled),
-            pctOfRevenue: Number.isFinite(parsedPct) ? Math.max(0, Math.min(100, Math.round(parsedPct * 100) / 100)) : 0,
-            ...(isDualDcMode
+            pctOfRevenue: pctRounded,
+            ...(hasBothBuckets
               ? {
                   contractorPctOfRevenue: Number.isFinite(cNum) ? Math.max(0, Math.min(100, Math.round(cNum * 100) / 100)) : 0,
                   passthroughPctOfRevenue: Number.isFinite(pNum) ? Math.max(0, Math.min(100, Math.round(pNum * 100) / 100)) : 0,
                 }
-              : {}),
+              : isPassThroughOnly
+                ? {
+                    contractorPctOfRevenue: 0,
+                    passthroughPctOfRevenue: pctRounded,
+                  }
+                : {}),
             monthlyPctOverrides: cleanMonthly,
           },
         }),
       });
       const data = await res.json();
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || "Failed to save assumed direct costs");
+        throw new Error(data?.error || `Failed to save assumed ${dcCostLabelLower}`);
       }
       onSaved?.(
         data,
         dcEnabled
-          ? `Saved assumed direct costs (${parsedPct || 0}% of revenue for ${activeFyLabel})`
-          : `Disabled assumed direct costs percentage for ${activeFyLabel}`
+          ? `Saved assumed ${dcCostLabelLower} (${pctRounded}% of revenue for ${activeFyLabel})`
+          : `Disabled assumed ${dcCostLabelLower} percentage for ${activeFyLabel}`
       );
       setDcOpen(false);
     } catch (err) {
-      const msg = err.message || "Failed to save assumed direct costs";
+      const msg = err.message || `Failed to save assumed ${dcCostLabelLower}`;
       setDcError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setDcSaving(false);
@@ -262,7 +288,7 @@ export default function BudgetAssumptionsBar({
             <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#1e293b" }}>
-                  Assumed direct costs
+                  {dcCostTitle}
                 </span>
                 <span
                   style={{
@@ -275,14 +301,21 @@ export default function BudgetAssumptionsBar({
                   }}
                 >
                   {assumedDirectCostsConfig?.enabled
-                    ? `${assumedDirectCostsConfig.pctOfRevenue}% of revenue${dcOverrideCount > 0 ? ` (+${dcOverrideCount} monthly)` : ""}`
+                    ? `${hasBothBuckets
+                        ? (() => {
+                            const cVal = Number(assumedDirectCostsConfig.contractorPctOfRevenue ?? 0);
+                            const pVal = Number(assumedDirectCostsConfig.passthroughPctOfRevenue ?? 0);
+                            const tVal = Math.round((cVal + pVal) * 100) / 100 || Number(assumedDirectCostsConfig.pctOfRevenue ?? 0);
+                            return `${cVal}% contractor + ${pVal}% pass-through (${tVal}% total)`;
+                          })()
+                        : `${assumedDirectCostsConfig.pctOfRevenue}% of revenue`}${dcOverrideCount > 0 ? ` (+${dcOverrideCount} monthly)` : ""}`
                     : "Manual"}
                 </span>
               </div>
               <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                 {assumedDirectCostsConfig?.enabled
-                  ? `${activeFyLabel} modelled direct costs: ${formatMoney(computedAssumedDcTotal)} (${isIncomeMode ? "deducted to calculate income" : "linked to budgeted revenue"})`
-                  : `Auto-calculate direct costs as a % of ${activeFyLabel} budgeted revenue instead of entering fixed monthly numbers.`}
+                  ? `${activeFyLabel} modelled ${dcCostLabelLower}: ${formatMoney(computedAssumedDcTotal)} (${isIncomeMode ? "deducted to calculate income" : "linked to budgeted revenue"})`
+                  : `Auto-calculate ${dcCostLabelLower} as a % of ${activeFyLabel} budgeted revenue instead of entering fixed monthly numbers.`}
               </span>
             </div>
 
@@ -325,7 +358,7 @@ export default function BudgetAssumptionsBar({
                     checked={dcEnabled}
                     onChange={(e) => setDcEnabled(e.target.checked)}
                   />
-                  <span>Assume direct costs as % of revenue in {activeFyLabel}</span>
+                  <span>Assume {dcCostLabelLower} as % of revenue in {activeFyLabel}</span>
                 </label>
 
                 {isDualDcMode ? (
@@ -386,7 +419,7 @@ export default function BudgetAssumptionsBar({
               {dcShowMonthly && dcEnabled && (
                 <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
                   <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginBottom: "6px" }}>
-                    Leave blank to use default ({dcPct || 0}%). Enter a percentage to override a specific month:
+                    Leave blank to use default ({effectiveDefaultPct}%). Enter a percentage to override a specific month:
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(74px, 1fr))", gap: "6px" }}>
                     {Array.from({ length: 12 }, (_, mIdx) => {
@@ -401,7 +434,7 @@ export default function BudgetAssumptionsBar({
                             min="0"
                             max="100"
                             step="0.1"
-                            placeholder={`${dcPct || 0}`}
+                            placeholder={`${effectiveDefaultPct}`}
                             value={val}
                             onChange={(e) =>
                               setDcMonthlyOv((prev) => ({
@@ -461,7 +494,7 @@ export default function BudgetAssumptionsBar({
                   }}
                 >
                   {dcSaving && <Spinner size={12} color="#ffffff" />}
-                  <span>Save direct costs</span>
+                  <span>{isPassThroughOnly ? "Save pass-through costs" : "Save direct costs"}</span>
                 </button>
               </div>
             </form>

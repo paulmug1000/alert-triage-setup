@@ -41,7 +41,7 @@ import { normalizePaymentDateYmd, diffDaysYmd } from "../utils/expensePaymentDat
 import { classifyExpenseCostCategoryFromCoa, normalizeExpenseCostCategory } from "../utils/directCostCategoryHelper.js";
 import { attachExpenseCostCategoryPayload, checkDirectCostsV2SchemaStatus, readExpenseCostCategory } from "./directCostsV2SchemaStatus.js";
 import { resolveDefaultExpenseCategoryForTenant, stepWave10BillJobBudgetPatch_ } from "./directCostsV2JobReadWriteHelpers.js";
-import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "./nativeMasterComparisonService.js";
 import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
@@ -124,9 +124,10 @@ export async function loadSupplierBillAllocationContext({
   if (!sbCtx?.clientId) throw new Error("Client workspace could not be resolved.");
   const cid = sbCtx.clientId;
 
-  const [status, tki, outgRes] = await Promise.all([
+  const [status, tki, dcV2St, outgRes] = await Promise.all([
     checkApPhase1SchemaStatus({ supabase }),
     loadTenantKeyInfo(cid, { supabase }).catch(() => null),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobExpensesReady: false })),
     fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_outgoing_items")
@@ -138,6 +139,8 @@ export async function loadSupplierBillAllocationContext({
         .range(from, to)
     ),
   ]);
+  const dcCfg = resolveDirectCostsSettings(tki || {});
+  const defaultCostCategory = resolveDefaultExpenseCategoryForTenant(tki);
 
   const allOutg = Array.isArray(outgRes?.data) ? outgRes.data : [];
   const contractors = allOutg
@@ -184,11 +187,38 @@ export async function loadSupplierBillAllocationContext({
     }
   }
 
+  if (existingAllocations.length > 0) {
+    const jobExpIds = Array.from(
+      new Set(existingAllocations.map((a) => a?.job_expense_id).filter(Boolean).map(String))
+    );
+    if (jobExpIds.length > 0) {
+      const jeCols = dcV2St?.jobExpensesReady
+        ? "id, job_id, cost_category, field_notes"
+        : "id, job_id, field_notes";
+      const { data: jeRows } = await supabase
+        .from("pulse_job_expenses")
+        .select(jeCols)
+        .eq("client_id", cid)
+        .in("id", jobExpIds);
+      const jeById = new Map((Array.isArray(jeRows) ? jeRows : []).map((je) => [String(je.id), je]));
+      existingAllocations = existingAllocations.map((a) => {
+        const je = a?.job_expense_id ? jeById.get(String(a.job_expense_id)) : null;
+        if (!je) return a;
+        const jobId = je.job_id ? String(je.job_id) : "";
+        const costCategory = readExpenseCostCategory(je, defaultCostCategory);
+        return { ...a, job_id: jobId, jobId, cost_category: costCategory, costCategory };
+      });
+    }
+  }
+
   return {
     success: true,
     contractors,
     overheadCategories,
     existingAllocations,
+    useDirectContractorCosts: Boolean(dcCfg.useDirectContractorCosts),
+    useDirectPassthroughCosts: Boolean(dcCfg.useDirectPassthroughCosts),
+    defaultCostCategory,
     schemaReady: status.allocationsTableReady,
   };
 }
@@ -247,7 +277,7 @@ export async function allocateSupplierBillAcrossTargets({
   if (accountingDirectCostId) {
     const { data, error } = await supabase
       .from("accounting_direct_costs")
-      .select("id, client_id, external_id, supplier_name, description, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_rate, bill_details")
+      .select("id, client_id, external_id, supplier_name, description, account_name, account_code, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_rate, bill_details")
       .eq("client_id", cid)
       .eq("id", accountingDirectCostId)
       .maybeSingle();
@@ -256,7 +286,7 @@ export async function allocateSupplierBillAcrossTargets({
   } else if (externalAppId) {
     const { data, error } = await supabase
       .from("accounting_direct_costs")
-      .select("id, client_id, external_id, supplier_name, description, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_rate, bill_details")
+      .select("id, client_id, external_id, supplier_name, description, account_name, account_code, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_rate, bill_details")
       .eq("client_id", cid)
       .eq("external_id", String(externalAppId).trim())
       .limit(1);

@@ -3005,9 +3005,9 @@ export default function ScenariosView({
                   Likelihood
                 </th>
 
-                {/* Column 9: Revenue */}
+                {/* Column 9: Income / Revenue */}
                 <th style={{ padding: "10px 12px", borderBottom: "1px solid #cbd5e1", textAlign: "right", fontWeight: 600 }}>
-                  Revenue
+                  {isIncomeMode ? "Income" : "Revenue"}
                 </th>
 
                 {/* Column 10: Direct / Pass-through costs */}

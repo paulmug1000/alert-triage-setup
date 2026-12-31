@@ -485,19 +485,39 @@ export function NBEntryEditModal({
 export function NBDirectCostPctModal({
   isOpen,
   currentPct = "0%",
+  currentContractorPct = undefined,
+  currentPassthroughPct = undefined,
+  useDirectContractorCosts = true,
+  useDirectPassthroughCosts = false,
   dcTerm = "direct costs",
   saving = false,
   onSave,
   onClose,
 }) {
+  const hasBothBuckets = Boolean(useDirectContractorCosts && useDirectPassthroughCosts);
+  const isPassThroughOnly = Boolean(!useDirectContractorCosts && useDirectPassthroughCosts);
+  const isContractorOnly = Boolean(useDirectContractorCosts && !useDirectPassthroughCosts);
+
   const [draft, setDraft] = useState("0");
+  const [contrDraft, setContrDraft] = useState("0");
+  const [ptDraft, setPtDraft] = useState("0");
 
   useEffect(() => {
     if (isOpen) {
-      const n = parseFloat(String(currentPct || "0").replace(/[^0-9.]/g, ""));
-      setDraft(Number.isFinite(n) ? String(n) : "0");
+      const parseNum = (raw) => {
+        const n = parseFloat(String(raw ?? "0").replace(/[^0-9.]/g, ""));
+        return Number.isFinite(n) ? String(n) : "0";
+      };
+      if (hasBothBuckets) {
+        setContrDraft(parseNum(currentContractorPct));
+        setPtDraft(parseNum(currentPassthroughPct));
+      } else if (isPassThroughOnly) {
+        setDraft(parseNum(currentPassthroughPct ?? currentPct));
+      } else {
+        setDraft(parseNum(currentContractorPct ?? currentPct));
+      }
     }
-  }, [isOpen, currentPct]);
+  }, [isOpen, currentPct, currentContractorPct, currentPassthroughPct, hasBothBuckets, isPassThroughOnly]);
 
   useModalEscape(Boolean(isOpen), () => {
     if (!saving) onClose?.();
@@ -505,14 +525,59 @@ export function NBDirectCostPctModal({
 
   if (!isOpen) return null;
 
-  const normalizedDraftNum = Math.min(100, Math.max(0, parseFloat(String(draft || "0").replace(/[^0-9.]/g, "")) || 0));
-  const normalizedPctStr = `${Math.round(normalizedDraftNum * 100) / 100}%`;
+  const clampPct = (raw) => {
+    const n = parseFloat(String(raw || "0").replace(/[^0-9.]/g, "")) || 0;
+    return Math.round(Math.min(100, Math.max(0, n)) * 100) / 100;
+  };
+  const normalizedDraftNum = clampPct(draft);
+  const normalizedContrNum = clampPct(contrDraft);
+  const normalizedPtNum = clampPct(ptDraft);
+  const normalizedPctStr = hasBothBuckets
+    ? `${Math.round(Math.min(100, normalizedContrNum + normalizedPtNum) * 100) / 100}%`
+    : `${normalizedDraftNum}%`;
+
+  const modalTitle = hasBothBuckets
+    ? "Estimated direct costs on new business"
+    : isPassThroughOnly
+      ? "Direct pass-through costs (% of gross revenue)"
+      : isContractorOnly
+        ? "Direct contractor costs (% of revenue)"
+        : `Estimated ${dcTerm} on new business`;
+
+  const basisLabel = isPassThroughOnly ? "% of gross revenue" : "% of revenue";
+
+  const triggerSave = () => {
+    if (hasBothBuckets) {
+      const cStr = `${normalizedContrNum}%`;
+      const pStr = `${normalizedPtNum}%`;
+      onSave?.(normalizedPctStr, {
+        directContractorCostsPct: cStr,
+        directPassthroughCostsPct: pStr,
+      });
+      return;
+    }
+    if (isPassThroughOnly) {
+      onSave?.(normalizedPctStr, {
+        directContractorCostsPct: "0%",
+        directPassthroughCostsPct: normalizedPctStr,
+      });
+      return;
+    }
+    if (isContractorOnly) {
+      onSave?.(normalizedPctStr, {
+        directContractorCostsPct: normalizedPctStr,
+        directPassthroughCostsPct: "0%",
+      });
+      return;
+    }
+    onSave?.(normalizedPctStr);
+  };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Estimated ${dcTerm} on new business`}
+      aria-label={modalTitle}
       style={{
         position: "fixed",
         inset: 0,
@@ -532,80 +597,156 @@ export function NBDirectCostPctModal({
           borderRadius: "10px",
           padding: "20px 22px",
           width: "100%",
-          maxWidth: "420px",
+          maxWidth: "430px",
           boxShadow: "0 16px 32px rgba(0,0,0,0.22)",
           border: "1px solid #cbd5e1",
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <h3 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>
-          Estimated {dcTerm} on new business
+          {modalTitle}
         </h3>
         <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: 1.45 }}>
-          Choose a percentage of new business revenue to estimate {dcTerm} automatically, or set to <strong>0%</strong> to enter manual monthly amounts directly in the table.
+          {hasBothBuckets ? (
+            <>Set percentage assumptions for contractor and pass-through costs on new business, or leave both at <strong>0%</strong> to enter manual monthly amounts directly in the table.</>
+          ) : isPassThroughOnly ? (
+            <>Choose a percentage of new business gross revenue to estimate pass-through costs automatically, or set to <strong>0%</strong> to enter manual monthly amounts directly in the table.</>
+          ) : (
+            <>Choose a percentage of new business revenue to estimate {isContractorOnly ? "direct contractor costs" : dcTerm} automatically, or set to <strong>0%</strong> to enter manual monthly amounts directly in the table.</>
+          )}
         </p>
 
-        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "14px" }}>
-          {[
-            { pct: "0%", label: "0% (manual amounts)" },
-            { pct: "10%", label: "10%" },
-            { pct: "15%", label: "15%" },
-            { pct: "20%", label: "20%" },
-            { pct: "25%", label: "25%" },
-          ].map((preset) => {
-            const active = normalizedPctStr === preset.pct;
-            return (
-              <button
-                key={preset.pct}
-                type="button"
-                disabled={saving}
-                onClick={() => setDraft(preset.pct.replace("%", ""))}
-                style={{
-                  padding: "6px 10px",
-                  borderRadius: "6px",
-                  fontSize: "var(--pma-text-sm, 12px)",
-                  fontWeight: 600,
-                  border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
-                  background: active ? "#eff6ff" : "#ffffff",
-                  color: active ? "#0047AB" : "#334155",
-                  cursor: saving ? "not-allowed" : "pointer",
-                }}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
+        {hasBothBuckets ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginBottom: "18px" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
+              <span>Contractor costs %</span>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={contrDraft}
+                  onChange={(e) => setContrDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !saving) {
+                      e.preventDefault();
+                      triggerSave();
+                    }
+                  }}
+                  style={{
+                    width: "110px",
+                    padding: "8px 10px",
+                    fontSize: "var(--pma-text-input, 13px)",
+                    fontWeight: 600,
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    outline: "none",
+                  }}
+                />
+                <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#475569" }}>% of revenue</span>
+              </div>
+            </label>
 
-        <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
-          Custom percentage (0–100%)
-        </label>
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "18px" }}>
-          <input
-            type="number"
-            min="0"
-            max="100"
-            step="1"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !saving) {
-                e.preventDefault();
-                onSave?.(normalizedPctStr);
-              }
-            }}
-            style={{
-              width: "110px",
-              padding: "8px 10px",
-              fontSize: "var(--pma-text-input, 13px)",
-              fontWeight: 600,
-              borderRadius: "6px",
-              border: "1px solid #cbd5e1",
-              outline: "none",
-            }}
-          />
-          <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#475569" }}>% of new business revenue</span>
-        </div>
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
+              <span>Pass-through costs %</span>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={ptDraft}
+                  onChange={(e) => setPtDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !saving) {
+                      e.preventDefault();
+                      triggerSave();
+                    }
+                  }}
+                  style={{
+                    width: "110px",
+                    padding: "8px 10px",
+                    fontSize: "var(--pma-text-input, 13px)",
+                    fontWeight: 600,
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    outline: "none",
+                  }}
+                />
+                <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#475569" }}>% of gross revenue</span>
+              </div>
+            </label>
+
+            <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
+              Combined total: <strong>{normalizedPctStr}</strong> ({normalizedContrNum}% contractor + {normalizedPtNum}% pass-through)
+            </div>
+          </div>
+        ) : (
+          <>
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "14px" }}>
+              {[
+                { pct: "0%", label: "0% (manual amounts)" },
+                { pct: "10%", label: "10%" },
+                { pct: "15%", label: "15%" },
+                { pct: "20%", label: "20%" },
+                { pct: "25%", label: "25%" },
+              ].map((preset) => {
+                const active = normalizedPctStr === preset.pct;
+                return (
+                  <button
+                    key={preset.pct}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setDraft(preset.pct.replace("%", ""))}
+                    style={{
+                      padding: "6px 10px",
+                      borderRadius: "6px",
+                      fontSize: "var(--pma-text-sm, 12px)",
+                      fontWeight: 600,
+                      border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                      background: active ? "#eff6ff" : "#ffffff",
+                      color: active ? "#0047AB" : "#334155",
+                      cursor: saving ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
+              Custom percentage (0–100%)
+            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "18px" }}>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="0.1"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !saving) {
+                    e.preventDefault();
+                    triggerSave();
+                  }
+                }}
+                style={{
+                  width: "110px",
+                  padding: "8px 10px",
+                  fontSize: "var(--pma-text-input, 13px)",
+                  fontWeight: 600,
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  outline: "none",
+                }}
+              />
+              <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#475569" }}>{basisLabel}</span>
+            </div>
+          </>
+        )}
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
           <button
@@ -628,7 +769,7 @@ export function NBDirectCostPctModal({
           <button
             type="button"
             disabled={saving}
-            onClick={() => onSave?.(normalizedPctStr)}
+            onClick={triggerSave}
             style={{
               padding: "7px 16px",
               borderRadius: "6px",
@@ -643,7 +784,7 @@ export function NBDirectCostPctModal({
               gap: "6px",
             }}
           >
-            {saving ? <><Spinner size={12} color="#ffffff" /> Saving...</> : "Save percentage"}
+            {saving ? <><Spinner size={12} color="#ffffff" /> Saving...</> : hasBothBuckets ? "Save percentages" : "Save percentage"}
           </button>
         </div>
       </div>

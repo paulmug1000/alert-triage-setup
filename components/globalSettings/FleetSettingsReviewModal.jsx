@@ -11,11 +11,13 @@ export default function FleetSettingsReviewModal({
   stagedGroups = [],
   totalChanges = 0,
   hasRecalcChanges = false,
+  validationConflicts = [],
   saving = false,
   errorMsg = "",
   onClose,
   onConfirm,
 }) {
+  const hasConflicts = Array.isArray(validationConflicts) && validationConflicts.length > 0;
   useModalEscape(Boolean(isOpen), () => onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
     isSaving: Boolean(saving),
@@ -103,6 +105,30 @@ export default function FleetSettingsReviewModal({
         </div>
 
         <div style={{ padding: "16px 22px", overflowY: "auto", flex: 1 }}>
+          {hasConflicts && (
+            <div
+              style={{
+                background: "#FEE2E2",
+                border: "1px solid #FCA5A5",
+                color: "#991B1B",
+                borderRadius: "8px",
+                padding: "10px 14px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
+                marginBottom: "14px",
+                lineHeight: "1.45",
+              }}
+            >
+              <div style={{ fontWeight: "700", marginBottom: "4px" }}>
+                Cannot apply changes until conflicts are resolved:
+              </div>
+              <ul style={{ margin: 0, paddingLeft: "18px" }}>
+                {validationConflicts.map((c, idx) => (
+                  <li key={c.clientId || idx}>{c.message || String(c)}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {hasRecalcChanges && (
             <div
               style={{
@@ -167,8 +193,8 @@ export default function FleetSettingsReviewModal({
                 <div>
                   {group.diffs.map((diff) => {
                     const field = FLEET_SETTINGS_BY_ID[diff.settingId];
-                    const oldLabel = formatFleetSettingDisplayLabel(field, diff.oldValue);
-                    const newLabel = formatFleetSettingDisplayLabel(field, diff.newValue);
+                    const oldLabel = field?.optionLabels?.[diff.oldValue] ?? formatFleetSettingDisplayLabel(field, diff.oldValue);
+                    const newLabel = field?.optionLabels?.[diff.newValue] ?? formatFleetSettingDisplayLabel(field, diff.newValue);
                     return (
                       <div
                         key={diff.settingId}
@@ -250,17 +276,17 @@ export default function FleetSettingsReviewModal({
           </button>
           <button
             type="button"
-            disabled={saving || stagedGroups.length === 0}
+            disabled={saving || stagedGroups.length === 0 || hasConflicts}
             onClick={onConfirm}
             style={{
               padding: "8px 18px",
               borderRadius: "6px",
               border: "none",
-              background: saving ? "#94A3B8" : "#0066CC",
+              background: saving || hasConflicts ? "#94A3B8" : "#0066CC",
               color: "#FFFFFF",
               fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
-              cursor: saving ? "not-allowed" : "pointer",
+              cursor: saving || hasConflicts ? "not-allowed" : "pointer",
               display: "inline-flex",
               alignItems: "center",
               gap: "8px",

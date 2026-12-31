@@ -3403,11 +3403,13 @@ export default function PortalPage({
     keyData?.jobs?.directCostsMode ||
     directCostsData?.directCostsMode ||
     "Contractors";
+  const toBool = (v) => v === true || String(v || "").trim().toLowerCase() === "yes";
   const wave10DirectCostsActive = Boolean(
     payload?.clientInfo?.wave10DirectCostsActive ?? keyData?.customisation?.wave10DirectCostsActive
   );
-  const useDirectPassthroughFlag =
-    String(payload?.clientInfo?.useDirectPassthroughCosts ?? keyData?.customisation?.useDirectPassthroughCosts ?? "").toLowerCase() === "yes";
+  const useDirectPassthroughFlag = toBool(
+    payload?.clientInfo?.useDirectPassthroughCosts ?? keyData?.customisation?.useDirectPassthroughCosts
+  );
   const isPassThroughMode = wave10DirectCostsActive
     ? useDirectPassthroughFlag
     : Boolean(rawMode === "Income" || String(rawDirectCostsMode).toLowerCase().includes("pass"));

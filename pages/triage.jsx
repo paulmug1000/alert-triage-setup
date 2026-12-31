@@ -982,18 +982,13 @@ function TriageSystemContent({
         let changed = false;
         const next = prev.map(c => {
           const fromMap = allClientsMap[c.clientName];
-          if (
-            fromMap &&
-            ((!c.clientId && fromMap.clientId) ||
-              (fromMap.directCostsMode && fromMap.directCostsMode !== c.directCostsMode))
-          ) {
+          if (!fromMap) return c;
+          const w10 = typeof fromMap.wave10DirectCostsActive === "boolean" ? fromMap.wave10DirectCostsActive : c.wave10DirectCostsActive;
+          const uContr = typeof fromMap.useDirectContractorCosts === "boolean" ? fromMap.useDirectContractorCosts : c.useDirectContractorCosts;
+          const uPt = typeof fromMap.useDirectPassthroughCosts === "boolean" ? fromMap.useDirectPassthroughCosts : c.useDirectPassthroughCosts;
+          if ((!c.clientId && fromMap.clientId) || (fromMap.directCostsMode && fromMap.directCostsMode !== c.directCostsMode) || w10 !== c.wave10DirectCostsActive || uContr !== c.useDirectContractorCosts || uPt !== c.useDirectPassthroughCosts) {
             changed = true;
-            return {
-              ...fromMap,
-              ...c,
-              clientId: c.clientId || fromMap.clientId,
-              directCostsMode: fromMap.directCostsMode || c.directCostsMode,
-            };
+            return { ...fromMap, ...c, clientId: c.clientId || fromMap.clientId, directCostsMode: fromMap.directCostsMode || c.directCostsMode, wave10DirectCostsActive: w10, useDirectContractorCosts: uContr, useDirectPassthroughCosts: uPt };
           }
           return c;
         });
@@ -1901,14 +1896,14 @@ function TriageSystemContent({
     window.scrollTo(0, 0);
   }, []);
 
-  const isPassThroughFallbackToContractors = useMemo(() => {
-    const activePassThroughClient = managedClient || outgoingsInitialClient || editStickyClient;
-    const fullMatched = activePassThroughClient?.clientName
-      ? ((allOutgoingsClients || []).find(
-          (c) => c.clientName?.toLowerCase() === activePassThroughClient.clientName.toLowerCase()
-        ) || activePassThroughClient)
-      : null;
-    return Boolean(fullMatched && fullMatched.directCostsMode && fullMatched.directCostsMode !== "Pass-through");
+  const { isPassThroughFallbackToContractors, isContractorsFallbackToPassThrough } = useMemo(() => {
+    const active = managedClient || outgoingsInitialClient || editStickyClient;
+    const c = active?.clientName ? ((allOutgoingsClients || []).find((x) => x.clientName?.toLowerCase() === active.clientName.toLowerCase()) || active) : null;
+    if (!c) return { isPassThroughFallbackToContractors: false, isContractorsFallbackToPassThrough: false };
+    const allowPt = c.wave10DirectCostsActive ? Boolean(c.useDirectPassthroughCosts) : (c.directCostsMode || "Contractors") === "Pass-through";
+    const allowContr = c.wave10DirectCostsActive ? Boolean(c.useDirectContractorCosts) : (c.directCostsMode || "Contractors") !== "Pass-through";
+    const hasMeta = Boolean(c.wave10DirectCostsActive || c.directCostsMode);
+    return { isPassThroughFallbackToContractors: hasMeta && !allowPt && allowContr, isContractorsFallbackToPassThrough: hasMeta && !allowContr && allowPt };
   }, [managedClient, outgoingsInitialClient, editStickyClient, allOutgoingsClients]);
 
   const singleAssignedName =
@@ -2340,6 +2335,9 @@ function TriageSystemContent({
 
     // ── OUTGOINGS / CONTRACTORS SCREEN ──────────────────────────────────────────
     if (activeNav === "outgoings") {
+      if (isContractorsFallbackToPassThrough) {
+        return <OutgoingsView key="passthrough-fallback" screenMode="passthrough" allOutgoingsClients={allOutgoingsClients} styles={styles} withModal={withModal} isAdmin={isAdmin} managedClient={managedClient} onClearManagedClient={handleClearManagedClient} initialClient={outgoingsInitialClient || editStickyClient} onSelectClient={(c) => { setEditStickyClient(c); if (!c) setOutgoingsInitialClient(null); }} />;
+      }
       return (
         <OutgoingsView
           key="contractors"

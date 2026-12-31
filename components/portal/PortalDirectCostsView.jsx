@@ -1268,7 +1268,9 @@ export default function PortalDirectCostsView({
         <div className="portal-filter-pills" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           {[
             { id: "all", label: `All (${filterCounts.all})` },
-            { id: "none", label: `None (${filterCounts.none})` },
+            ...(filterCounts.none > 0 || filterType === "none"
+              ? [{ id: "none", label: `Not received (${filterCounts.none})` }]
+              : []),
             { id: "received", label: `Received (${filterCounts.received})` },
             { id: "partPaid", label: `Part-paid (${filterCounts.partPaid})` },
             { id: "paid", label: `Paid (${filterCounts.paid})` },
@@ -2022,7 +2024,7 @@ export default function PortalDirectCostsView({
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {it.status}
+                            {it.status === "None" ? "Not received" : it.status}
                           </span>
                           {it.isOverdue && (
                             <span
@@ -2292,7 +2294,7 @@ export default function PortalDirectCostsView({
                             whiteSpace: "nowrap",
                           }}
                         >
-                          {it.status}
+                          {it.status === "None" ? "Not received" : it.status}
                         </span>
                         {it.isOverdue && (
                           <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap" }}>

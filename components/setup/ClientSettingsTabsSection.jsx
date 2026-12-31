@@ -580,8 +580,14 @@ export function ClientSettingsTabsSection({ ctx }) {
                               customisation: {
                                 ...prev.customisation,
                                 revenueFocus: nextFocus,
-                                directCostsMode: nextFocus === "Income" ? "Pass-through" : (prev.customisation?.directCostsMode || "Contractors")
-                              }
+                                directCostsMode: nextFocus === "Income" ? "Pass-through" : (prev.customisation?.directCostsMode || "Contractors"),
+                                ...(nextFocus === "Income"
+                                  ? { useDirectContractorCosts: "No", jobCostingPct: 0 }
+                                  : {})
+                              },
+                              ...(nextFocus === "Income"
+                                ? { jobs: { ...prev.jobs, jobCostingPct: 0 } }
+                                : {})
                             }));
                           }}
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
@@ -593,13 +599,16 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {renderCellRef("KeyInfo!B15")}
                       </div>
 
-                      <div data-setting-id="setting-main-directCostsMode" style={settingHighlightStyle("setting-main-directCostsMode")}>
-                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                          <span>Direct costs considered as</span>
-                          {renderAdminNote("main.directCostsMode")}
-                        </label>
+                      <div
+                        data-setting-id="setting-main-directCostsMode"
+                        style={{
+                          ...settingHighlightStyle("setting-main-directCostsMode"),
+                          ...(settings.customisation?.wave10DirectCostsActive ? { gridColumn: "1 / -1" } : {})
+                        }}
+                      >
                         {settings.customisation?.wave10DirectCostsActive ? (
                           <DirectCostsSettingsFields
+                            revenueOrIncomeMode={settings.customisation?.revenueFocus || "Revenue"}
                             useDirectContractorCosts={settings.customisation?.useDirectContractorCosts || "No"}
                             useDirectPassthroughCosts={settings.customisation?.useDirectPassthroughCosts || "No"}
                             jobCostingPct={settings.customisation?.jobCostingPct ?? settings.jobs?.jobCostingPct ?? 0}
@@ -614,6 +623,10 @@ export function ClientSettingsTabsSection({ ctx }) {
                           />
                         ) : (
                         <>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>Direct costs considered as</span>
+                          {renderAdminNote("main.directCostsMode")}
+                        </label>
                         <select
                           value={(settings.customisation?.revenueFocus || "Revenue") === "Income" ? "Pass-through" : (settings.customisation?.directCostsMode || "Contractors")}
                           disabled={(settings.customisation?.revenueFocus || "Revenue") === "Income"}
@@ -744,6 +757,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {renderCellRef("KeyInfo!F13")}
                       </div>
 
+                      {!settings.customisation?.wave10DirectCostsActive && (
+                      <>
                       <div data-setting-id="setting-main-jobCostingStyle" style={settingHighlightStyle("setting-main-jobCostingStyle")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Job table style</span>
@@ -801,6 +816,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                             {renderCellRef("KeyInfo!D13")}
                           </div>
                         </>
+                      )}
+                      </>
                       )}
                     </div>
                   </div>
@@ -2235,9 +2252,17 @@ export function ClientSettingsTabsSection({ ctx }) {
                           {renderAdminNote("accounting.manualCategoryTracking")}
                         </h4>
                         <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
-                          {((settings.customisation?.revenueFocus || "Revenue") === "Income" || settings.customisation?.directCostsMode === "Pass-through")
-                            ? "Select categories from your Chart of Accounts to track contractors and other pass-through outgoings."
-                            : "Select categories from your Chart of Accounts to track contractor outgoings."}
+                          {(() => {
+                            const w10 = Boolean(settings.customisation?.wave10DirectCostsActive);
+                            const showContr = !w10 || settings.customisation?.useDirectContractorCosts === "Yes";
+                            const showPt = w10
+                              ? settings.customisation?.useDirectPassthroughCosts === "Yes"
+                              : ((settings.customisation?.revenueFocus || "Revenue") === "Income" || settings.customisation?.directCostsMode === "Pass-through");
+                            if (showContr && showPt) return "Select categories from your Chart of Accounts to track contractors and other pass-through outgoings.";
+                            if (showPt) return "Select categories from your Chart of Accounts to track other pass-through outgoings.";
+                            if (showContr) return "Select categories from your Chart of Accounts to track contractor outgoings.";
+                            return "Enable direct contractor or pass-through costs in main settings to map manual tracking categories.";
+                          })()}
                         </p>
                       </div>
 

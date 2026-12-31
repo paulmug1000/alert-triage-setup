@@ -14,7 +14,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { checkStage5SchemaStatus } from "./stage5SchemaStatus.js";
 import { checkStage7SchemaStatus } from "./stage7SchemaStatus.js";
 import { normalizeOutgoingPeriodTransactionEntry } from "./stage3SchemaStatus.js";
@@ -1117,6 +1117,9 @@ export function buildPortalHomeAndPerformanceFromSeries({
     if (sc) return String(sc);
     return CANONICAL_DASHBOARD_LABELS[r0 + 1] || "";
   });
+  if (mode === "Income" && String(baseLabels[2] || "").trim().toLowerCase() === "revenue") {
+    baseLabels[2] = "Income";
+  }
 
   // Detect NBtoFind across Year0 + all fyCount years (Dashboard R6 = index 5)
   let nbRowIdx0 = 5;
@@ -1235,7 +1238,10 @@ export function buildPortalHomeAndPerformanceFromSeries({
       rows.push({ rowIndex: i + 1, label, value: val });
     }
 
-    const revTopic = String(rows[2]?.label || (mode === "Income" ? "income" : "revenue")).trim().toLowerCase() || "revenue";
+    const revTopic =
+      mode === "Income"
+        ? "income"
+        : String(rows[2]?.label || "revenue").trim().toLowerCase() || "revenue";
     const revText = rows[8]?.value || zeroCcy;
     const gpText = rows[17]?.value || zeroCcy;
     const gpPctText = rows[19]?.value || "0%";
@@ -1367,6 +1373,15 @@ export function buildPortalHomeAndPerformanceFromSeries({
     }
   }
 
+  const dcSettings = resolveDirectCostsSettings(
+    series?.tenantKeyInfo || {
+      revenue_or_income_mode: mode,
+      direct_costs_mode: rawDirectCostsMode || directCostsMode,
+      job_costing_style: jobCostingStyle,
+      standard_charge_out_rate: standardChargeOutRate,
+      contractor_day_rate: contractorDayRate,
+    }
+  );
   const nowIso = new Date().toISOString();
   const payload = {
     _horizonV: 2,
@@ -1384,6 +1399,10 @@ export function buildPortalHomeAndPerformanceFromSeries({
     hasNBToFindMenu,
     mode,
     directCostsMode,
+    wave10DirectCostsActive: dcSettings.wave10Active,
+    useDirectContractorCosts: dcSettings.useDirectContractorCosts,
+    useDirectPassthroughCosts: dcSettings.useDirectPassthroughCosts,
+    jobCostingPct: dcSettings.jobCostingPct,
     isJobCosting,
     jobCostingStyle,
     standardChargeOutRate,
@@ -1408,6 +1427,10 @@ export function buildPortalHomeAndPerformanceFromSeries({
       hasNBToFindMenu,
       mode,
       directCostsMode,
+      wave10DirectCostsActive: dcSettings.wave10Active,
+      useDirectContractorCosts: dcSettings.useDirectContractorCosts,
+      useDirectPassthroughCosts: dcSettings.useDirectPassthroughCosts,
+      jobCostingPct: dcSettings.jobCostingPct,
       isJobCosting,
       jobCostingStyle,
       standardChargeOutRate,
@@ -1930,6 +1953,9 @@ export function buildPortalBudgetPayloadFromSeries({
     );
     return row;
   });
+  if (mode.toLowerCase() === "income" && String(rawVals[2]?.[0] || "").trim().toLowerCase() === "revenue") {
+    rawVals[2][0] = "Income";
+  }
   const mathVals = Array.from({ length: NUM_BUDGET_ROWS }, (_, r0) => {
     const row = new Array(totalCols).fill("");
     row[0] = rawVals[r0][0];

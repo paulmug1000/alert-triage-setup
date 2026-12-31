@@ -125,6 +125,8 @@ export default function RetainerLifecycleSection({
   const [editingYm, setEditingYm] = useState("");
   const [editRev, setEditRev] = useState("");
   const [editDc, setEditDc] = useState("");
+  const [editRevCleared, setEditRevCleared] = useState(false);
+  const [editDcCleared, setEditDcCleared] = useState(false);
   const [bookingOptions, setBookingOptions] = useState({});
 
   // Inline split retainer panel state
@@ -440,17 +442,49 @@ export default function RetainerLifecycleSection({
   const handleSaveOverride = async (period) => {
     const isRevLinked = Boolean(period.externalLinks?.revenue?.linked);
     const isDcLinked = Boolean(period.externalLinks?.directCosts?.linked);
-    const ok = await runAction({
-      action: "set_period_override",
-      periodYm: period.periodYm,
-      monthlyRevenue: isRevLinked || editRev === "" ? null : Number(editRev),
-      monthlyDirectCosts: isDcLinked || editDc === "" ? null : Number(editDc),
-      resetToTier: false,
-    });
+    const hasRevInput = !isRevLinked && editRev.trim() !== "";
+    const hasDcInput = !isDcLinked && editDc.trim() !== "";
+    const clearedRev = !isRevLinked && editRevCleared;
+    const clearedDc = !isDcLinked && editDcCleared;
+    if (!hasRevInput && !hasDcInput && !clearedRev && !clearedDc) {
+      setEditingYm("");
+      setEditRevCleared(false);
+      setEditDcCleared(false);
+      return;
+    }
+    let ok = false;
+    if (clearedRev || clearedDc) {
+      const keepRev = clearedRev ? null : (hasRevInput ? Number(editRev) : null);
+      const keepDc = clearedDc ? null : (hasDcInput ? Number(editDc) : null);
+      ok = await runAction({
+        action: "set_period_override",
+        periodYm: period.periodYm,
+        resetToTier: true,
+      });
+      if (ok && (keepRev !== null || keepDc !== null)) {
+        ok = await runAction({
+          action: "set_period_override",
+          periodYm: period.periodYm,
+          monthlyRevenue: keepRev,
+          monthlyDirectCosts: keepDc,
+          resetToTier: false,
+        });
+      }
+    } else {
+      ok = await runAction({
+        action: "set_period_override",
+        periodYm: period.periodYm,
+        monthlyRevenue: hasRevInput ? Number(editRev) : null,
+        monthlyDirectCosts: hasDcInput ? Number(editDc) : null,
+        resetToTier: false,
+      });
+    }
     if (ok) {
       setEditingYm("");
       setEditRev("");
       setEditDc("");
+      setEditRevCleared(false);
+      setEditDcCleared(false);
     }
   };
 
@@ -948,7 +982,7 @@ export default function RetainerLifecycleSection({
                         (Number(p.billingIntervalMonths) || 1) === 1 &&
                         p.hasRealInvoice &&
                         Number(p.actualInvoicedNet) > 0.005 &&
-                        Math.abs(Number(p.actualInvoicedNet) - Number(isEditing ? editRev : p.monthlyRevenue)) > 0.005
+                        Math.abs(Number(p.actualInvoicedNet) - Number(isEditing && editRev.trim() !== "" ? editRev : p.monthlyRevenue)) > 0.005
                     );
                     const canMatchBilled = Boolean(
                       !isPipeline &&
@@ -959,7 +993,7 @@ export default function RetainerLifecycleSection({
                         p.periodStatus !== "paused" &&
                         p.hasRealDirectCosts &&
                         Number(p.actualDirectCosts) > 0.005 &&
-                        Math.abs(Number(p.actualDirectCosts) - Number(isEditing ? editDc : p.monthlyDirectCosts)) > 0.005
+                        Math.abs(Number(p.actualDirectCosts) - Number(isEditing && editDc.trim() !== "" ? editDc : p.monthlyDirectCosts)) > 0.005
                     );
                     const matchPillStyle = {
                       padding: "2px 7px",
@@ -991,7 +1025,12 @@ export default function RetainerLifecycleSection({
                                 readOnly={isRevLinked}
                                 title={isRevLinked ? "Synced with linked source" : undefined}
                                 value={editRev}
-                                onChange={(e) => setEditRev(e.target.value)}
+                                placeholder={String(p.monthlyRevenue ?? 0)}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setEditRev(v);
+                                  setEditRevCleared(Boolean(p.revenueOverridden && v.trim() === ""));
+                                }}
                                 style={{
                                   ...inputStyle,
                                   width: "96px",
@@ -1035,7 +1074,7 @@ export default function RetainerLifecycleSection({
                                 title={`Set recognised fee to match ${fmtMoney(p.actualInvoicedNet, currencySymbol, thousandsSeparator)} net invoiced`}
                                 onClick={() =>
                                   isEditing
-                                    ? setEditRev(String(p.actualInvoicedNet))
+                                    ? (setEditRev(String(p.actualInvoicedNet)), setEditRevCleared(false))
                                     : runAction({
                                         action: "set_period_override",
                                         periodYm: p.periodYm,
@@ -1062,7 +1101,12 @@ export default function RetainerLifecycleSection({
                                 readOnly={isDcLinked}
                                 title={isDcLinked ? "Synced with linked source" : undefined}
                                 value={editDc}
-                                onChange={(e) => setEditDc(e.target.value)}
+                                placeholder={String(p.monthlyDirectCosts ?? 0)}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setEditDc(v);
+                                  setEditDcCleared(Boolean(p.directCostOverridden && v.trim() === ""));
+                                }}
                                 style={{
                                   ...inputStyle,
                                   width: "96px",
@@ -1106,7 +1150,7 @@ export default function RetainerLifecycleSection({
                                 title={`Set direct cost budget to match ${fmtMoney(p.actualDirectCosts, currencySymbol, thousandsSeparator)} in attached bills`}
                                 onClick={() =>
                                   isEditing
-                                    ? setEditDc(String(p.actualDirectCosts))
+                                    ? (setEditDc(String(p.actualDirectCosts)), setEditDcCleared(false))
                                     : runAction({
                                         action: "set_period_override",
                                         periodYm: p.periodYm,
@@ -1132,7 +1176,7 @@ export default function RetainerLifecycleSection({
                                 <button type="button" disabled={saving} onClick={() => handleSaveOverride(p)} style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, cursor: "pointer" }}>
                                   Save
                                 </button>
-                                <button type="button" onClick={() => setEditingYm("")} style={{ border: "none", background: "transparent", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)", cursor: "pointer" }}>
+                                <button type="button" onClick={() => { setEditingYm(""); setEditRevCleared(false); setEditDcCleared(false); }} style={{ border: "none", background: "transparent", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)", cursor: "pointer" }}>
                                   Cancel
                                 </button>
                               </span>
@@ -1143,8 +1187,10 @@ export default function RetainerLifecycleSection({
                                     type="button"
                                     onClick={() => {
                                       setEditingYm(p.periodYm);
-                                      setEditRev(String(p.monthlyRevenue ?? 0));
-                                      setEditDc(String(p.monthlyDirectCosts ?? 0));
+                                      setEditRev(p.revenueOverridden ? String(p.monthlyRevenue ?? 0) : "");
+                                      setEditDc(p.directCostOverridden ? String(p.monthlyDirectCosts ?? 0) : "");
+                                      setEditRevCleared(false);
+                                      setEditDcCleared(false);
                                     }}
                                     style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: "pointer" }}
                                   >

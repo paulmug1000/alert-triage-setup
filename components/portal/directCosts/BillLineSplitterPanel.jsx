@@ -1,19 +1,22 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../../Spinner";
 import { toast } from "../../../utils/toastManager";
-import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
+import { sanitizeSpreadsheetTerms, stripCurrency } from "../../../utils/helpers";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-function createEmptyLeg(billNet, billVatApp = "Yes") {
+const fmtAmt2 = (n) => ROUND2(Number(n) || 0).toFixed(2);
+
+function createEmptyLeg(billNet, billVatApp = "Yes", defaultCostCategory = "contractor") {
   return {
     localId: `leg_${Math.random().toString(36).slice(2, 10)}`,
     targetDomain: "job_expense",
     jobUuid: "",
     outgoingItemUuid: "",
     periodYm: new Date().toISOString().slice(0, 7),
-    netAmount: billNet > 0 ? String(billNet) : "",
+    netAmount: billNet > 0 ? fmtAmt2(billNet) : "",
     vatApplicable: billVatApp,
+    costCategory: defaultCostCategory === "passthrough" ? "passthrough" : "contractor",
     description: "",
     accountingLineIds: [],
     addToOverheadForecast: false,
@@ -38,6 +41,9 @@ export default function BillLineSplitterPanel({
   const [loadingCtx, setLoadingCtx] = useState(false);
   const [contractors, setContractors] = useState([]);
   const [overheadCategories, setOverheadCategories] = useState([]);
+  const [useDirectContractorCosts, setUseDirectContractorCosts] = useState(true);
+  const [useDirectPassthroughCosts, setUseDirectPassthroughCosts] = useState(false);
+  const [defaultCostCategory, setDefaultCostCategory] = useState("contractor");
   const [legs, setLegs] = useState([]);
   const [replaceExisting, setReplaceExisting] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -67,19 +73,27 @@ export default function BillLineSplitterPanel({
         const { billLines: initLines, netTotal: initNetTotal, billVatApplicable: initVat } = initDefaultsRef.current;
         setContractors(Array.isArray(json.contractors) ? json.contractors : []);
         setOverheadCategories(Array.isArray(json.overheadCategories) ? json.overheadCategories : []);
+        const nextUseContr = json.useDirectContractorCosts !== undefined ? Boolean(json.useDirectContractorCosts) : true;
+        const nextUsePt = Boolean(json.useDirectPassthroughCosts);
+        const nextDefaultCat = json.defaultCostCategory === "passthrough" ? "passthrough" : (nextUseContr ? "contractor" : nextUsePt ? "passthrough" : "contractor");
+        setUseDirectContractorCosts(nextUseContr);
+        setUseDirectPassthroughCosts(nextUsePt);
+        setDefaultCostCategory(nextDefaultCat);
         const existingAllocs = Array.isArray(json.existingAllocations) ? json.existingAllocations : [];
         if (existingAllocs.length > 0) {
           setLegs(
             existingAllocs.map((a, idx) => {
               const targetDomain = String(a.target_domain || "outgoing_overhead");
+              const rawCat = String(a.costCategory || a.cost_category || nextDefaultCat).trim().toLowerCase();
               return {
                 localId: a.id ? `alloc_${a.id}` : `alloc_${idx}`,
                 targetDomain,
-                jobUuid: targetDomain === "job_expense" ? String(a.job_id || "") : "",
+                jobUuid: targetDomain === "job_expense" ? String(a.jobId || a.job_id || "") : "",
                 outgoingItemUuid: targetDomain !== "job_expense" ? String(a.outgoing_item_id || "") : "",
                 periodYm: String(a.period_ym || new Date().toISOString().slice(0, 7)).slice(0, 7),
-                netAmount: String(ROUND2(Number(a.net_amount) || 0)),
+                netAmount: fmtAmt2(a.net_amount),
                 vatApplicable: a.vat_applicable || (Math.abs(Number(a.vat_amount) || 0) > 0.005 ? "Yes" : "No"),
+                costCategory: rawCat === "passthrough" ? "passthrough" : "contractor",
                 description: String(a.description || "").slice(0, 140),
                 accountingLineIds: Array.isArray(a.accounting_line_ids) ? a.accounting_line_ids.map(String) : [],
                 addToOverheadForecast: false,
@@ -94,17 +108,19 @@ export default function BillLineSplitterPanel({
               jobUuid: "",
               outgoingItemUuid: "",
               periodYm: new Date().toISOString().slice(0, 7),
-              netAmount: String(ROUND2(Number(li.amountGbp ?? li.amount ?? 0))),
+              netAmount: fmtAmt2(li.amountGbp ?? li.amount ?? 0),
               vatApplicable: Math.abs(Number(li.taxAmountGbp ?? li.taxAmount ?? 0)) > 0.005 ? "Yes" : "No",
+              costCategory: nextDefaultCat,
               description: String(li.description || "").slice(0, 140),
               accountingLineIds: li.lineId ? [String(li.lineId)] : [],
               addToOverheadForecast: false,
             }))
           );
         } else {
+          const half = ROUND2(initNetTotal / 2);
           setLegs([
-            createEmptyLeg(ROUND2(initNetTotal / 2), initVat),
-            createEmptyLeg(ROUND2(initNetTotal - ROUND2(initNetTotal / 2)), initVat),
+            createEmptyLeg(half, initVat, nextDefaultCat),
+            createEmptyLeg(ROUND2(initNetTotal - half), initVat, nextDefaultCat),
           ]);
         }
       })
@@ -153,6 +169,7 @@ export default function BillLineSplitterPanel({
         periodYm: l.periodYm,
         netAmount: parseFloat(String(l.netAmount || "0")) || 0,
         vatApplicable: l.vatApplicable,
+        ...(l.targetDomain === "job_expense" ? { costCategory: l.costCategory || defaultCostCategory } : {}),
         description: l.description,
         accountingLineIds: l.accountingLineIds || [],
         addToOverheadForecast: Boolean(l.addToOverheadForecast),
@@ -255,18 +272,31 @@ export default function BillLineSplitterPanel({
                     </select>
 
                     {leg.targetDomain === "job_expense" && (
-                      <select
-                        value={leg.jobUuid}
-                        onChange={(e) => updateLeg(leg.localId, { jobUuid: e.target.value })}
-                        style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 180px" }}
-                      >
-                        <option value="">Select job...</option>
-                        {confirmedJobs.map((j) => (
-                          <option key={j.jobUuid || j.id} value={j.jobUuid || j.id}>
-                            {j.client} — {j.jobName}
-                          </option>
-                        ))}
-                      </select>
+                      <>
+                        <select
+                          value={leg.jobUuid}
+                          onChange={(e) => updateLeg(leg.localId, { jobUuid: e.target.value })}
+                          style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 180px" }}
+                        >
+                          <option value="">Select job...</option>
+                          {confirmedJobs.map((j) => (
+                            <option key={j.jobUuid || j.id} value={j.jobUuid || j.id}>
+                              {j.client} — {j.jobName}
+                            </option>
+                          ))}
+                        </select>
+                        {useDirectContractorCosts && useDirectPassthroughCosts && (
+                          <select
+                            aria-label="Category"
+                            value={leg.costCategory || defaultCostCategory}
+                            onChange={(e) => updateLeg(leg.localId, { costCategory: e.target.value })}
+                            style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
+                          >
+                            <option value="contractor">Contractor</option>
+                            <option value="passthrough">Pass-through</option>
+                          </select>
+                        )}
+                      </>
                     )}
 
                     {leg.targetDomain === "contractor_entry" && (
@@ -312,10 +342,16 @@ export default function BillLineSplitterPanel({
                     )}
 
                     <input
-                      type="number"
-                      step="0.01"
+                      type="text"
+                      inputMode="decimal"
                       value={leg.netAmount}
                       onChange={(e) => updateLeg(leg.localId, { netAmount: e.target.value })}
+                      onBlur={(e) => {
+                        const raw = stripCurrency(e.target.value);
+                        if (!raw) return;
+                        const num = parseFloat(raw);
+                        if (Number.isFinite(num)) updateLeg(leg.localId, { netAmount: fmtAmt2(num) });
+                      }}
                       placeholder="Net amount"
                       style={{ width: "100px", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
                     />
@@ -342,7 +378,7 @@ export default function BillLineSplitterPanel({
               <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
                 <button
                   type="button"
-                  onClick={() => setLegs((prev) => [...prev, createEmptyLeg(Math.max(0, remainder), billVatApplicable)])}
+                  onClick={() => setLegs((prev) => [...prev, createEmptyLeg(Math.max(0, remainder), billVatApplicable, defaultCostCategory)])}
                   style={{ border: "1px dashed #94a3b8", background: "#fff", color: "#334155", borderRadius: "6px", padding: "4px 9px", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
                 >
                   + Add leg

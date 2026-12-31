@@ -1081,9 +1081,7 @@ export default function OnboardingChecklistView({
               handleAutoCompleteTask("p3_chart_of_accounts");
               setFeedback({
                 type: "success",
-                message: isUserAdmin
-                  ? "Manual tracking categories saved to Master Sheet KeyInfo!AT4:AT40."
-                  : "Manual tracking categories saved."
+                message: "Manual tracking categories saved."
               });
               onClientsChanged?.();
             }}

@@ -117,34 +117,62 @@ export function computeWave10LockedContractorFromExpenses(exps, job, tenantKeyIn
   };
 }
 
+function stripFormulaCell_(v) {
+  if (v === null || v === undefined) return "";
+  const s = String(v).trim();
+  return s.startsWith("=") ? "" : s;
+}
+
 /**
  * Extracts Wave 10 dual direct cost UI fields for `relationalJobReadService.js`.
  */
 export function extractWave10JobModalFieldsFromRelJob(relJob, cells = [], tenantKeyInfo = null) {
   if (!isWave10DirectCostsV2Active(tenantKeyInfo)) return {};
   const dcCfg = resolveDirectCostsSettings(tenantKeyInfo);
+  const optOut = readJobCostingOptOut(relJob);
   const contractorRaw =
     relJob?.jc_contractor_costs !== null && relJob?.jc_contractor_costs !== undefined
       ? String(relJob.jc_contractor_costs)
       : cells[10] !== undefined
-        ? String(cells[10]).trim()
+        ? stripFormulaCell_(cells[10])
         : "";
   const externalRaw =
     relJob?.jc_external_costs !== null && relJob?.jc_external_costs !== undefined
       ? String(relJob.jc_external_costs)
       : cells[16] !== undefined
-        ? String(cells[16]).trim()
+        ? stripFormulaCell_(cells[16])
         : "";
+  const dcFallback = {};
+  if (
+    !optOut &&
+    dcCfg.useDirectContractorCosts &&
+    dcCfg.jobCostingPct > 0 &&
+    (relJob?.jc_contractor_costs === null || relJob?.jc_contractor_costs === undefined)
+  ) {
+    const revParsed = Number(String(relJob?.revenue ?? stripFormulaCell_(cells[32])).replace(/[^0-9.-]+/g, ""));
+    const revNum = Number.isFinite(revParsed) ? revParsed : 0;
+    const extNum = dcCfg.useDirectPassthroughCosts
+      ? (Number(relJob?.jc_external_costs ?? (externalRaw || 0)) || 0)
+      : 0;
+    const autoDirectCosts = ROUND2(Math.max(0, revNum) * dcCfg.jobCostingPct + Math.max(0, extNum));
+    const c33 = cells[33] !== undefined ? String(cells[33]).trim() : "";
+    const relDc = Number(relJob?.direct_costs) || 0;
+    if (autoDirectCosts > 0 && (c33 === "" || c33.startsWith("=") || Math.abs(relDc) < 0.005)) {
+      dcFallback.directCosts = String(autoDirectCosts);
+      dcFallback.dcNum = autoDirectCosts;
+    }
+  }
   return {
     isDualDirectCostsV2: true,
     useDirectContractorCosts: dcCfg.useDirectContractorCosts,
     useDirectPassthroughCosts: dcCfg.useDirectPassthroughCosts,
     jobCostingPct: dcCfg.jobCostingPct,
-    jobCostingOptOut: readJobCostingOptOut(relJob),
+    jobCostingOptOut: optOut,
     contractorCosts: contractorRaw,
     externalCosts: externalRaw,
-    equivContractorCosts: cells[13] !== undefined ? String(cells[13]).trim() : "",
-    contractorCostsCheck: cells[14] !== undefined ? String(cells[14]).trim() : "",
+    equivContractorCosts: cells[13] !== undefined ? stripFormulaCell_(cells[13]) : "",
+    contractorCostsCheck: cells[14] !== undefined ? stripFormulaCell_(cells[14]) : "",
+    ...dcFallback,
   };
 }
 

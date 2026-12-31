@@ -10,6 +10,7 @@ import {
   cloneNewClientDefaultsProfile,
   getAccountingRuleModeOptions,
 } from "../../utils/newClientDefaultsConfig";
+import { FLEET_SETTINGS_BY_ID } from "../../utils/fleetClientSettingsCatalog";
 
 const SUB_TABS = [
   { id: "standard", label: "Standard clients" },
@@ -382,7 +383,7 @@ export default function NewClientDefaultsSection({
             <HelpTooltip helpKey="global.newClientDefaults" isAdmin={isAdmin} />
           </h3>
           <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
-            Default configuration applied when an entirely new client workspace is created. Changes apply to future new clients only and never overwrite existing clients.
+            Default configuration applied when an entirely new client workspace is created. Changes apply to future new clients only and never overwrite existing clients. Accounting and CRM tools are chosen per workspace during onboarding or self-serve OAuth setup.
           </p>
         </div>
       </div>
@@ -741,7 +742,10 @@ export default function NewClientDefaultsSection({
             {renderSelect(
               "Default CRM deal type",
               pAuto.crmDefaultDealType || "From CRM",
-              NEW_CLIENT_DEFAULTS_OPTIONS.crmDefaultDealType,
+              NEW_CLIENT_DEFAULTS_OPTIONS.crmDefaultDealType.map((opt) => ({
+                value: opt,
+                label: FLEET_SETTINGS_BY_ID["crm.defaultDealType"]?.optionLabels?.[opt] || opt,
+              })),
               (v) => updateAutoField("crmDefaultDealType", v)
             )}
           </div>

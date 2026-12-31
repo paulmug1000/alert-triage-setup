@@ -15,6 +15,7 @@ import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { parseBudgetMonthHeader } from "./expensesService.js";
 import { parseCell, normalizeBudgetSalaryDatesInMatrix_ } from "./viewsService.js";
 import { DEFAULT_SALARY_PARITY_MIN_FY_START_YM, computeBudgetCommissionSuggestionsByFy, formatCleanFyLabel, getBudgetFyMetaCols, isBudgetPerFyEnabled, isPerFyBudgetSection, normalizeAssumedDirectCostsByFy, normalizeBudgetCommissionsByFy, normalizeBudgetPlannedBonuses, normalizeBudgetSalarySyncByFy, buildPublicBudgetLocksByFy, parseBudgetDateToSerial } from "../utils/budgetCalcHelper.js";
@@ -456,6 +457,7 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     : rawDirectCostsMode === "Pass-through"
       ? "Pass-through"
       : "Contractors";
+  const dcCfgBudget = resolveDirectCostsSettings(tki);
   const useGpMethod = String(tki?.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
   const profitSharePct = Number(tki?.profit_share_pct) || 0;
   const profitShareAccrual = String(tki?.profit_share_accrual || "None").trim() || "None";
@@ -575,6 +577,8 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     salaryParityByFy,
     isIncomeMode,
     directCostsMode,
+    useDirectContractorCosts: Boolean(dcCfgBudget.useDirectContractorCosts),
+    useDirectPassthroughCosts: Boolean(dcCfgBudget.useDirectPassthroughCosts),
     useGpMethod,
     profitSharePct,
     profitShareNone,

@@ -1167,20 +1167,14 @@ export default function MonthView({
                   </div>
 
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px", minHeight: "38px", justifyContent: "flex-start" }}>
-                    {glanceMetrics.revMoM !== null && (
-                      <DeltaRow
-                        isPositive={glanceMetrics.revMoM >= 0}
-                        valueText={`${glanceMetrics.revMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revMoM))}%`}
-                        periodText="prev month"
-                      />
-                    )}
-                    {glanceMetrics.revYoY !== null && (
-                      <DeltaRow
-                        isPositive={glanceMetrics.revYoY >= 0}
-                        valueText={`${glanceMetrics.revYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revYoY))}%`}
-                        periodText="prev year"
-                      />
-                    )}
+                    {glanceMetrics.revMoM !== null && (() => {
+                      const pct = formatGlanceDeltaPct(glanceMetrics.revMoM);
+                      return <DeltaRow isPositive={pct >= 0} valueText={`${pct}%`} periodText="prev month" />;
+                    })()}
+                    {glanceMetrics.revYoY !== null && (() => {
+                      const pct = formatGlanceDeltaPct(glanceMetrics.revYoY);
+                      return <DeltaRow isPositive={pct >= 0} valueText={`${pct}%`} periodText="prev year" />;
+                    })()}
                   </div>
                 </div>
 
@@ -1204,20 +1198,14 @@ export default function MonthView({
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
-                  {glanceMetrics.gpMoM !== null && (
-                    <DeltaRow
-                      isPositive={glanceMetrics.gpMoM >= 0}
-                      valueText={`${glanceMetrics.gpMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.gpMoM))}%`}
-                      periodText="prev month"
-                    />
-                  )}
-                  {glanceMetrics.gpYoY !== null && (
-                    <DeltaRow
-                      isPositive={glanceMetrics.gpYoY >= 0}
-                      valueText={`${glanceMetrics.gpYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.gpYoY))}%`}
-                      periodText="prev year"
-                    />
-                  )}
+                  {glanceMetrics.gpMoM !== null && (() => {
+                    const pct = formatGlanceDeltaPct(glanceMetrics.gpMoM);
+                    return <DeltaRow isPositive={pct >= 0} valueText={`${pct}%`} periodText="prev month" />;
+                  })()}
+                  {glanceMetrics.gpYoY !== null && (() => {
+                    const pct = formatGlanceDeltaPct(glanceMetrics.gpYoY);
+                    return <DeltaRow isPositive={pct >= 0} valueText={`${pct}%`} periodText="prev year" />;
+                  })()}
                 </div>
 
                 <Sparkline data={glanceMetrics.gpSeries} width={200} height={32} id="gp-spark" />
@@ -1235,14 +1223,14 @@ export default function MonthView({
                     {glanceMetrics.prevMonthPoint && (
                       <DeltaRow
                         isPositive={glanceMetrics.currentPoint.gpMargin >= glanceMetrics.prevMonthPoint.gpMargin}
-                        valueText={`from ${Math.round(glanceMetrics.prevMonthPoint.gpMargin * 100)}%`}
+                        valueText={`from ${formatGlanceDeltaPct(glanceMetrics.prevMonthPoint.gpMargin * 100)}%`}
                         periodText="prev month"
                       />
                     )}
                     {glanceMetrics.prevYearPoint && (
                       <DeltaRow
                         isPositive={glanceMetrics.currentPoint.gpMargin >= glanceMetrics.prevYearPoint.gpMargin}
-                        valueText={`from ${Math.round(glanceMetrics.prevYearPoint.gpMargin * 100)}%`}
+                        valueText={`from ${formatGlanceDeltaPct(glanceMetrics.prevYearPoint.gpMargin * 100)}%`}
                         periodText="prev year"
                       />
                     )}
@@ -1263,20 +1251,14 @@ export default function MonthView({
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
-                  {glanceMetrics.opMoM !== null && (
-                    <DeltaRow
-                      isPositive={glanceMetrics.opMoM >= 0}
-                      valueText={`${glanceMetrics.opMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.opMoM))}%`}
-                      periodText="prev month"
-                    />
-                  )}
-                  {glanceMetrics.opYoY !== null && (
-                    <DeltaRow
-                      isPositive={glanceMetrics.opYoY >= 0}
-                      valueText={`${glanceMetrics.opYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.opYoY))}%`}
-                      periodText="prev year"
-                    />
-                  )}
+                  {glanceMetrics.opMoM !== null && (() => {
+                    const pct = formatGlanceDeltaPct(glanceMetrics.opMoM);
+                    return <DeltaRow isPositive={pct >= 0} valueText={`${pct}%`} periodText="prev month" />;
+                  })()}
+                  {glanceMetrics.opYoY !== null && (() => {
+                    const pct = formatGlanceDeltaPct(glanceMetrics.opYoY);
+                    return <DeltaRow isPositive={pct >= 0} valueText={`${pct}%`} periodText="prev year" />;
+                  })()}
                 </div>
 
                 <Sparkline data={glanceMetrics.opSeries} width={200} height={32} id="op-spark" />
@@ -1294,14 +1276,14 @@ export default function MonthView({
                     {glanceMetrics.prevMonthPoint && (
                       <DeltaRow
                         isPositive={glanceMetrics.currentPoint.opMargin >= glanceMetrics.prevMonthPoint.opMargin}
-                        valueText={`from ${Math.round(glanceMetrics.prevMonthPoint.opMargin * 100)}%`}
+                        valueText={`from ${formatGlanceDeltaPct(glanceMetrics.prevMonthPoint.opMargin * 100)}%`}
                         periodText="prev month"
                       />
                     )}
                     {glanceMetrics.prevYearPoint && (
                       <DeltaRow
                         isPositive={glanceMetrics.currentPoint.opMargin >= glanceMetrics.prevYearPoint.opMargin}
-                        valueText={`from ${Math.round(glanceMetrics.prevYearPoint.opMargin * 100)}%`}
+                        valueText={`from ${formatGlanceDeltaPct(glanceMetrics.prevYearPoint.opMargin * 100)}%`}
                         periodText="prev year"
                       />
                     )}
@@ -1697,6 +1679,10 @@ function Sparkline({ data = [], width = 140, height = 36, color = "#0047AB", id 
       </svg>
     </div>
   );
+}
+
+function formatGlanceDeltaPct(rawPct) {
+  return Math.round(Number(rawPct) || 0) || 0;
 }
 
 // Delta Row with up/down arrows and period label

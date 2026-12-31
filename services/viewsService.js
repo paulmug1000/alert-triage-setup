@@ -23,6 +23,7 @@ import {
   buildBudgetItemMetaByFyAndRow_,
 } from "./relationalViewsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import {
   DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
@@ -676,6 +677,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let budgetThousandsSep = ",";
       let perFyListsEnabled = false;
       let relBundleForTargets = null;
+      let budgetTki = null;
       let dash88RowForTargets = null;
       let dashPrevRevRows = [];
       let year0PrevRevRows = [];
@@ -713,6 +715,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         dashPrevRevRows = Array.isArray(dashRowsRes?.data) ? dashRowsRes.data : [];
         year0PrevRevRows = Array.isArray(y0RowsRes?.data) ? y0RowsRes.data : [];
         dash88RowForTargets = dashPrevRevRows.find((r) => Number(r?.row_index) === 88) || null;
+        budgetTki = tki || null;
         if (tki) {
           budgetHorizonFyCount = Math.min(10, Math.max(3, Number(tki?.fyCalendar?.fyCount) || Number(tki?.fy_count) || 3));
           budgetThousandsSep = tki?.thousands_separator || (String(tki?.currency_symbol || "").trim() === "€" ? "." : ",");
@@ -951,6 +954,13 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         }
       );
 
+      const dcCfgBudget = resolveDirectCostsSettings(
+        budgetTki || {
+          revenue_or_income_mode: isIncomeMode ? "Income" : "Revenue",
+          direct_costs_mode: directCostsMode,
+        }
+      );
+
       return saveAndReturn({
         success: true,
         tab: "budget",
@@ -960,6 +970,8 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         defaultFyIndex,
         isIncomeMode,
         directCostsMode,
+        useDirectContractorCosts: Boolean(dcCfgBudget.useDirectContractorCosts),
+        useDirectPassthroughCosts: Boolean(dcCfgBudget.useDirectPassthroughCosts),
         salaryIncreaseRules,
         payrollTaxTable,
         payrollTaxTables,
@@ -1003,7 +1015,13 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
     bypassCache: Boolean(bypassCache),
     l1TtlSecs: 120,
     redisTtlSecs: 86400,
-    isValidPayload: (p) => Boolean(p && p.success && (p.tab !== "budget" || Array.isArray(p.prevFyRevenueByFyIdx))),
+    isValidPayload: (p) =>
+      Boolean(
+        p &&
+        p.success &&
+        (p.tab !== "budget" ||
+          (Array.isArray(p.prevFyRevenueByFyIdx) && typeof p.useDirectContractorCosts === "boolean"))
+      ),
     fetchFreshFn,
   });
 

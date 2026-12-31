@@ -2287,6 +2287,7 @@ export default function PortalJobsView({
   const resolveInitialContractorCostsOverride = (job) => {
     const raw = String(job?.contractorCosts ?? "").trim();
     if (!raw || raw === "—" || raw === "-") return "";
+    if (raw.startsWith("=")) return "";
     const isDualV2 = Boolean(job?.isDualDirectCostsV2 || data?.isDualDirectCostsV2);
     if (!isDualV2 && !job?.matchContractorToBills && parseMoney(job?.revenue, thousandsSeparator) > 0 && standardChargeOutRate > 0) {
       const autoVal = (parseMoney(job?.revenue, thousandsSeparator) / standardChargeOutRate) * contractorDayRate;
@@ -2736,6 +2737,12 @@ export default function PortalJobsView({
       revenue: formatMoney(0, 2, currencySymbol, thousandsSeparator),
       directCosts: formatMoney(0, 2, currencySymbol, thousandsSeparator),
       isJobCosting: isClientJobCosting,
+      isDualDirectCostsV2: Boolean(data?.isDualDirectCostsV2 ?? data?.formOptions?.isDualDirectCostsV2),
+      useDirectContractorCosts: Boolean(data?.useDirectContractorCosts ?? data?.formOptions?.useDirectContractorCosts),
+      useDirectPassthroughCosts: Boolean(data?.useDirectPassthroughCosts ?? data?.formOptions?.useDirectPassthroughCosts),
+      jobCostingPct: Number(data?.jobCostingPct ?? data?.formOptions?.jobCostingPct) || 0,
+      jobCostingOptOut: false,
+      revenueOrIncomeMode: String(data?.revenueOrIncomeMode || data?.formOptions?.revenueOrIncomeMode || data?.mode || "Revenue").trim() || "Revenue",
       rechargedExpenses: "",
       contractorCosts: "",
       externalCosts: "",
@@ -2957,6 +2964,12 @@ export default function PortalJobsView({
       sendDay: String(job?.varRetainerMeta?.sendDay || 28),
       likelihood: job?.likelihood ? formatLikelihood(job.likelihood) : (String(job?.type || "").toLowerCase() === "confirmed" ? "100%" : "50%"),
       isJobCosting: jobIsJobCosting,
+      isDualDirectCostsV2: Boolean(job?.isDualDirectCostsV2 ?? data?.isDualDirectCostsV2 ?? data?.formOptions?.isDualDirectCostsV2),
+      useDirectContractorCosts: Boolean(job?.useDirectContractorCosts ?? data?.useDirectContractorCosts ?? data?.formOptions?.useDirectContractorCosts),
+      useDirectPassthroughCosts: Boolean(job?.useDirectPassthroughCosts ?? data?.useDirectPassthroughCosts ?? data?.formOptions?.useDirectPassthroughCosts),
+      jobCostingPct: Number(job?.jobCostingPct ?? data?.jobCostingPct ?? data?.formOptions?.jobCostingPct) || 0,
+      jobCostingOptOut: Boolean(job?.jobCostingOptOut),
+      revenueOrIncomeMode: String(job?.revenueOrIncomeMode || data?.revenueOrIncomeMode || data?.formOptions?.revenueOrIncomeMode || data?.mode || "Revenue").trim() || "Revenue",
       originalRevenue: normalizeAmount(job?.revenue),
       originalRechargedExpenses: normalizeAmount(job?.rechargedExpenses),
       rechargedExpenses: normalizeAmount(job?.rechargedExpenses),
@@ -3202,6 +3215,12 @@ export default function PortalJobsView({
       revenue: normalizeAmount(job.revenue),
       directCosts: normalizeAmount(job.directCosts),
       isJobCosting: jobIsJobCosting,
+      isDualDirectCostsV2: Boolean(job?.isDualDirectCostsV2 ?? data?.isDualDirectCostsV2 ?? data?.formOptions?.isDualDirectCostsV2),
+      useDirectContractorCosts: Boolean(job?.useDirectContractorCosts ?? data?.useDirectContractorCosts ?? data?.formOptions?.useDirectContractorCosts),
+      useDirectPassthroughCosts: Boolean(job?.useDirectPassthroughCosts ?? data?.useDirectPassthroughCosts ?? data?.formOptions?.useDirectPassthroughCosts),
+      jobCostingPct: Number(job?.jobCostingPct ?? data?.jobCostingPct ?? data?.formOptions?.jobCostingPct) || 0,
+      jobCostingOptOut: Boolean(job?.jobCostingOptOut),
+      revenueOrIncomeMode: String(job?.revenueOrIncomeMode || data?.revenueOrIncomeMode || data?.formOptions?.revenueOrIncomeMode || data?.mode || "Revenue").trim() || "Revenue",
       rechargedExpenses: normalizeAmount(job.rechargedExpenses),
       contractorCosts: resolveInitialContractorCostsOverride(job),
       matchContractorToBills: false,
@@ -3264,6 +3283,12 @@ export default function PortalJobsView({
       revenue: normalizeAmount(job.revenue),
       directCosts: normalizeAmount(job.directCosts),
       isJobCosting: jobIsJobCosting,
+      isDualDirectCostsV2: Boolean(job?.isDualDirectCostsV2 ?? data?.isDualDirectCostsV2 ?? data?.formOptions?.isDualDirectCostsV2),
+      useDirectContractorCosts: Boolean(job?.useDirectContractorCosts ?? data?.useDirectContractorCosts ?? data?.formOptions?.useDirectContractorCosts),
+      useDirectPassthroughCosts: Boolean(job?.useDirectPassthroughCosts ?? data?.useDirectPassthroughCosts ?? data?.formOptions?.useDirectPassthroughCosts),
+      jobCostingPct: Number(job?.jobCostingPct ?? data?.jobCostingPct ?? data?.formOptions?.jobCostingPct) || 0,
+      jobCostingOptOut: Boolean(job?.jobCostingOptOut),
+      revenueOrIncomeMode: String(job?.revenueOrIncomeMode || data?.revenueOrIncomeMode || data?.formOptions?.revenueOrIncomeMode || data?.mode || "Revenue").trim() || "Revenue",
       rechargedExpenses: normalizeAmount(job.rechargedExpenses),
       contractorCosts: resolveInitialContractorCostsOverride(job),
       matchContractorToBills: false,

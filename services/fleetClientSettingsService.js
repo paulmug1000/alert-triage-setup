@@ -831,13 +831,28 @@ export async function applyFleetClientSettingsUpdates({
         const changes = { ...entry.changes };
         const nowIso = new Date().toISOString();
 
-        // Cross-field invariant: Income focus requires Pass-through direct costs
+        // Cross-field invariants: Income focus requires Pass-through and disables direct contractor costs
         const effectiveRevFocus =
           changes["customisation.revenueFocus"] !== undefined
             ? changes["customisation.revenueFocus"]
             : String(tki.revenue_or_income_mode || "Revenue").trim();
+        if (
+          effectiveRevFocus === "Income" &&
+          changes["customisation.useDirectContractorCosts"] === "Yes"
+        ) {
+          throw createHttpError_(
+            "Direct contractor costs cannot be enabled when Revenue or income focus is set to Income.",
+            400
+          );
+        }
         if (changes["customisation.revenueFocus"] === "Income") {
           changes["customisation.directCostsMode"] = "Pass-through";
+          if (changes["customisation.useDirectContractorCosts"] === undefined) {
+            changes["customisation.useDirectContractorCosts"] = "No";
+          }
+          if (changes["jobs.jobCostingPct"] === undefined) {
+            changes["jobs.jobCostingPct"] = "0%";
+          }
         } else if (
           effectiveRevFocus === "Income" &&
           changes["customisation.directCostsMode"] === "Contractors"

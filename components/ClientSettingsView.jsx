@@ -2746,7 +2746,9 @@ export default function ClientSettingsView({
           );
         })}
         <div style={{ fontSize: "11px", color: active.length >= max ? "#DC2626" : "#64748B", marginTop: "2px" }}>
-          {active.length} / {max} slots used
+          {max >= 500
+            ? `${active.length} ${active.length === 1 ? "category" : "categories"} selected`
+            : `${active.length} / ${max} slots used`}
         </div>
       </div>
     );

@@ -14,6 +14,7 @@ function formatPctInputFromRatio(ratio) {
  *     optional day-rate ratio calculator helper
  */
 export default function DirectCostsSettingsFields({
+  revenueOrIncomeMode = "Revenue",
   useDirectContractorCosts = "No",
   useDirectPassthroughCosts = "No",
   jobCostingPct = 0,
@@ -26,16 +27,25 @@ export default function DirectCostsSettingsFields({
   const [showHelper, setShowHelper] = useState(false);
   const [chargeRate, setChargeRate] = useState("");
   const [contractorRate, setContractorRate] = useState("");
+  const [pctDraft, setPctDraft] = useState(null);
+  const [pctFocused, setPctFocused] = useState(false);
 
-  const contrYes = String(useDirectContractorCosts || "No").trim().toLowerCase() === "yes";
+  const isIncomeMode = String(revenueOrIncomeMode || "Revenue").trim().toLowerCase() === "income";
+  const contrYes = !isIncomeMode && String(useDirectContractorCosts || "No").trim().toLowerCase() === "yes";
   const ptYes = String(useDirectPassthroughCosts || "No").trim().toLowerCase() === "yes";
+  const isContrLocked = disabled || isIncomeMode || Number(jobCostingPct) > 0;
+  const pctInputValue = pctFocused && pctDraft !== null ? pctDraft : formatPctInputFromRatio(jobCostingPct);
 
   const emitChange = (patch) => {
     if (typeof onChange !== "function") return;
-    const nextPct = patch.jobCostingPct !== undefined ? patch.jobCostingPct : Number(jobCostingPct) || 0;
-    const nextContr = nextPct > 0
-      ? "Yes"
-      : (patch.useDirectContractorCosts !== undefined ? patch.useDirectContractorCosts : (contrYes ? "Yes" : "No"));
+    const nextPct = isIncomeMode
+      ? 0
+      : Math.min(1, Math.max(0, patch.jobCostingPct !== undefined ? Number(patch.jobCostingPct) || 0 : Number(jobCostingPct) || 0));
+    const nextContr = isIncomeMode
+      ? "No"
+      : nextPct > 0
+        ? "Yes"
+        : (patch.useDirectContractorCosts !== undefined ? patch.useDirectContractorCosts : (contrYes ? "Yes" : "No"));
     const nextPt = patch.useDirectPassthroughCosts !== undefined ? patch.useDirectPassthroughCosts : (ptYes ? "Yes" : "No");
     onChange({
       useDirectContractorCosts: nextContr,
@@ -48,30 +58,35 @@ export default function DirectCostsSettingsFields({
     const ch = Number(chargeRate);
     const co = Number(contractorRate);
     if (!Number.isFinite(ch) || ch <= 0 || !Number.isFinite(co) || co < 0) return;
-    const ratio = Math.max(0, Math.min(10, Math.round((co / ch) * 1e8) / 1e8));
+    const ratio = Math.min(1, Math.max(0, Math.round((co / ch) * 1e8) / 1e8));
     emitChange({ jobCostingPct: ratio, useDirectContractorCosts: ratio > 0 ? "Yes" : (contrYes ? "Yes" : "No") });
   };
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginTop: "12px" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginTop: "4px" }}>
       <div data-setting-id="setting-main-useDirectContractorCosts">
         <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
           Use direct contractor costs?
         </label>
         <select
+          key={isContrLocked ? "locked" : "unlocked"}
           value={contrYes ? "Yes" : "No"}
-          disabled={disabled || Number(jobCostingPct) > 0}
+          disabled={isContrLocked}
           onChange={(e) => emitChange({ useDirectContractorCosts: e.target.value })}
-          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box", background: isContrLocked ? "#F1F5F9" : "#FFFFFF", color: isContrLocked ? "#64748B" : "#0F172A" }}
         >
-          <option value="No">No</option>
+          <option value="No" disabled={isContrLocked}>No</option>
           <option value="Yes">Yes</option>
         </select>
-        {Number(jobCostingPct) > 0 && (
+        {isIncomeMode ? (
+          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
+            Disabled while Revenue or income focus is set to Income.
+          </div>
+        ) : Number(jobCostingPct) > 0 ? (
           <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
             Enabled automatically while job costing % is above 0%.
           </div>
-        )}
+        ) : null}
         {isSysAdmin && typeof renderCellRef === "function" ? renderCellRef("KeyInfo!D8") : null}
       </div>
 
@@ -103,15 +118,35 @@ export default function DirectCostsSettingsFields({
           </label>
           <input
             type="number"
-            min="0"
-            max="100"
+            min={0}
+            max={100}
             step="0.0001"
             disabled={disabled}
-            value={formatPctInputFromRatio(jobCostingPct)}
+            value={pctInputValue}
+            onFocus={() => {
+              setPctFocused(true);
+              setPctDraft(formatPctInputFromRatio(jobCostingPct));
+            }}
             onChange={(e) => {
-              const pct = Number(e.target.value);
-              if (!Number.isFinite(pct) || pct < 0) return;
-              emitChange({ jobCostingPct: Math.max(0, Math.min(10, Math.round((pct / 100) * 1e8) / 1e8)) });
+              const raw = e.target.value;
+              setPctDraft(raw);
+              if (raw.trim() === "") return;
+              const parsed = Number(raw);
+              if (!Number.isFinite(parsed)) return;
+              emitChange({ jobCostingPct: Math.min(1, Math.max(0, Math.round((parsed / 100) * 1e8) / 1e8)) });
+            }}
+            onBlur={() => {
+              const raw = pctDraft;
+              setPctFocused(false);
+              setPctDraft(null);
+              if (raw === null) return;
+              if (raw.trim() === "") {
+                emitChange({ jobCostingPct: 0 });
+                return;
+              }
+              const parsed = Number(raw);
+              if (!Number.isFinite(parsed)) return;
+              emitChange({ jobCostingPct: Math.min(1, Math.max(0, Math.round((parsed / 100) * 1e8) / 1e8)) });
             }}
             style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
           />

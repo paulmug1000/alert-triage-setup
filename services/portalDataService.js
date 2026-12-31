@@ -1,5 +1,6 @@
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
-import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { memoryCache, trackRedisKeyForClient, encodeRedisPayload, decodeRedisPayload } from "./cacheService.js";
@@ -220,15 +221,21 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
     let flags = null;
     let commConfig = null;
     let corpTaxConfig = null;
+    let tenantKeyInfo = null;
     if (resolvedName) {
+      const dcSchema = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ tenantKeyInfoReady: false }));
+      const tkiCols = dcSchema?.tenantKeyInfoReady
+        ? "portal_feature_flags, key_info_extra, revenue_or_income_mode, direct_costs_mode, job_costing_style, standard_charge_out_rate, contractor_day_rate, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct"
+        : "portal_feature_flags, key_info_extra, revenue_or_income_mode, direct_costs_mode, job_costing_style, standard_charge_out_rate, contractor_day_rate";
       const { data: tkiRows } = await supabase
         .from("tenant_key_info")
-        .select("portal_feature_flags, key_info_extra")
+        .select(tkiCols)
         .eq("client_name", resolvedName)
         .limit(1);
-      flags = tkiRows?.[0]?.portal_feature_flags || null;
-      commConfig = tkiRows?.[0]?.key_info_extra?.commissions || null;
-      corpTaxConfig = tkiRows?.[0]?.key_info_extra?.corpTaxConfig || null;
+      tenantKeyInfo = tkiRows?.[0] || null;
+      flags = tenantKeyInfo?.portal_feature_flags || null;
+      commConfig = tenantKeyInfo?.key_info_extra?.commissions || null;
+      corpTaxConfig = tenantKeyInfo?.key_info_extra?.corpTaxConfig || null;
     }
 
     let hasNBToFindMenu = false;
@@ -250,6 +257,7 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
       ...(flags && typeof flags === "object" ? flags : {}),
       _commConfig: commConfig,
       _corpTaxConfig: corpTaxConfig,
+      _tenantKeyInfo: tenantKeyInfo,
       _hasNBToFindMenu: hasNBToFindMenu,
       showCommissions: commVis.showCommissions,
       commissionsEnabled: commVis.commissionsEnabled,
@@ -396,6 +404,7 @@ function detectHasNBToFindFromGrids({
  * @param {Record<string, any>} [params.featureFlags]
  * @param {string} [params.clientName]
  * @param {any} [params.corpTaxConfig]
+ * @param {any} [params.tenantKeyInfo]
  */
 export function buildPortalPayloadFromGrids({
   keyInfoData = [],
@@ -407,6 +416,7 @@ export function buildPortalPayloadFromGrids({
   featureFlags = {},
   clientName = "",
   corpTaxConfig = null,
+  tenantKeyInfo = null,
 }) {
   const labelGrid = dashDisp;
 
@@ -499,6 +509,9 @@ export function buildPortalPayloadFromGrids({
     for (let i = 0; i < numRows; i++) {
       let label = labelGrid[i]?.[0] !== undefined ? String(labelGrid[i][0]) : "";
       const lowerLabel = label.trim().toLowerCase();
+      if (i === 2 && mode === "Income" && lowerLabel === "revenue") {
+        label = "Income";
+      }
       if (!isNoGrossProfitMode && splitEnabled && mode === "Revenue") {
         if (i === 12) {
           label = directCostsMode === "Pass-through" ? "Pass-through costs" : "Other expenses - delivery";
@@ -518,7 +531,10 @@ export function buildPortalPayloadFromGrids({
       });
     }
 
-    const revTopic = String(rows[2]?.label || (mode === "Income" ? "income" : "revenue")).trim().toLowerCase() || "revenue";
+    const revTopic =
+      mode === "Income"
+        ? "income"
+        : String(rows[2]?.label || "revenue").trim().toLowerCase() || "revenue";
     const revText = rows[8]?.value || zeroCcy;
     const gpText = rows[17]?.value || zeroCcy;
     const gpPctText = rows[19]?.value || "0%";
@@ -745,6 +761,15 @@ export function buildPortalPayloadFromGrids({
     }
   }
 
+  const dcSettings = resolveDirectCostsSettings(
+    tenantKeyInfo || {
+      revenue_or_income_mode: mode,
+      direct_costs_mode: rawDirectCostsMode || directCostsMode,
+      job_costing_style: jobCostingStyle,
+      standard_charge_out_rate: standardChargeOutRate,
+      contractor_day_rate: contractorDayRate,
+    }
+  );
   return {
     _horizonV: 2,
     _cachedAt: new Date().toISOString(),
@@ -761,6 +786,10 @@ export function buildPortalPayloadFromGrids({
     hasNBToFindMenu,
     mode,
     directCostsMode,
+    wave10DirectCostsActive: dcSettings.wave10Active,
+    useDirectContractorCosts: dcSettings.useDirectContractorCosts,
+    useDirectPassthroughCosts: dcSettings.useDirectPassthroughCosts,
+    jobCostingPct: dcSettings.jobCostingPct,
     isJobCosting,
     jobCostingStyle,
     standardChargeOutRate,
@@ -785,6 +814,10 @@ export function buildPortalPayloadFromGrids({
       hasNBToFindMenu,
       mode,
       directCostsMode,
+      wave10DirectCostsActive: dcSettings.wave10Active,
+      useDirectContractorCosts: dcSettings.useDirectContractorCosts,
+      useDirectPassthroughCosts: dcSettings.useDirectPassthroughCosts,
+      jobCostingPct: dcSettings.jobCostingPct,
       isJobCosting,
       jobCostingStyle,
       standardChargeOutRate,
@@ -839,6 +872,7 @@ export function buildPortalPayloadFromGrids({
  * @param {Record<string, any>} [params.featureFlags]
  * @param {any[]} [params.thresholdsRaw]
  * @param {any} [params.corpTaxConfig]
+ * @param {any} [params.tenantKeyInfo]
  */
 export function buildPortalPerformanceFromGrids({
   keyInfoData = [],
@@ -1174,6 +1208,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     let usedRel = false;
     let relPortalFlags = null;
     let relKeyInfoExtra = null;
+    let relTenantKeyInfo = null;
     let loadedSeries = null;
     let fallbackDashTab = null;
     let fallbackYear0Tab = null;
@@ -1205,6 +1240,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         usedRel = true;
         relPortalFlags = kiCtx?.portalFeatureFlags || null;
         relKeyInfoExtra = kiCtx?.tki?.key_info_extra || null;
+        relTenantKeyInfo = kiCtx?.tki || null;
         loadedSeries = series;
         fallbackDashTab = tabs.Dashboard || null;
         fallbackYear0Tab = tabs.Year0Data || null;
@@ -1351,6 +1387,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         featureFlags: gridNbFeatureFlags,
         clientName,
         corpTaxConfig: relKeyInfoExtra?.corpTaxConfig || null,
+        tenantKeyInfo: relTenantKeyInfo,
       });
 
     const performanceData =
@@ -1481,6 +1518,7 @@ export async function warmPortalHomeFromVirtualGrids({
     featureFlags,
     clientName,
     corpTaxConfig,
+    tenantKeyInfo: dbFallbackFlags?._tenantKeyInfo || null,
   });
 
   const performanceData = buildPortalPerformanceFromGrids({
@@ -1564,7 +1602,8 @@ export async function getCachedPortalHomeAndPerformance(rawOrWrappedClientSheetI
   return {
     payload:
       payload?._horizonV === 2 &&
-      (payload.hasNBToFindMenu !== undefined || payload.clientInfo?.hasNBToFindMenu !== undefined)
+      (payload.hasNBToFindMenu !== undefined || payload.clientInfo?.hasNBToFindMenu !== undefined) &&
+      typeof payload.wave10DirectCostsActive === "boolean"
         ? payload
         : null,
     performanceData: performanceData?._horizonV === 2 ? performanceData : null,

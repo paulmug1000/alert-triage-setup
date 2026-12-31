@@ -62,6 +62,8 @@ import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { memoryCache, get2TierCache, set2TierCache } from "./cacheService.js";
 import { retDetectIntervalMonths } from "./retainers.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 
 let _allClientsMemoryCache = null;
 
@@ -96,9 +98,13 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
   let servedFromMemoryCache = false;
   let parsedFromRedisSetupEnriched = false;
 
+  const isValidClientsArr = (arr) =>
+    Array.isArray(arr) &&
+    arr.every((c) => Boolean(c?.clientId) && (c?.clientMode !== "supabase" || typeof c?.wave10DirectCostsActive === "boolean"));
+
   if (!effectiveBypass && _allClientsMemoryCache && (now - _allClientsCachedAt < 600000)) {
     const cachedArr = _allClientsMemoryCache.clientsArray;
-    if (Array.isArray(cachedArr) && cachedArr.every((c) => Boolean(c?.clientId))) {
+    if (isValidClientsArr(cachedArr)) {
       clientsArray = cachedArr;
       clientsObj = _allClientsMemoryCache.clientsObj;
       servedFromMemoryCache = true;
@@ -108,7 +114,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
       const cached = await redisClient.get(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed?.clientsArray) && parsed.clientsArray.every((c) => Boolean(c?.clientId))) {
+        if (isValidClientsArr(parsed?.clientsArray)) {
           clientsArray = parsed.clientsArray;
           clientsObj = parsed.clientsObj;
           parsedFromRedisSetupEnriched = Boolean(parsed._setupEnriched === true);
@@ -125,11 +131,15 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
     if (await isSupabaseControlPlaneActive()) {
       try {
         const sb = getSupabaseAdmin();
+        const dcSchema = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ tenantKeyInfoReady: false }));
+        const kiSelect = dcSchema?.tenantKeyInfoReady
+          ? "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, job_costing_style, standard_charge_out_rate, contractor_day_rate, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct, key_info_extra"
+          : "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, job_costing_style, standard_charge_out_rate, contractor_day_rate, key_info_extra";
         const [{ data: sbClients, error: sbErr }, { data: kiRows }, cmMap] = await Promise.all([
           sb.from("clients").select("*").order("client_name", { ascending: true }),
           sb
             .from("tenant_key_info")
-            .select("client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split")
+            .select(kiSelect)
             .then((r) => r)
             .catch(() => ({ data: [] })),
           getClientManagerClientMap(sheets, acId),
@@ -177,6 +187,9 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
             const revFocus = String(ki?.revenue_or_income_mode || c.metadata?.revenueFocus || "Revenue").trim();
             const rawDcMode = String(ki?.direct_costs_mode || c.metadata?.directCostsMode || "Contractors").trim();
             const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+            const dcSettings = resolveDirectCostsSettings(
+              ki || { revenue_or_income_mode: revFocus, direct_costs_mode: rawDcMode, ...(c.metadata || {}) }
+            );
             const hasAccountingIntegration = hasActiveAccountingIntegration(accountingTool);
             const item = {
               clientId: c.id,
@@ -195,6 +208,9 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               crmTool,
               crmDrives,
               directCostsMode,
+              wave10DirectCostsActive: dcSettings.wave10Active,
+              useDirectContractorCosts: dcSettings.useDirectContractorCosts,
+              useDirectPassthroughCosts: dcSettings.useDirectPassthroughCosts,
               hasAccountingIntegration,
               clientMode: "supabase",
               masterMode: "supabase",

@@ -1510,7 +1510,7 @@ export default function ActivityView({
         boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
       }}>
         <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#64748b", marginRight: "2px" }}>
-          Filter by alert type:
+          Filter by activity type:
         </span>
         {visibleEventTypeOptions.map((opt) => {
           const isSelected = selectedEventType === opt.value;

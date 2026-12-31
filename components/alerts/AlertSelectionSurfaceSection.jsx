@@ -1556,6 +1556,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         { value: "cos_staff", label: "CoS staff cost" },
                                         { value: "non_cos_staff", label: "Non-CoS staff cost" },
                                         { value: "contractor", label: "Track as a contractor" },
+                                        { value: "passthrough", label: "Track as pass-through" },
                                         { value: "corporation_tax", label: "Corporation tax" },
                                         { value: "depreciation", label: "Depreciation" },
                                         { value: "non_operating_income", label: "Non-operating income" },

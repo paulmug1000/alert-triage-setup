@@ -754,8 +754,12 @@ export default function NavShell({
     ? (portalClients.find((c) => c.clientName?.toLowerCase() === contextClient.clientName.toLowerCase()) || contextClient)
     : null;
   const effectiveContextDcMode = matchedContextClient?.directCostsMode || contextClient?.directCostsMode;
-  const showContractorsNav = !matchedContextClient || effectiveContextDcMode !== "Pass-through";
-  const showPassThroughNav = !matchedContextClient || effectiveContextDcMode === "Pass-through";
+  const showContractorsNav = matchedContextClient?.wave10DirectCostsActive
+    ? Boolean(matchedContextClient.useDirectContractorCosts)
+    : !matchedContextClient || effectiveContextDcMode !== "Pass-through";
+  const showPassThroughNav = matchedContextClient?.wave10DirectCostsActive
+    ? Boolean(matchedContextClient.useDirectPassthroughCosts)
+    : !matchedContextClient || effectiveContextDcMode === "Pass-through";
 
   const allNavItems = [
     { key: "home", label: "Home", handler: onHome, warning: isAdmin && homeWarning },

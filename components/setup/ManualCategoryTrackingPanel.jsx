@@ -92,6 +92,7 @@ export default function ManualCategoryTrackingPanel({
   const [chartOfAccounts, setChartOfAccounts] = useState([]);
   const [contractorsManual, setContractorsManual] = useState([]);
   const [passThroughManual, setPassThroughManual] = useState([]);
+  const [showContractors, setShowContractors] = useState(true);
   const [showPassThrough, setShowPassThrough] = useState(false);
   const setFeedback = useCallback((next) => {
     if (!next || !next.message) {
@@ -126,9 +127,15 @@ export default function ManualCategoryTrackingPanel({
       setChartOfAccounts(Array.isArray(acc.chartOfAccounts) ? acc.chartOfAccounts : []);
       setContractorsManual(Array.isArray(acc.contractorsManual) ? acc.contractorsManual : []);
       setPassThroughManual(Array.isArray(acc.passThroughManual) ? acc.passThroughManual : []);
-      setShowPassThrough(
-        (cust.revenueFocus || "Revenue") === "Income" || cust.directCostsMode === "Pass-through"
-      );
+      if (cust.wave10DirectCostsActive) {
+        setShowContractors(String(cust.useDirectContractorCosts || "No").toLowerCase() === "yes");
+        setShowPassThrough(String(cust.useDirectPassthroughCosts || "No").toLowerCase() === "yes");
+      } else {
+        setShowContractors(true);
+        setShowPassThrough(
+          (cust.revenueFocus || "Revenue") === "Income" || cust.directCostsMode === "Pass-through"
+        );
+      }
     } catch (err) {
       if (reqSeqRef.current !== reqSeq) return;
       setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load Chart of Accounts settings.") });
@@ -187,10 +194,11 @@ export default function ManualCategoryTrackingPanel({
     setFeedback(null);
 
     try {
-      const accountingPayload = {
-        contractorsManual: contractorsManual.slice(0, 19)
-      };
-      if (showPassThrough) {
+      const accountingPayload = {};
+      if (showContractors || contractorsManual.length > 0) {
+        accountingPayload.contractorsManual = contractorsManual.slice(0, 19);
+      }
+      if (showPassThrough || passThroughManual.length > 0) {
         accountingPayload.passThroughManual = passThroughManual.slice(0, 17);
       }
 
@@ -212,9 +220,7 @@ export default function ManualCategoryTrackingPanel({
 
       setFeedback({
         type: "success",
-        message: isAdmin
-          ? "Manual tracking categories saved to KeyInfo!AT4:AT40."
-          : "Manual tracking categories saved."
+        message: "Manual tracking categories saved."
       });
       if (onSaved) onSaved();
     } catch (err) {
@@ -243,9 +249,13 @@ export default function ManualCategoryTrackingPanel({
             Manual category tracking
           </span>
           <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748B" }}>
-            {showPassThrough
+            {showContractors && showPassThrough
               ? "Pull the Chart of Accounts and select categories to manually track contractors and other pass-through outgoings."
-              : "Pull the Chart of Accounts and select categories to manually track contractor outgoings."}
+              : showPassThrough
+                ? "Pull the Chart of Accounts and select categories to manually track other pass-through outgoings."
+                : showContractors
+                  ? "Pull the Chart of Accounts and select categories to manually track contractor outgoings."
+                  : "Enable direct contractor or pass-through costs in main settings to track manual categories."}
           </p>
         </div>
 
@@ -300,25 +310,22 @@ export default function ManualCategoryTrackingPanel({
       )}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "16px", marginBottom: "14px" }}>
-        <div style={{ background: "#F8FAFC", padding: "12px 14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "8px" }}>
-            <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B" }}>
-              Contractors (max 19)
-            </label>
-            {isAdmin && (
-              <code style={{ fontSize: "10px", background: "#E2E8F0", color: "#475569", padding: "1px 5px", borderRadius: "4px" }}>
-                KeyInfo!AT4:AT22
-              </code>
-            )}
+        {showContractors && (
+          <div style={{ background: "#F8FAFC", padding: "12px 14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "8px" }}>
+              <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B" }}>
+                Contractors (max 19)
+              </label>
+            </div>
+            <ProgressiveCategoryDropdowns
+              items={contractorsManual}
+              max={19}
+              options={chartOfAccounts}
+              emptyOptionText="-- Select contractor account --"
+              onChange={setContractorsManual}
+            />
           </div>
-          <ProgressiveCategoryDropdowns
-            items={contractorsManual}
-            max={19}
-            options={chartOfAccounts}
-            emptyOptionText="-- Select contractor account --"
-            onChange={setContractorsManual}
-          />
-        </div>
+        )}
 
         {showPassThrough && (
           <div style={{ background: "#F8FAFC", padding: "12px 14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0 }}>
@@ -326,11 +333,6 @@ export default function ManualCategoryTrackingPanel({
               <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B" }}>
                 Other pass-through (max 17)
               </label>
-              {isAdmin && (
-                <code style={{ fontSize: "10px", background: "#E2E8F0", color: "#475569", padding: "1px 5px", borderRadius: "4px" }}>
-                  KeyInfo!AT24:AT40
-                </code>
-              )}
             </div>
             <ProgressiveCategoryDropdowns
               items={passThroughManual}

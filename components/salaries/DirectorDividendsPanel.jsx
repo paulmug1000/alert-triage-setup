@@ -63,6 +63,12 @@ export default function DirectorDividendsPanel({
   children,
 }) {
   const cleanErr = useCallback((msg) => (isSysAdmin ? String(msg ?? "") : sanitizeSpreadsheetTerms(String(msg ?? ""))), [isSysAdmin]);
+  const cleanErrRef = useRef(cleanErr);
+  cleanErrRef.current = cleanErr;
+  const onSchedulesChangeRef = useRef(onSchedulesChange);
+  onSchedulesChangeRef.current = onSchedulesChange;
+  const dividendsMetaRef = useRef(dividendsMeta);
+  dividendsMetaRef.current = dividendsMeta;
   const apiUrl =
     surface === "pma"
       ? "/api/pma/employee-terms-and-dividends"
@@ -74,7 +80,9 @@ export default function DirectorDividendsPanel({
       ? dividendsMeta.itemsByScheduleId
       : {}
   );
-  const [horizonYms, setHorizonYms] = useState([]);
+  const [horizonYms, setHorizonYms] = useState(() =>
+    Array.isArray(dividendsMeta?.horizonYms) ? dividendsMeta.horizonYms : []
+  );
   const [viewMode, setViewMode] = useState(() =>
     Array.isArray(dividendsMeta?.schedules) && dividendsMeta.schedules.length > 0 ? "schedules" : "grid"
   );
@@ -109,29 +117,61 @@ export default function DirectorDividendsPanel({
       const json = await res.json();
       if (loadDivSeqRef.current !== reqSeq) return;
       if (!res.ok || !json?.success) {
-        setError(cleanErr(json?.error || "Failed to load director dividends."));
+        setError(cleanErrRef.current(json?.error || "Failed to load director dividends."));
         return;
       }
       const nextScheds = Array.isArray(json.dividendSchedules) ? json.dividendSchedules : [];
       setSchedules(nextScheds);
-      if (typeof onSchedulesChange === "function") onSchedulesChange(nextScheds);
+      onSchedulesChangeRef.current?.(nextScheds);
       setItemsBySched(json.dividendItemsByScheduleId || {});
       setHorizonYms(Array.isArray(json.horizonYms) ? json.horizonYms : []);
     } catch (err) {
       if (loadDivSeqRef.current !== reqSeq) return;
-      setError(cleanErr(err?.message || "Failed to load director dividends."));
+      setError(cleanErrRef.current(err?.message || "Failed to load director dividends."));
     }
-  }, [clientId, clientName, apiUrl, onSchedulesChange, cleanErr]);
+  }, [clientId, clientName, apiUrl]);
+
+  const hasFyMonthsProp = Boolean(
+    fyMonthsByYear && Object.values(fyMonthsByYear).some((arr) => Array.isArray(arr) && arr.length > 0)
+  );
+  const fetchedHorizonForRef = useRef("");
 
   useEffect(() => {
-    setSchedules([]);
-    setItemsBySched({});
-    setHorizonYms([]);
+    const meta = dividendsMetaRef.current;
+    const hasMeta = Boolean(meta && Array.isArray(meta.schedules));
+    const metaScheds = hasMeta ? meta.schedules : [];
+    const metaItems = hasMeta && meta.itemsByScheduleId && typeof meta.itemsByScheduleId === "object" ? meta.itemsByScheduleId : {};
+    const metaYms = hasMeta && Array.isArray(meta.horizonYms) ? meta.horizonYms : [];
     setError("");
     setModalOpen(false);
     setEditingCell(null);
+    if (hasMeta) {
+      setSchedules(metaScheds);
+      onSchedulesChangeRef.current?.(metaScheds);
+      setItemsBySched(metaItems);
+      setHorizonYms(metaYms);
+      if (metaScheds.length > 0 && !hasFyMonthsProp && metaYms.length === 0) {
+        fetchedHorizonForRef.current = `${clientId}|${clientName}|${apiUrl}`;
+        loadDividends();
+      } else {
+        fetchedHorizonForRef.current = "";
+      }
+      return;
+    }
+    setSchedules([]);
+    setItemsBySched({});
+    setHorizonYms([]);
+    fetchedHorizonForRef.current = `${clientId}|${clientName}|${apiUrl}`;
     loadDividends();
-  }, [loadDividends]);
+  }, [clientId, clientName, apiUrl, hasFyMonthsProp, loadDividends]);
+
+  useEffect(() => {
+    if (viewMode !== "schedules" || hasFyMonthsProp || horizonYms.length > 0 || !clientId) return;
+    const key = `${clientId}|${clientName}|${apiUrl}`;
+    if (fetchedHorizonForRef.current === key) return;
+    fetchedHorizonForRef.current = key;
+    loadDividends();
+  }, [viewMode, hasFyMonthsProp, horizonYms.length, clientId, clientName, apiUrl, loadDividends]);
 
   const activeFyYms = useMemo(() => {
     if (fyMonthsByYear && Array.isArray(fyMonthsByYear[selectedYear]) && fyMonthsByYear[selectedYear].length > 0) {
@@ -235,7 +275,9 @@ export default function DirectorDividendsPanel({
       });
       const json = await res.json();
       if (!res.ok || !json?.success) throw new Error(json?.error || "Failed to save director dividend schedule.");
-      setSchedules(Array.isArray(json.schedules) ? json.schedules : []);
+      const nextScheds = Array.isArray(json.schedules) ? json.schedules : [];
+      setSchedules(nextScheds);
+      onSchedulesChangeRef.current?.(nextScheds);
       setItemsBySched(json.itemsByScheduleId || {});
       setModalOpen(false);
       setViewMode("schedules");
@@ -265,7 +307,9 @@ export default function DirectorDividendsPanel({
       });
       const json = await res.json();
       if (!res.ok || !json?.success) throw new Error(json?.error || "Failed to delete director dividend schedule.");
-      setSchedules(Array.isArray(json.schedules) ? json.schedules : []);
+      const nextScheds = Array.isArray(json.schedules) ? json.schedules : [];
+      setSchedules(nextScheds);
+      onSchedulesChangeRef.current?.(nextScheds);
       setItemsBySched(json.itemsByScheduleId || {});
       toast.success("Director dividend schedule removed.");
       onRefresh?.();

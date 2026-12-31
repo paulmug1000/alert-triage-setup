@@ -34,6 +34,7 @@ import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./wave1
 import {
   applyDualDirectCostRollupsToMonth,
   resolveJobDualDirectCostsV2,
+  resolveWave10UnifiedRetainerChildDc_,
   splitChildExpensesByCategory,
 } from "./directCostsV2Helpers.js";
 
@@ -1345,12 +1346,20 @@ export function computeJobVectors({
             const rech = resolveFullPrecisionAmount_(inv.of_which_recharged, inv.field_formulas?.of_which_recharged, inv.raw_cells, 5, 0, invExact.of_which_recharged) * invFx;
             invNetSum += gross - rech;
           }
-          const expSum = (cExps || []).reduce((acc, ex) => {
-            const exCurrency = String(ex?.currency_code || "").trim().toUpperCase();
-            const exInHome = Boolean(ex?.accounting_direct_cost_id || ex?.is_synced || (exCurrency && exCurrency === primaryCurrency));
-            const exFx = fxMult !== 1 && !exInHome ? fxMult : 1;
-            return acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount) * exFx;
-          }, 0);
+          const v10ChildDefCat = resolveDirectCostsSettings(tenantKeyInfo).useDirectContractorCosts ? "contractor" : "passthrough";
+          const uChildSplit = v10Job
+            ? splitChildExpensesByCategory(cExps, { primaryCurrency, fxMult, resolveExactFn: resolveFullPrecisionAmount_, defaultCategory: v10ChildDefCat })
+            : null;
+          const expSum = uChildSplit
+            ? uChildSplit.total
+            : (cExps || []).reduce((acc, ex) => {
+                const exCurrency = String(ex?.currency_code || "").trim().toUpperCase();
+                const exInHome = Boolean(ex?.accounting_direct_cost_id || ex?.is_synced || (exCurrency && exCurrency === primaryCurrency));
+                const exFx = fxMult !== 1 && !exInHome ? fxMult : 1;
+                return acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount) * exFx;
+              }, 0);
+          const expContrSum = uChildSplit ? uChildSplit.contractor : expSum;
+          const expPtSum = uChildSplit ? uChildSplit.passthrough : 0;
           const bgKey = lc.billingGroupKey || "";
           const tierMonthlyRevHome = tier?.monthlyRevenue != null ? toNum_(tier.monthlyRevenue, 0) * fxMult : null;
           const periodRevHome = periodRec?.revenue != null ? toNum_(periodRec.revenue, 0) * fxMult : null;
@@ -1360,13 +1369,15 @@ export function computeJobVectors({
               : lc.isManualOverride || lc.periodStatus === "closed_pin" || periodRec?.metadata?.revenueOverridden
                 ? (periodRec?.revenue != null ? periodRevHome : (tierMonthlyRevHome ?? revenue))
                 : (toNum_(periodRec?.revenue, 0) > 0 ? periodRevHome : (tierMonthlyRevHome ?? revenue));
-          const rowInfo = { entry, lc, periodYm, tier, invNetSum, expSum, bgKey, basePeriodTargetRev };
+          const rowInfo = { entry, lc, periodYm, tier, invNetSum, expSum, expContrSum, expPtSum, uChildSplit, bgKey, basePeriodTargetRev };
           if (bgKey) {
             if (!bgAgg.has(bgKey)) {
               bgAgg.set(bgKey, {
                 groupNetFee: 0,
                 groupHasInvoices: false,
                 groupExpSum: 0,
+                groupExpContrSum: 0,
+                groupExpPtSum: 0,
                 groupHasExpenses: false,
                 activeMembers: [],
                 lockedRevSum: 0,
@@ -1381,6 +1392,8 @@ export function computeJobVectors({
             if ((cExps || []).length > 0) {
               g.groupHasExpenses = true;
               g.groupExpSum += expSum;
+              g.groupExpContrSum += expContrSum;
+              g.groupExpPtSum += expPtSum;
             }
             if (lc.periodStatus !== "paused") {
               g.activeMembers.push(rowInfo);
@@ -1395,34 +1408,22 @@ export function computeJobVectors({
         });
 
         for (const info of enrichedEntries) {
-          const { entry, lc, periodYm, tier, invNetSum, expSum, bgKey, basePeriodTargetRev } = info;
+          const { entry, lc, periodYm, tier, invNetSum, expSum, uChildSplit, bgKey, basePeriodTargetRev } = info;
           const { off, periodRec, cInvs, cExps } = entry;
           const childVatYes = periodRec ? isYes_(periodRec.vat_applicable) : rowVatYes;
           const cSlot0 = cInvs.find((inv) => inv && (inv.slot_index == null || Number(inv.slot_index) === 0)) || null;
           const cSlot0Exact = cSlot0?.semantic_formulas?._exact || {};
           const cSlot0Currency = String(cSlot0?.currency_code || "").trim().toUpperCase();
-          const cSlot0InHome = Boolean(
-            cSlot0?.accounting_invoice_id ||
-              cSlot0?.is_synced ||
-              (cSlot0Currency && cSlot0Currency === primaryCurrency)
-          );
+          const cSlot0InHome = Boolean(cSlot0?.accounting_invoice_id || cSlot0?.is_synced || (cSlot0Currency && cSlot0Currency === primaryCurrency));
           const cSlot0Fx = fxMult !== 1 && !cSlot0InHome ? fxMult : 1;
-          const cAp = cSlot0
-            ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount) * cSlot0Fx
-            : 0;
-          const cAu = cSlot0
-            ? resolveFullPrecisionAmount_(cSlot0.of_which_recharged, cSlot0.field_formulas?.of_which_recharged, cSlot0.raw_cells, 5, 0, cSlot0Exact.of_which_recharged) * cSlot0Fx
-            : 0;
+          const cAp = cSlot0 ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount) * cSlot0Fx : 0;
+          const cAu = cSlot0 ? resolveFullPrecisionAmount_(cSlot0.of_which_recharged, cSlot0.field_formulas?.of_which_recharged, cSlot0.raw_cells, 5, 0, cSlot0Exact.of_which_recharged) * cSlot0Fx : 0;
           const cApNet = cAp - cAu;
           const childPlCode = normalizePlCode_(tier?.productLine || periodRec?.product_line || job.product_line);
-
           let cEq = /^\d{4}-\d{2}$/.test(periodYm) ? parseDateToExcelSerial(`${periodYm}-01`) : null;
-          if (cEq === null && eqSerial !== null && eqSerial > 0) {
-            cEq = edateSerial(eqSerial, Math.max(0, Number(entry.sortIdx) || 0));
-          }
+          if (cEq === null && eqSerial !== null && eqSerial > 0) cEq = edateSerial(eqSerial, Math.max(0, Number(entry.sortIdx) || 0));
           const cEs = cEq !== null ? 1 : 0;
           const cEr = cEq !== null ? eomonthSerial(cEq, 0) : null;
-
           let cEt = 0;
           let cEw = 0;
           if (lc.periodStatus === "paused") {
@@ -1434,12 +1435,8 @@ export function computeJobVectors({
               cEt = basePeriodTargetRev;
             } else if (g.groupHasInvoices) {
               const openPool = g.groupNetFee - g.lockedRevSum;
-              const unlockedCount = g.activeMembers.filter(
-                (m) => m.lc.periodStatus !== "closed_pin" && !m.lc.isManualOverride
-              ).length;
-              cEt =
-                g.unlockedWeightSum > 0
-                  ? openPool * (Math.max(0, basePeriodTargetRev) / g.unlockedWeightSum)
+              const unlockedCount = g.activeMembers.filter((m) => m.lc.periodStatus !== "closed_pin" && !m.lc.isManualOverride).length;
+              cEt = g.unlockedWeightSum > 0 ? openPool * (Math.max(0, basePeriodTargetRev) / g.unlockedWeightSum)
                   : unlockedCount > 0
                     ? openPool / unlockedCount
                     : 0;
@@ -1475,12 +1472,10 @@ export function computeJobVectors({
             }
           }
 
-          const v10ChildDefCat = resolveDirectCostsSettings(tenantKeyInfo).useDirectContractorCosts ? "contractor" : "passthrough";
-          const uChildSplit = v10Job
-            ? splitChildExpensesByCategory(cExps, { primaryCurrency, fxMult, resolveExactFn: resolveFullPrecisionAmount_, defaultCategory: v10ChildDefCat })
-            : null;
-          const uEwContr = uChildSplit ? uChildSplit.contractor : cEw;
-          const uEwPt = uChildSplit ? uChildSplit.passthrough : 0;
+          const { contractor: uEwContr, passthrough: uEwPt } = resolveWave10UnifiedRetainerChildDc_({
+            v10Job, cEw, cExps, lc, periodRec, bgKey, bgAgg, tier, job, uChildSplit,
+            defaultCategory: resolveDirectCostsSettings(tenantKeyInfo).useDirectContractorCosts ? "contractor" : "passthrough",
+          });
           const cEu = v10Job ? cEt - uEwPt : cEt - cEw;
           vectors.push({
             jobId: job.id,

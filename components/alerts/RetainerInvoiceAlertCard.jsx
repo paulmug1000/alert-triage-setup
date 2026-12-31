@@ -1,6 +1,6 @@
 import React from "react";
 import { formatJobEndDateDisplay } from "../../utils/helpers";
-import { parseMoney } from "../../utils/formatMoney";
+import { formatMoney, parseMoney } from "../../utils/formatMoney";
 import { resolveEffectiveRetainerMatchCase } from "../../utils/retainerPossibleMatchHelpers";
 import ProactiveFinancialImpactNote from "./ProactiveFinancialImpactNote";
 
@@ -31,7 +31,12 @@ export default function RetainerInvoiceAlertCard({
   const possibleMatchAmount = m.possibleMatchAmount || alert?.possibleMatchAmount;
   const possibleMatchSentDate = m.possibleMatchSentDate || alert?.possibleMatchSentDate;
   const possibleMatchConfidence = m.possibleMatchConfidence || alert?.possibleMatchConfidence;
+  const possibleMatchJobUuid = m.possibleMatchJobUuid || alert?.possibleMatchJobUuid;
   const possibleMatchConfirmedRow = m.possibleMatchConfirmedRow || alert?.possibleMatchConfirmedRow;
+  const clientInfoForCurrency = typeof getClientInfoForAlert === "function" ? getClientInfoForAlert(alert) : null;
+  const currencySymbol = clientInfoForCurrency?.currencySymbol || selectedClient?.currencySymbol || m.currencySymbol || alert?.currencySymbol || undefined;
+  const thousandsSeparator = clientInfoForCurrency?.thousandsSeparator || selectedClient?.thousandsSeparator || m.thousandsSeparator || alert?.thousandsSeparator || undefined;
+  const fmtAmt = (v) => formatMoney(Number(v) || 0, 2, currencySymbol, thousandsSeparator);
   const possibleMatchStatus = m.possibleMatchStatus || alert?.possibleMatchStatus;
   const possibleMatchRetainerFeeAmount =
     m.possibleMatchRetainerFeeAmount ?? alert?.possibleMatchRetainerFeeAmount;
@@ -195,7 +200,7 @@ export default function RetainerInvoiceAlertCard({
       onClick={openMoveModal}
       style={{ ...btnBase, background: disabled ? "#94a3b8" : "#059669" }}
     >
-      {possibleMatchConfirmedRow ? "Move invoice to retainer" : "Attach invoice to retainer"}
+      {possibleMatchJobUuid || possibleMatchConfirmedRow ? "Move invoice to retainer" : "Attach invoice to retainer"}
     </button>
   ) : null;
 
@@ -267,7 +272,7 @@ export default function RetainerInvoiceAlertCard({
             </div>
           )}
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <span><strong>{effectiveMatchCase === "draft" ? "DRAFT invoice found:" : "Invoice found:"}</strong> #{possibleMatchInvoiceNo} for £{matchAmountNum.toFixed(2)}, sent {possibleMatchSentDate}</span>
+            <span><strong>{effectiveMatchCase === "draft" ? "Draft invoice found:" : "Invoice found:"}</strong> #{possibleMatchInvoiceNo} for {fmtAmt(matchAmountNum)}, sent {possibleMatchSentDate}</span>
             {typeof onViewInvoiceDetails === "function" && (
               <button
                 type="button"
@@ -295,20 +300,20 @@ export default function RetainerInvoiceAlertCard({
             )}
           </div>
           <div>
-            {possibleMatchConfirmedRow
+            {possibleMatchJobUuid || possibleMatchConfirmedRow
               ? `Already attached to a confirmed job${inPulseSuffix}`
               : `Not yet attached to any confirmed job${inPulseSuffix}`}
           </div>
           {effectiveMatchCase === "credit_adjusted" && (
             <div style={{ marginTop: "4px" }}>
-              Includes the full £{retainerFeeNum.toFixed(2)} retainer fee less £{Math.abs(adjustmentNum).toFixed(2)} credit
+              Includes the full {fmtAmt(retainerFeeNum)} retainer fee less {fmtAmt(Math.abs(adjustmentNum))} credit
               {adjustmentSummary ? ` (${adjustmentSummary})` : ""} — likely a one-off credit adjustment rather than a retainer value change.
             </div>
           )}
           {effectiveMatchCase === "mixed_extra" && (
             <div style={{ marginTop: "4px" }}>
-              Includes the full £{retainerFeeNum.toFixed(2)} retainer fee plus £{Math.abs(adjustmentNum).toFixed(2)} in additional items
-              {adjustmentSummary ? ` (${adjustmentSummary})` : ""} — split the invoice to keep the retainer at £{retainerFeeNum.toFixed(2)}.
+              Includes the full {fmtAmt(retainerFeeNum)} retainer fee plus {fmtAmt(Math.abs(adjustmentNum))} in additional items
+              {adjustmentSummary ? ` (${adjustmentSummary})` : ""} — split the invoice to keep the retainer at {fmtAmt(retainerFeeNum)}.
             </div>
           )}
           {effectiveMatchCase === "changed" && <div style={{ marginTop: "4px" }}>This may mean the retainer value has changed.</div>}

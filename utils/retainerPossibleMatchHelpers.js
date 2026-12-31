@@ -247,8 +247,7 @@ export function classifyPossibleRetainerInvoiceMatch({
               const remainderFeeLines = positiveFeeLines.filter((_, idx) => !matchedSet.has(idx));
               const remainderSum = r2_(
                 remainderFeeLines.reduce((s, l) => s + l.amount, 0) +
-                  negativeLines.reduce((s, l) => s + l.amount, 0) +
-                  Math.max(0, norm.rechargedTotal)
+                  negativeLines.reduce((s, l) => s + l.amount, 0)
               );
               if (remainderSum < -0.01) {
                 matchedFee = sub.sum;
@@ -382,7 +381,7 @@ export function resolveEffectiveRetainerMatchCase(alert, metadata = null) {
     revRaw !== undefined &&
     revRaw !== null &&
     revRaw !== "" &&
-    Math.abs((parseFloat(String(matchAmtRaw)) || 0) - (parseFloat(String(revRaw)) || 0)) > 0.01
+    Math.abs(parseMoney(matchAmtRaw) - parseMoney(revRaw)) > 0.01
   ) {
     return "changed";
   }

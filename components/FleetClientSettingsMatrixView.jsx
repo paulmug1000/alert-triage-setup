@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import FleetSettingsReviewModal from "./globalSettings/FleetSettingsReviewModal";
@@ -96,28 +96,31 @@ export default function FleetClientSettingsMatrixView({
     [clients]
   );
 
+  const loadAbortRef = useRef(null);
   const loadMatrix = useCallback(async () => {
     if (!effectiveIsAdmin) return;
+    loadAbortRef.current?.abort();
+    const ac = new AbortController();
+    loadAbortRef.current = ac;
     setLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/pma/fleet-client-settings");
+      const res = await fetch("/api/pma/fleet-client-settings", { signal: ac.signal });
       const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to load client settings matrix.");
-      }
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to load client settings matrix.");
       setClients(Array.isArray(data.clients) ? data.clients : []);
       setNewClientDefaults(data.newClientDefaults || null);
       setDefaultKpiColourRules(data.defaultKpiColourRules || null);
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to load client settings matrix.");
+      if (err?.name !== "AbortError") setErrorMsg(err?.message || "Failed to load client settings matrix.");
     } finally {
-      setLoading(false);
+      if (loadAbortRef.current === ac) setLoading(false);
     }
   }, [effectiveIsAdmin]);
 
   useEffect(() => {
     loadMatrix();
+    return () => loadAbortRef.current?.abort();
   }, [loadMatrix]);
 
   const stagedGroups = useMemo(() => {
@@ -140,19 +143,14 @@ export default function FleetClientSettingsMatrixView({
     return groups.sort((a, b) => a.clientName.localeCompare(b.clientName));
   }, [clients, stagedByClient]);
 
-  const totalStagedChanges = useMemo(
-    () => stagedGroups.reduce((sum, g) => sum + g.diffs.length, 0),
-    [stagedGroups]
-  );
-
-  const hasRecalcChanges = useMemo(
-    () =>
-      stagedGroups.some((g) =>
-        g.diffs.some((d) => Number(FLEET_SETTINGS_BY_ID[d.settingId]?.tier) === 2)
-      ),
-    [stagedGroups]
-  );
-
+  const pendingTextDraftCount = useMemo(() => Object.entries(cellTextDrafts).filter(([k, raw]) => {
+    const [cid, sid] = [k.slice(0, k.indexOf(":")), k.slice(k.indexOf(":") + 1)];
+    const c = clients.find((x) => x.clientId === cid);
+    const f = FLEET_SETTINGS_BY_ID[sid];
+    return Boolean(c && f && String(normalizeFleetSettingValue(f, raw, c.values?.[f.id])) !== String(stagedByClient[c.clientId]?.[f.id] ?? c.values?.[f.id] ?? ""));
+  }).length, [cellTextDrafts, clients, stagedByClient]);
+  const totalStagedChanges = useMemo(() => stagedGroups.reduce((s, g) => s + g.diffs.length, 0) + pendingTextDraftCount, [stagedGroups, pendingTextDraftCount]);
+  const hasRecalcChanges = useMemo(() => stagedGroups.some((g) => g.diffs.some((d) => Number(FLEET_SETTINGS_BY_ID[d.settingId]?.tier) === 2)), [stagedGroups]);
   const isDirty = totalStagedChanges > 0;
 
   useEffect(() => {
@@ -868,8 +866,13 @@ export default function FleetClientSettingsMatrixView({
             type="button"
             disabled={!isDirty || isReadOnly || saving}
             onClick={() => {
-              setReviewError("");
-              setShowReviewModal(true);
+              Object.entries(cellTextDrafts).forEach(([k, raw]) => {
+                const c = clients.find((x) => x.clientId === k.slice(0, k.indexOf(":")));
+                const f = FLEET_SETTINGS_BY_ID[k.slice(k.indexOf(":") + 1)];
+                if (c && f) stageClientValue(c, f, raw);
+              });
+              if (Object.keys(cellTextDrafts).length > 0) setCellTextDrafts({});
+              setReviewError(""); setShowReviewModal(true);
             }}
             style={{
               padding: "7px 16px",

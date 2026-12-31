@@ -60,9 +60,11 @@ function resolveTierForYm_(rateTiers, ym) {
       const toYm = String(t?.effective_to_ym || "").trim();
       return (!fromYm || ym >= fromYm) && (!toYm || ym <= toYm);
     })
-    .sort((a, b) =>
-      String(b?.effective_from_ym || "").localeCompare(String(a?.effective_from_ym || ""))
-    );
+    .sort((a, b) => {
+      const fromDiff = String(b?.effective_from_ym || "").localeCompare(String(a?.effective_from_ym || ""));
+      if (fromDiff !== 0) return fromDiff;
+      return String(b?.id || "").localeCompare(String(a?.id || ""));
+    });
   return matches[0] || null;
 }
 
@@ -122,9 +124,13 @@ export function computeCanonicalRetainerPeriodRowOffsets({
   const offsetByPeriodId = new Map();
   if (!Array.isArray(periods) || periods.length === 0) return offsetByPeriodId;
 
-  const sortedPeriods = [...periods].sort(
-    (a, b) => (Number(a?.period_index) || 0) - (Number(b?.period_index) || 0)
-  );
+  const sortedPeriods = [...periods].sort((a, b) => {
+    const idxDiff = (Number(a?.period_index) || 0) - (Number(b?.period_index) || 0);
+    if (idxDiff !== 0) return idxDiff;
+    const ymDiff = String(a?.period_ym || "").localeCompare(String(b?.period_ym || ""));
+    if (ymDiff !== 0) return ymDiff;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
   const linkedInvsByPeriodId = new Map();
   const linkedExpsByPeriodId = new Map();
 
@@ -188,9 +194,13 @@ export function healMissingRetainerPeriodPlaceholders({
 } = {}) {
   if (!Array.isArray(periods) || periods.length === 0) return [];
 
-  const sortedPeriods = [...periods].sort(
-    (a, b) => (Number(a?.period_index) || 0) - (Number(b?.period_index) || 0)
-  );
+  const sortedPeriods = [...periods].sort((a, b) => {
+    const idxDiff = (Number(a?.period_index) || 0) - (Number(b?.period_index) || 0);
+    if (idxDiff !== 0) return idxDiff;
+    const ymDiff = String(a?.period_ym || "").localeCompare(String(b?.period_ym || ""));
+    if (ymDiff !== 0) return ymDiff;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
   const isUnifiedAnchor = sortedPeriods.some((p) => p?.metadata?.unifiedPeriodAnchor === true);
   const periodIdSet = new Set(sortedPeriods.map((p) => p?.id).filter(Boolean));
   const canonicalOffsetByPeriodId = computeCanonicalRetainerPeriodRowOffsets({

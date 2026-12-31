@@ -21,7 +21,11 @@ import {
 } from "./clientSettingsService.js";
 import { invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
 import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
-import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import {
+  formatJobCostingPctDisplay,
+  normalizeJobCostingPct,
+  resolveDirectCostsSettings,
+} from "./calcEngine/wave10DirectCostsVersion.js";
 import { patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { saveNBToFindSettingsDirect } from "./relationalWorkspaceCashService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
@@ -291,7 +295,7 @@ function buildClientMatrixEntry_(clientRow, tki, sched, nb, out112, defaultKpiCo
     "customisation.thousandsSeparator": tki?.thousands_separator || ",",
     "customisation.profitSharePercent": tki?.profit_share_pct ?? 0,
     "customisation.profitShareAccrual": tki?.profit_share_accrual || "Monthly",
-    "customisation.profitSharePayment": tki?.profit_share_payment || "None",
+    "customisation.profitSharePayment": tki?.profit_share_payment || "YearlyM13",
     "jobs.jobCostingStyle": tki?.job_costing_style || "Standard",
     "jobs.standardChargeOutRate": tki?.standard_charge_out_rate ?? 2750,
     "jobs.contractorDayRate": tki?.contractor_day_rate ?? 2000,
@@ -405,7 +409,12 @@ function buildClientMatrixEntry_(clientRow, tki, sched, nb, out112, defaultKpiCo
   /** @type {Record<string, string>} */
   const summaries = {};
   for (const field of FLEET_SETTINGS_CATALOG) {
-    const normalized = normalizeFleetSettingValue(field, rawValues[field.id]);
+    const normalized =
+      field.id === "jobs.jobCostingPct"
+        ? formatJobCostingPctDisplay(rawValues[field.id])
+        : field.id === "main.fyCount"
+          ? normalizeFleetSettingValue({ ...field, max: 12 }, rawValues[field.id])
+          : normalizeFleetSettingValue(field, rawValues[field.id]);
     values[field.id] = normalized;
     if (field.kind === "readonly_link") {
       summaries[field.id] = normalized;
@@ -742,7 +751,12 @@ export async function applyFleetClientSettingsUpdates({
       if (!field) {
         throw createHttpError_(`Setting "${key}" is unknown or read-only.`, 400);
       }
-      cleanChanges[key] = normalizeFleetSettingValue(field, rawChanges[key]);
+      cleanChanges[key] =
+        key === "jobs.jobCostingPct"
+          ? formatJobCostingPctDisplay(normalizeJobCostingPct(rawChanges[key], 0))
+          : key === "main.fyCount"
+            ? normalizeFleetSettingValue({ ...field, max: 12 }, rawChanges[key])
+            : normalizeFleetSettingValue(field, rawChanges[key]);
     }
     validatedBatch.push({ clientId, clientName, changes: cleanChanges });
   }
@@ -843,6 +857,7 @@ export async function applyFleetClientSettingsUpdates({
           let needsKeyInfoBridgeOnly = false;
           let needsCalcRecalc = false;
           let didRecalcInSaveClientSettings = false;
+          let didWriteAfterStep1Recalc = false;
 
           // 1. Standard ClientSettingsView fields via saveClientSettings
           const settingsPatch = buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules);
@@ -870,6 +885,7 @@ export async function applyFleetClientSettingsUpdates({
               throw new Error(`Failed updating personal_income_tax_managed: ${error.message}`);
             }
             needsKeyInfoBridgeOnly = true;
+            didWriteAfterStep1Recalc = true;
           }
 
           // 3. Direct connector_state.crm_list_config + crm_field_mappings.projectRetainer.formatRule
@@ -905,6 +921,7 @@ export async function applyFleetClientSettingsUpdates({
               throw new Error(`Failed updating CRM deal type mapping: ${fmErr.message}`);
             }
             needsKeyInfoBridgeOnly = true;
+            didWriteAfterStep1Recalc = true;
           }
 
           // 4. Direct sync_schedules: automation_enabled
@@ -964,16 +981,28 @@ export async function applyFleetClientSettingsUpdates({
             }
 
             if (!directHandled || hasNbPerFy) {
+              let effectiveNb = nb;
+              if (didRecalcInSaveClientSettings || directHandled) {
+                const { data: freshNb, error: freshNbErr } = await sb
+                  .from("pulse_nb_to_find")
+                  .select(NB_SELECT_COLUMNS)
+                  .eq("client_id", clientRow.id)
+                  .maybeSingle();
+                if (freshNbErr) {
+                  throw new Error(`Failed re-reading pulse_nb_to_find: ${freshNbErr.message}`);
+                }
+                if (freshNb) effectiveNb = freshNb;
+              }
               const nextRollups =
-                nb?.budget_rollups && typeof nb.budget_rollups === "object"
-                  ? { ...nb.budget_rollups }
+                effectiveNb?.budget_rollups && typeof effectiveNb.budget_rollups === "object"
+                  ? { ...effectiveNb.budget_rollups }
                   : {
                       perFyListsEnabled: true,
                       targetsConfig: {
                         defaultUseBudget:
                           (hasNbUseBud
                             ? changes["nbToFind.useBudgetForTargets"]
-                            : toYesNo_(nb?.use_budget_for_targets, "Yes")) === "Yes",
+                            : toYesNo_(effectiveNb?.use_budget_for_targets, "Yes")) === "Yes",
                         useBudgetByFy: {},
                         customTargetsByYm: {},
                       },
@@ -994,13 +1023,13 @@ export async function applyFleetClientSettingsUpdates({
                 client_name: resolvedName,
                 use_targets: hasNbTargets
                   ? changes["nbToFind.useTargets"]
-                  : toYesNo_(nb?.use_targets, "No"),
+                  : toYesNo_(effectiveNb?.use_targets, "No"),
                 use_budget_for_targets: hasNbUseBud
                   ? changes["nbToFind.useBudgetForTargets"]
-                  : toYesNo_(nb?.use_budget_for_targets, "Yes"),
+                  : toYesNo_(effectiveNb?.use_budget_for_targets, "Yes"),
                 direct_costs_pct: hasNbDc
                   ? `${Math.round(parseRatioFromPercentStr_(changes["nbToFind.directCostsPct"]) * 10000) / 100}%`
-                  : fmtPct_(nb?.direct_costs_pct, "0%"),
+                  : fmtPct_(effectiveNb?.direct_costs_pct, "0%"),
                 budget_rollups: nextRollups,
                 updated_at: nowIso,
               };
@@ -1012,9 +1041,10 @@ export async function applyFleetClientSettingsUpdates({
               }
             }
             needsCalcRecalc = true;
+            didWriteAfterStep1Recalc = true;
           }
 
-          if (needsCalcRecalc && !didRecalcInSaveClientSettings) {
+          if (needsCalcRecalc && (!didRecalcInSaveClientSettings || didWriteAfterStep1Recalc)) {
             // multi-tenant-recalc-loop-ok: fleet batch settings update across distinct clients
             await recalculateClientPureRelational({
               clientId: clientRow.id,

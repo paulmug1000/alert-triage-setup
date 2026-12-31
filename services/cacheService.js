@@ -478,7 +478,7 @@ export async function resolvePortalCache({
     if (cleanTargetSheetId || cacheKey) {
       try {
         const postInvTs = await readEffectiveInvTs_(cleanTargetSheetId, cacheKey);
-        if (postInvTs > preInvTs || (postInvTs > 0 && postInvTs >= fetchStartMs)) {
+        if (postInvTs > preInvTs || (preInvTs === 0 && postInvTs > 0 && postInvTs >= fetchStartMs)) {
           return;
         }
       } catch { }
@@ -1133,7 +1133,12 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     } catch { }
   }
 
-  const invTsMs = Date.now();
+  const prevLocalMax = Math.max(
+    cleanClientId ? (_localInvTsByTarget.get(cleanClientId) || 0) : 0,
+    resolvedClientUuid ? (_localInvTsByTarget.get(resolvedClientUuid) || 0) : 0,
+    cleanMasterId ? (_localInvTsByTarget.get(cleanMasterId) || 0) : 0
+  );
+  const invTsMs = prevLocalMax > 0 ? Math.max(Date.now(), prevLocalMax + 1) : Date.now();
   if (cleanClientId) recordLocalInvTs_(_localInvTsByTarget, cleanClientId, invTsMs);
   if (resolvedClientUuid) recordLocalInvTs_(_localInvTsByTarget, resolvedClientUuid, invTsMs);
   if (cleanMasterId) recordLocalInvTs_(_localInvTsByTarget, cleanMasterId, invTsMs);

@@ -3753,34 +3753,58 @@ export async function seedNewClientTemplatesToSupabase(
   if (schedErr) throw new Error(`sync_schedules seed failed: ${schedErr.message}`);
 
   if (!existingNbSeedRes?.data?.id) {
-    const { error: nbSeedErr } = await supabase.from("pulse_nb_to_find").upsert(
-      {
-        client_id: clientId,
-        client_name: clientName,
-        use_targets: pNb.useTargets,
-        use_budget_for_targets: pNb.useBudgetForTargets,
-        direct_costs_pct: pNb.directCostsPct,
-        budget_rollups: {
-          perFyListsEnabled: Boolean(pNb.perFyListsEnabled),
-          targetsConfig: {
-            defaultUseBudget: pNb.useBudgetForTargets === "Yes",
-            useBudgetByFy: {},
-            customTargetsByYm: {},
-          },
+    const { checkDirectCostsV2SchemaStatus } = await import("./directCostsV2SchemaStatus.js");
+    const v10Schema = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ nbToFindReady: false }));
+    const contrPct = String(pNb.directContractorCostsPct || "0%").trim() || "0%";
+    const ptPct = String(pNb.directPassthroughCostsPct || "0%").trim() || "0%";
+    const nbSeedPayload = {
+      client_id: clientId,
+      client_name: clientName,
+      use_targets: pNb.useTargets,
+      use_budget_for_targets: pNb.useBudgetForTargets,
+      direct_costs_pct: pNb.directCostsPct,
+      ...(v10Schema?.nbToFindReady
+        ? {
+            direct_contractor_costs_pct: contrPct,
+            direct_passthrough_costs_pct: ptPct,
+          }
+        : {
+            field_notes: {
+              _directContractorCostsPct: contrPct,
+              _directPassthroughCostsPct: ptPct,
+            },
+          }),
+      budget_rollups: {
+        perFyListsEnabled: Boolean(pNb.perFyListsEnabled),
+        targetsConfig: {
+          defaultUseBudget: pNb.useBudgetForTargets === "Yes",
+          useBudgetByFy: {},
+          customTargetsByYm: {},
         },
-        updated_at: nowIso,
       },
+      updated_at: nowIso,
+    };
+    const { error: nbSeedErr } = await supabase.from("pulse_nb_to_find").upsert(
+      nbSeedPayload,
       { onConflict: "client_id" }
     );
     if (nbSeedErr) throw new Error(`pulse_nb_to_find seed failed: ${nbSeedErr.message}`);
   }
 
   const existingRowNums = new Set((existingOutRes?.data || []).map((r) => Number(r.sheet_row_num)));
+  const makingUpCosRatio = Number(pMain.makingUpCosPct || 0) || 0;
   const starterOutgoings = buildCanonicalStarterOutgoingItems({ clientId, clientName, nowIso })
     .filter((row) => !existingRowNums.has(Number(row.sheet_row_num)))
     .map((row) =>
-      Number(row.sheet_row_num) === 112 && pMain.makingUpCosPct > 0
-        ? { ...row, name: String(pMain.makingUpCosPct) }
+      Number(row.sheet_row_num) === 112 && makingUpCosRatio > 0
+        ? {
+            ...row,
+            name: String(makingUpCosRatio),
+            raw_scalars: {
+              ...(row.raw_scalars && typeof row.raw_scalars === "object" ? row.raw_scalars : {}),
+              "0": makingUpCosRatio,
+            },
+          }
         : row
     );
   if (starterOutgoings.length > 0) {

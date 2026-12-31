@@ -470,14 +470,14 @@ export function compileRetainerContractTimeline({
       return !inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st) && !isDraftInvoice(ref, st);
     });
     const hasRealInvoice = realInvs.length > 0;
-    const actualInvoicedNet = Math.max(
-      0,
-      ROUND2(
-        realInvs.reduce(
-          (acc, inv) =>
-            acc + (toNum(inv.amount, 0) - Math.max(0, toNum(inv.of_which_recharged ?? inv.ofWhichRechgd, 0))),
-          0
-        )
+    const actualInvoicedNet = ROUND2(
+      realInvs.reduce(
+        (acc, inv) => {
+          const amt = toNum(inv.amount, 0);
+          const rech = toNum(inv.of_which_recharged ?? inv.ofWhichRechgd, 0);
+          return acc + (amt < 0 ? amt - rech : amt - Math.max(0, rech));
+        },
+        0
       )
     );
     const pExps = [

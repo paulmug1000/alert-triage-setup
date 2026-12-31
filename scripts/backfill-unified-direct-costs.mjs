@@ -28,6 +28,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { classifyExpenseCostCategoryFromCoa } from "../utils/directCostCategoryHelper.js";
+import { isActiveClientRow } from "../utils/helpers.js";
 import { WAVE10_TEMPLATE_VERSION } from "../services/calcEngine/wave10DirectCostsVersion.js";
 import { buildWave10JobRowFormulas } from "../services/sheetBridge/wave10SheetFormulas.js";
 
@@ -524,14 +525,19 @@ async function main() {
     process.exit(1);
   }
 
-  const { data: clients, error: clErr } = await sb
-    .from("clients")
-    .select("id, client_name, status")
-    .neq("status", "archived")
-    .order("client_name", { ascending: true });
+  const { data: clients, error: clErr } = await fetchAllPagedRows((from, to) =>
+    sb
+      .from("clients")
+      .select("id, client_name, status, metadata")
+      .order("client_name", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (clErr) throw new Error(clErr.message);
 
-  const selected = (clients || []).filter((c) => !opts.client || c.client_name === opts.client);
+  const selected = (clients || []).filter(
+    (c) => isActiveClientRow(c) && (!opts.client || c.client_name === opts.client)
+  );
   console.log(`\nWave 10 Unified Direct Costs Backfill (${opts.apply ? "APPLY" : "DRY-RUN"}) — schemaReady=${schemaSt.schemaReady} — ${selected.length} client(s)\n`);
 
   for (const c of selected) {

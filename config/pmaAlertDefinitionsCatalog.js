@@ -165,7 +165,7 @@ export const PMA_ALERT_DEFINITION_GROUPS = [
       ),
       def(
         "pipeline_confirmed_overlap",
-        "Pipeline / Confirmed overlap",
+        "Pipeline / confirmed overlap",
         "proactive",
         "Flags jobs present in both pipeline and confirmed where the pipeline entry has not been closed out."
       ),

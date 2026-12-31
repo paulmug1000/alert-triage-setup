@@ -29,6 +29,7 @@ import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSche
 import { loadClientPaymentTranchesBundle } from "../paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "../jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaStatus.js";
+import { isMissingDirectCostsV2ColumnError } from "../directCostsV2SchemaStatus.js";
 import { loadClientBookingAdjustmentsBundle } from "../bookingAdjustmentsSchemaStatus.js";
 import { loadClientEmployeeTermsBundle } from "../employeeTermsAndDividendsSchemaStatus.js";
 import { computeFyCalendar, computeDualFyCalendars, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
@@ -599,6 +600,8 @@ const CASH_ROW_LABELS = Object.freeze({
 export const DAG_VECTORS_VERSION = 10;
 const RETAINER_SERIES_SELECT_COLS =
   "id, client_id, tab_type, series_type, series_key, series_name, product_line, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date, metadata";
+const RETAINER_SERIES_SELECT_COLS_V10 =
+  `${RETAINER_SERIES_SELECT_COLS}, base_contractor_costs, base_passthrough_costs, job_costing_opt_out`;
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isBlankMetricCell_(v) {
@@ -730,7 +733,12 @@ async function fetchPaginatedByClientId_(supabase, table, clientId, selectCols =
     if (typeof extraFilterFn === "function") q = extraFilterFn(q);
     q = q.order("id", { ascending: true }).range(from, from + 999);
     const { data, error } = await q;
-    if (error) throw new Error(`${table} query failed: ${error.message}`);
+    if (error) {
+      if (table === "pulse_retainer_series" && selectCols === RETAINER_SERIES_SELECT_COLS_V10 && isMissingDirectCostsV2ColumnError(error)) {
+        return fetchPaginatedByClientId_(supabase, table, clientId, RETAINER_SERIES_SELECT_COLS, extraFilterFn);
+      }
+      throw new Error(`${table} query failed: ${error.message}`);
+    }
     if (!Array.isArray(data) || data.length === 0) break;
     out.push(...data);
     if (data.length < 1000) break;
@@ -1836,7 +1844,7 @@ export async function loadPureRelationalInputs(
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_job_invoices", clientId) : Promise.resolve([]),
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_job_expenses", clientId) : Promise.resolve([]),
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_retainer_periods", clientId) : Promise.resolve([]),
-          needJobs ? fetchPaginatedByClientId_(supabase, "pulse_retainer_series", clientId, RETAINER_SERIES_SELECT_COLS) : Promise.resolve([]),
+          needJobs ? fetchPaginatedByClientId_(supabase, "pulse_retainer_series", clientId, RETAINER_SERIES_SELECT_COLS_V10) : Promise.resolve([]),
           needEmployees ? fetchPaginatedByClientId_(supabase, "pulse_employees", clientId) : Promise.resolve([]),
           (needEmployees || needBudget) && adjStatus.schemaReady
             ? fetchPaginatedByClientId_(supabase, "pulse_employee_adjustments", clientId, EMP_ADJ_SELECT_COLS)
@@ -1957,7 +1965,7 @@ export async function loadPureRelationalInputs(
     fetchPaginatedByClientId_(supabase, "pulse_job_invoices", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_job_expenses", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_retainer_periods", clientId),
-    fetchPaginatedByClientId_(supabase, "pulse_retainer_series", clientId, RETAINER_SERIES_SELECT_COLS),
+    fetchPaginatedByClientId_(supabase, "pulse_retainer_series", clientId, RETAINER_SERIES_SELECT_COLS_V10),
     fetchPaginatedByClientId_(supabase, "pulse_employees", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_outgoing_items", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_contractor_entries", clientId),

@@ -573,13 +573,16 @@ export function computeScheduledBookedTotalsForJob({
       pausedCount += 1;
     }
 
-    const mInc = ROUND2(v10Bookings ? mRev - (cp?.monthlyPassthroughCosts != null ? toNum_(cp.monthlyPassthroughCosts, 0) * fxMult : 0) : mRev - mDc);
+    const mPt = st === "paused" ? 0 : (cp?.monthlyPassthroughCosts != null ? toNum_(cp.monthlyPassthroughCosts, 0) * fxMult : 0);
+    const mContr = st === "paused" ? 0 : (cp?.monthlyContractorCosts != null ? toNum_(cp.monthlyContractorCosts, 0) * fxMult : 0);
+    const mInc = ROUND2(v10Bookings ? mRev - mPt : mRev - mDc);
     totalRev = ROUND2(totalRev + mRev);
     totalInc = ROUND2(totalInc + mInc);
     periodAmountsByYm[ym] = {
       revenue: ROUND2(mRev),
       directCosts: ROUND2(mDc),
       income: mInc,
+      ...(v10Bookings ? { monthlyContractorCosts: ROUND2(mContr), monthlyPassthroughCosts: ROUND2(mPt) } : {}),
       status: st,
       isManualOverride: isOv,
     };

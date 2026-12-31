@@ -20,7 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { SPLIT_MODULE_FAMILIES } from "../tests/reliability/helpers/readSplitSource.mjs";
-import { resolveCanonicalAppRoot } from "./lib/verificationCacheUtils.mjs";
+import { resolveCanonicalAppRoot, computeFilesFingerprint } from "./lib/verificationCacheUtils.mjs";
 
 const LINT_ROOT_PREFIXES = ["pages/", "components/", "hooks/", "contexts/", "services/", "utils/", "config/", "scripts/", "tests/"];
 const LINT_EXT_RE = /\.(?:js|jsx|mjs|ts|tsx)$/i;
@@ -61,19 +61,7 @@ function walkRepoFiles(appRoot, relDir, out) {
 }
 
 function computeDepGraphFingerprint(appRoot, relFiles) {
-  let maxMtime = 0;
-  let totalSize = 0;
-  for (const rel of relFiles) {
-    try {
-      const st = fs.statSync(path.join(appRoot, rel));
-      const m = Math.trunc(st.mtimeMs);
-      if (m > maxMtime) maxMtime = m;
-      totalSize += st.size;
-    } catch {
-      // ignore missing race
-    }
-  }
-  return `${relFiles.length}:${maxMtime}:${totalSize}`;
+  return computeFilesFingerprint(appRoot, relFiles, ["test-dep-graph-v2"]) || `${relFiles.length}:fallback`;
 }
 
 /**

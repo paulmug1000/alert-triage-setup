@@ -560,25 +560,54 @@ export async function resolveSupabaseSheetContext({
     await _sheetContextCache.inFlight;
   }
 
-  if (clientId && UUID_REGEX_CTX.test(String(clientId).trim())) {
-    const matchedById = _sheetContextCache.byClientId?.get(String(clientId).trim().toLowerCase());
-    if (matchedById) return matchedById;
+  const hasValidClientNameClaim_ = (entry) => {
+    if (!entry) return false;
+    if (clientName === undefined || clientName === null) return true;
+    if (typeof clientName !== "string") return false;
+    const rawClaim = clientName.trim();
+    if (!rawClaim || rawClaim.toLowerCase() === "admin") return true;
+    const claimLow = rawClaim.toLowerCase();
+    const claimNorm = normalizeClientKey_(rawClaim);
+    const entryName = String(entry.clientName || "").trim().toLowerCase();
+    const entryNorm = String(entry.normalizedKey || "").trim().toLowerCase();
+    return Boolean(
+      (entryName && (entryName === claimLow || normalizeClientKey_(entryName) === claimNorm)) ||
+      (entryNorm && (entryNorm === claimLow || entryNorm === claimNorm))
+    );
+  };
+
+  if (typeof clientId === "string") {
+    const trimmedClientId = clientId.trim();
+    if (trimmedClientId && UUID_REGEX_CTX.test(trimmedClientId)) {
+      const matchedById = _sheetContextCache.byClientId?.get(trimmedClientId.toLowerCase());
+      if (matchedById) {
+        return hasValidClientNameClaim_(matchedById) ? matchedById : null;
+      }
+    }
   }
   const effectiveSpreadsheetId = spreadsheetId || clientSheetId || masterSheetId || reconSheetId;
-  if (effectiveSpreadsheetId) {
-    const trimmedSp = String(effectiveSpreadsheetId).trim();
-    if (UUID_REGEX_CTX.test(trimmedSp)) {
-      const matchedById = _sheetContextCache.byClientId?.get(trimmedSp.toLowerCase());
-      if (matchedById) return matchedById;
+  if (typeof effectiveSpreadsheetId === "string") {
+    const trimmedSp = effectiveSpreadsheetId.trim();
+    if (trimmedSp) {
+      if (UUID_REGEX_CTX.test(trimmedSp)) {
+        const matchedById = _sheetContextCache.byClientId?.get(trimmedSp.toLowerCase());
+        if (matchedById) {
+          return hasValidClientNameClaim_(matchedById) ? matchedById : null;
+        }
+      }
+      const cleanId = extractSheetIdFromUrl(trimmedSp) || trimmedSp;
+      const matched = _sheetContextCache.bySheetId.get(cleanId);
+      if (matched) {
+        return hasValidClientNameClaim_(matched) ? matched : null;
+      }
     }
-    const cleanId = extractSheetIdFromUrl(effectiveSpreadsheetId) || trimmedSp;
-    const matched = _sheetContextCache.bySheetId.get(cleanId);
-    if (matched) return matched;
   }
-  if (clientName) {
-    const cleanName = String(clientName).trim().toLowerCase();
-    const matched = _sheetContextCache.byClientName.get(cleanName) || _sheetContextCache.byClientName.get(normalizeClientKey_(cleanName));
-    if (matched) return matched;
+  if (typeof clientName === "string") {
+    const cleanName = clientName.trim().toLowerCase();
+    if (cleanName) {
+      const matched = _sheetContextCache.byClientName.get(cleanName) || _sheetContextCache.byClientName.get(normalizeClientKey_(cleanName));
+      if (matched) return matched;
+    }
   }
   return null;
 }

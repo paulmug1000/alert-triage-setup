@@ -20,16 +20,19 @@ import {
   sanitizeSpreadsheetTerms,
   stripSheetTextEscape,
 } from "../utils/helpers.js";
-import { parseMoney } from "../utils/formatMoney.js";
+import { getCurrencySymbol, parseMoney } from "../utils/formatMoney.js";
+import { parseInvoiceDateToYmd } from "../utils/portalInvoicesHelpers.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { resolveAuthorizedApiTenant } from "./userPermissions.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineRecomputeService.js";
 import { relinkCommissionsForJobTransition } from "./commissionsService.js";
-import { getToleranceValues, reconcileInvoiceRechargedFromLines, resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
+import { getToleranceValues, normalizeAccountingInvoiceDbRow, reconcileInvoiceRechargedFromLines, resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
 import {
   moveInvoiceToJobDirect,
   deleteJobDirect,
@@ -42,7 +45,7 @@ import {
   captureConfirmedJobBookingsBeforeSafe,
   reconcileConfirmedJobBookingsAfterSafe,
 } from "./utils/jobSlotMoveMetaHelpers.js";
-import { normalizeInvoiceLineItems_, getNonZeroLineItems_ } from "./invoiceMatchingHelpers.js";
+import { getNonZeroLineItems_ } from "./invoiceMatchingHelpers.js";
 import {
   applyMovedInvoiceSlotMetadataDirect,
   buildJobInvoiceLineIdsDbPatch,
@@ -100,6 +103,12 @@ function parseDateAny_(raw) {
       const d = new Date(yr, mo, parseInt(dmy[1], 10));
       if (!Number.isNaN(d.getTime())) return d;
     }
+  }
+  const ymd = parseInvoiceDateToYmd(s);
+  if (ymd) {
+    const [y, m, d] = ymd.split("-").map(Number);
+    const parsed = new Date(y, m - 1, d);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
   }
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
@@ -317,10 +326,12 @@ function resolveTargetPeriod_({
 }
 
 async function lookupAccountingInvoice_(supabase, clientId, invoiceNo, accountingInvoiceId = null) {
+  const selectCols =
+    "id, external_id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, line_items, record_kind, currency_code, currency_rate, raw_row, credit_note_meta";
   if (accountingInvoiceId && /^[0-9a-f-]{36}$/i.test(String(accountingInvoiceId).trim())) {
     const { data: byId } = await supabase
       .from("accounting_invoices")
-      .select("id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, recharged_amount, line_items, record_kind")
+      .select(selectCols)
       .eq("client_id", clientId)
       .eq("id", String(accountingInvoiceId).trim())
       .maybeSingle();
@@ -330,24 +341,38 @@ async function lookupAccountingInvoice_(supabase, clientId, invoiceNo, accountin
   if (!cleanNo) return null;
   const { data: exactRows } = await supabase
     .from("accounting_invoices")
-    .select("id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, recharged_amount, line_items, record_kind")
+    .select(selectCols)
     .eq("client_id", clientId)
     .eq("record_kind", "invoice")
     .eq("invoice_number", cleanNo)
+    .order("id", { ascending: true })
     .limit(5);
   if (Array.isArray(exactRows) && exactRows.length > 0) return exactRows[0];
+  const escapedPattern = cleanNo.replace(/[\\%_,"()]/g, "");
+  if (!escapedPattern) return null;
   const { data: rows, error } = await supabase
     .from("accounting_invoices")
-    .select("id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, recharged_amount, line_items, record_kind")
+    .select(selectCols)
     .eq("client_id", clientId)
     .eq("record_kind", "invoice")
-    .limit(500);
+    .ilike("invoice_number", `%${escapedPattern}%`)
+    .order("id", { ascending: true })
+    .limit(50);
   if (error || !Array.isArray(rows) || rows.length === 0) return null;
   const normQ = normalizeRefKey_(cleanNo);
   const direct = rows.find((r) => normalizeRefKey_(r.invoice_number) === normQ);
   if (direct) return direct;
   const matched = resolveCanonicalInvoiceMatch(cleanNo, rows);
   return matched || null;
+}
+
+function normalizeHomeInvoiceAmounts_(acctInv, tenantKeyInfo) {
+  if (!acctInv) return null;
+  const accountingTool = String(
+    tenantKeyInfo?.accounting_tool || tenantKeyInfo?.key_info_extra?.accountingTool || ""
+  ).trim();
+  const baseCurrency = String(tenantKeyInfo?.primary_currency || "GBP").trim().toUpperCase() || "GBP";
+  return normalizeAccountingInvoiceDbRow(acctInv, { accountingTool, baseCurrency });
 }
 
 async function loadTargetedJobsBundleForMove_(supabase, sbCtx, { jobUuid = null, sourceJobUuid = null, acctInvId = null, invoiceNo = "", sourceConfirmedRow = null } = {}) {
@@ -532,18 +557,27 @@ export async function computeRetainerMoveInvoicePreviewDirect({
     return { handled: true, success: false, statusCode: 404, error: "Could not find this retainer job." };
   }
 
+  const tenantKeyInfo = sbCtx?.tenantKeyInfo || (await loadTenantKeyInfo(sbCtx.clientId).catch(() => ({})));
+  const currencySymbol = getCurrencySymbol(tenantKeyInfo?.currency_symbol || "");
   const acctInv = await lookupAccountingInvoice_(supabase, sbCtx.clientId, possibleMatchInvoiceNo);
+  const normAcct = normalizeHomeInvoiceAmounts_(acctInv, tenantKeyInfo);
   const canonicalRef = stripSheetTextEscape(String(acctInv?.invoice_number || possibleMatchInvoiceNo || "")).trim();
   const invoiceAmount = round2_(
-    acctInv?.sub_total !== undefined && acctInv?.sub_total !== null
-      ? Number(acctInv.sub_total)
-      : parseMoney(possibleMatchAmount)
+    normAcct ? normAcct.subTotalGbp : parseMoney(possibleMatchAmount)
   );
-  const lineItems = acctInv ? normalizeInvoiceLineItems_(acctInv.line_items).filter((l) => Math.abs(l.amount) > 0.005) : [];
+  const lineItems = normAcct
+    ? normAcct.lineItems
+        .map((l) => ({ ...l, amount: l.amountGbp }))
+        .filter((l) => Math.abs(l.amount) > 0.005)
+    : [];
   const invTypeUpper = String(acctInv?.invoice_type || "").toUpperCase();
-  const isCnAcct = invTypeUpper === "ACCRECCREDIT" || invTypeUpper === "CREDITMEMO" || invoiceAmount < -0.004;
-  const rechargedAmount = reconcileInvoiceRechargedFromLines(Number(acctInv?.recharged_amount) || 0, lineItems, { isCreditNote: isCnAcct });
-  const invoiceNetFee = round2_(Math.max(0, invoiceAmount - rechargedAmount));
+  const isCnAcct = Boolean(normAcct?.isCreditNote) || invTypeUpper === "ACCRECCREDIT" || invTypeUpper === "CREDITMEMO" || invoiceAmount < -0.004;
+  const rechargedAmount = reconcileInvoiceRechargedFromLines(
+    normAcct ? normAcct.rechargedAmountGbp : 0,
+    lineItems,
+    { isCreditNote: isCnAcct }
+  );
+  const invoiceNetFee = round2_(isCnAcct ? (invoiceAmount - rechargedAmount) : Math.max(0, invoiceAmount - rechargedAmount));
   const rawSentDate = acctInv?.issue_date || possibleMatchSentDate;
   const invoiceSentDate = fmtShortDate_(parseDateAny_(rawSentDate)) || String(possibleMatchSentDate || "");
   const invoiceStatus = canonicalizeInvoiceStatus(acctInv?.status || possibleMatchStatus || "Sent") || "Sent";
@@ -584,7 +618,8 @@ export async function computeRetainerMoveInvoicePreviewDirect({
     invoiceAmount,
     rechargedAmount,
     invoiceNetFee,
-    vatAmount: round2_(Number(acctInv?.tax_total) || parseMoney(possibleMatchVatAmount)),
+    vatAmount: round2_(normAcct ? normAcct.taxTotalGbp : parseMoney(possibleMatchVatAmount)),
+    currencySymbol,
     invoiceSentDate,
     invoiceStatus,
     lineItems,
@@ -648,7 +683,10 @@ export async function applyRetainerMoveInvoiceDirect({
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = unwrapSheetId(masterSheetId) || masterSheetId;
 
   const supabase = getSupabaseAdmin();
+  const tenantKeyInfo = sbCtx?.tenantKeyInfo || (await loadTenantKeyInfo(sbCtx.clientId).catch(() => ({})));
+  const currencySymbol = getCurrencySymbol(tenantKeyInfo?.currency_symbol || "");
   const acctInv = await lookupAccountingInvoice_(supabase, sbCtx.clientId, invoiceNo, accountingInvoiceId);
+  const normAcct = normalizeHomeInvoiceAmounts_(acctInv, tenantKeyInfo);
   const canonicalRef = stripSheetTextEscape(String(acctInv?.invoice_number || invoiceNo || "")).trim();
   if (!canonicalRef) {
     return { handled: true, success: false, statusCode: 400, error: "Missing invoice reference." };
@@ -681,17 +719,23 @@ export async function applyRetainerMoveInvoiceDirect({
   }
 
   const effAmount = round2_(
-    acctInv?.sub_total !== undefined && acctInv?.sub_total !== null ? Number(acctInv.sub_total) : parseMoney(invoiceAmount)
+    normAcct ? normAcct.subTotalGbp : parseMoney(invoiceAmount)
   );
-  const effNonZeroLines = acctInv ? getNonZeroLineItems_(acctInv.line_items) : [];
+  const rawEffLines = acctInv ? getNonZeroLineItems_(acctInv.line_items) : [];
+  const normLinesHome = normAcct ? normAcct.lineItems.map((l) => ({ ...l, amount: l.amountGbp })) : [];
+  const effNonZeroLines = normLinesHome.length > 0 ? normLinesHome.filter((l) => Math.abs(l.amount) > 0.005) : rawEffLines;
   const effTypeUpper = String(acctInv?.invoice_type || "").toUpperCase();
-  const effIsCn = effTypeUpper === "ACCRECCREDIT" || effTypeUpper === "CREDITMEMO" || effAmount < -0.004;
-  const effRecharged = reconcileInvoiceRechargedFromLines(Number(acctInv?.recharged_amount) || 0, effNonZeroLines, { isCreditNote: effIsCn });
-  const effNetFee = round2_(Math.max(0, effAmount - effRecharged));
+  const effIsCn = Boolean(normAcct?.isCreditNote) || effTypeUpper === "ACCRECCREDIT" || effTypeUpper === "CREDITMEMO" || effAmount < -0.004;
+  const effRecharged = reconcileInvoiceRechargedFromLines(
+    normAcct ? normAcct.rechargedAmountGbp : 0,
+    effNonZeroLines,
+    { isCreditNote: effIsCn }
+  );
+  const effNetFee = round2_(effIsCn ? (effAmount - effRecharged) : Math.max(0, effAmount - effRecharged));
   const effSentObj = parseDateAny_(acctInv?.issue_date || invoiceSentDate);
   const effSentStr = fmtShortDate_(effSentObj) || String(invoiceSentDate || "");
   const effStatus = canonicalizeInvoiceStatus(acctInv?.status || invoiceStatus || "Sent") || "Sent";
-  const allLineIds = effNonZeroLines.map((l) => l.lineId).filter(Boolean);
+  const allLineIds = rawEffLines.map((l) => l.lineId).filter(Boolean);
 
   const parsedOffset = targetRowOffset !== null && targetRowOffset !== undefined && targetRowOffset !== "" ? parseInt(String(targetRowOffset), 10) : null;
   const targetPeriod = resolveTargetPeriod_({
@@ -727,12 +771,12 @@ export async function applyRetainerMoveInvoiceDirect({
   const todayYmd = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
   const timing = resolveInvoicePaymentDates({
     status: effStatus,
-    isCreditNote: false,
+    isCreditNote: effIsCn,
     sendDateYmd: normalizePaymentDateYmd(effSentObj || acctInv?.issue_date),
     acctDueDateYmd: acctInv?.due_date || "",
     acctPaidDateYmd: acctInv?.fully_paid_date || "",
     defaultDaysToPay,
-    expectedPaymentDateMode: resolveExpectedPaymentDateMode(sbCtx?.tenantKeyInfo || {}),
+    expectedPaymentDateMode: resolveExpectedPaymentDateMode(tenantKeyInfo || {}),
     customerStat: customerStats ? lookupCustomerPaymentStat(customerStats, targetJob.customer_name || "") : null,
     todayYmd,
     rollPastDueToFuture: true,
@@ -744,169 +788,8 @@ export async function applyRetainerMoveInvoiceDirect({
   let deletedSourceJob = false;
   let periodRevenueUpdated = false;
 
-  await withDeferredClientCommit(sbCtx, async () => {
-    if (srcHit && !srcHit.willDeleteSourceJob) {
-    // Keep source job intact; relocate only this invoice via moveInvoiceToJobDirect
-    const targetBaseRow = parseValidRow_(targetJob.sheet_row_num) || 2;
-    const moveRes = await moveInvoiceToJobDirect({
-      clientSheetId: sbCtx.clientSheetId || cleanSheetId,
-      clientName: sbCtx.clientName,
-      masterSheetId: sbCtx.masterSheetId || "",
-      tabName: "Confirmed",
-      sourceRowNum: parseValidRow_(srcHit.sourceJob.sheet_row_num) || parseValidRow_(sourceConfirmedRow) || 2,
-      sourceSlotNum: (Number(srcHit.sourceInv.slot_index) || 0) + 1 || (parseInt(String(sourceSlotNum || 1), 10) || 1),
-      sourceJobClient: srcHit.sourceJob.customer_name || "",
-      sourceJobName: srcHit.sourceJob.job_name || "",
-      targetJobClient: targetJob.customer_name || "",
-      targetJobName: targetJob.job_name || "",
-      targetRowNum: targetBaseRow + effRowOffset,
-      targetSlotNum: 1,
-      createNewRow: false,
-      invoice: {
-        amount: effAmount,
-        invoiceNo: canonicalRef,
-        ref: canonicalRef,
-        sentDate: effSentStr,
-        daysToPay: effDaysToPay,
-        status: effStatus,
-        ofWhichRechgd: effRecharged,
-        accountingInvoiceId: acctInv?.id || srcHit.sourceInv.accounting_invoice_id || null,
-      },
-      sourceJobUuid: srcHit.sourceJob.id,
-      sourceInvoiceUuid: srcHit.sourceInv.id,
-      targetJobUuid: targetJob.id,
-    });
-    if (!moveRes?.handled || moveRes.success === false) {
-      return {
-        handled: true,
-        success: false,
-        statusCode: 400,
-        error: "Failed moving invoice onto retainer.",
-      };
-    }
-  } else {
-    // Unattached OR single-invoice standalone source job that will be removed cleanly
-    const beforeTargetBook = await captureConfirmedJobBookingsBeforeSafe({
-      supabase,
-      clientId: sbCtx.clientId,
-      job: targetJob,
-      tabName: "Confirmed",
-    });
-
-    const extraChildRows = effIsVar
-      ? 0
-      : Math.max(0, effRowOffset - Math.max(0, Number(targetJob.sheet_child_row_count) || 0));
-    const reconcRes = await reconcileAndPersistJobSlotsDirect_({
-      sbCtx,
-      supabase,
-      tabName: "Confirmed",
-      job: targetJob,
-      normalizeKind: null,
-      extraChildRows,
-      repackSlots: false,
-      skipBridgeSync: true,
-      skipCommit: true,
-      mutateProjectedGridFn: async ({ writeCell }) => {
-        const vRowIdx0 = 1 + effRowOffset;
-        writeCell(vRowIdx0, 41, effAmount);
-        writeCell(vRowIdx0, 42, canonicalRef);
-        if (effSentStr) writeCell(vRowIdx0, 43, effSentStr);
-        writeCell(vRowIdx0, 44, effDaysToPay);
-        writeCell(vRowIdx0, 45, effStatus);
-        if (effRecharged > 0.005) writeCell(vRowIdx0, 46, effRecharged);
-        return {};
-      },
-    });
-    if (!reconcRes?.handled) {
-      return { handled: true, success: false, statusCode: 500, error: "Could not update retainer billing slot." };
-    }
-
-    const placedInv = (reconcRes.persistedInvs || []).find(
-      (i) => Number(i.row_offset) === effRowOffset && Number(i.slot_index) === 0
-    );
-    if (placedInv?.id) {
-      const nextFn = placedInv.field_notes && typeof placedInv.field_notes === "object" ? { ...placedInv.field_notes } : {};
-      clearOriginalSendDateOnSlot({ field_notes: nextFn });
-      const lineAllocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
-        lineAllocationsReady: false,
-      }));
-      const linePatch =
-        allLineIds.length > 0
-          ? buildJobInvoiceLineIdsDbPatch(
-              { accounting_line_ids: allLineIds, field_notes: nextFn },
-              { typedReady: Boolean(lineAllocStatus?.lineAllocationsReady), existingFieldNotes: nextFn }
-            )
-          : {};
-      const invUpdate = {
-        is_placeholder: false,
-        original_send_date: "",
-        ...(acctInv?.id ? { accounting_invoice_id: acctInv.id } : {}),
-        field_notes: linePatch.field_notes || nextFn,
-        ...(linePatch.accounting_line_ids ? { accounting_line_ids: linePatch.accounting_line_ids } : {}),
-      };
-      const { error: invUpdErr } = await supabase
-        .from("pulse_job_invoices")
-        .update(invUpdate)
-        .eq("id", placedInv.id)
-        .eq("client_id", sbCtx.clientId);
-      if (invUpdErr) {
-        throw new Error(`Failed updating moved retainer invoice metadata: ${invUpdErr.message}`);
-      }
-      if (allLineIds.length > 0) {
-        await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, targetJob.id, [
-          { rowOffset: effRowOffset, slotIndex: 0, invoiceRef: canonicalRef, accountingLineIds: allLineIds },
-        ]).catch(() => {});
-      }
-    }
-
-    if (!effIsVar) {
-      await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
-        tabName: "Confirmed",
-        job: reconcRes.job,
-        invoices: reconcRes.persistedInvs,
-        expenses: reconcRes.persistedExps,
-      });
-    }
-    await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
-      tabName: "Confirmed",
-      jobId: targetJob.id,
-      repackSlots: false,
-    });
-    await reconcileConfirmedJobBookingsAfterSafe({
-      supabase,
-      sbCtx,
-      jobId: targetJob.id,
-      captured: beforeTargetBook,
-      sessionUser,
-      sourceOrigin: "pma",
-      skipCacheAndDirty: true,
-    });
-
-    if (srcHit && srcHit.willDeleteSourceJob) {
-      await relinkCommissionsForJobTransition({
-        supabase,
-        clientId: sbCtx.clientId,
-        fromJobId: srcHit.sourceJob.id,
-        fromRetainerSeriesId: srcHit.sourceJob.retainer_series_id || null,
-        toJobId: targetJob.id,
-        toRetainerSeriesId: targetJob.retainer_series_id || null,
-        toTabType: "confirmed",
-        clearRetainerSeriesIfAbsent: true,
-      }).catch(() => {});
-      const delRes = await deleteJobDirect({
-        clientSheetId: sbCtx.clientSheetId || cleanSheetId,
-        clientName: sbCtx.clientName,
-        targetTab: "Confirmed",
-        jobUuid: srcHit.sourceJob.id,
-        rowNum: parseValidRow_(srcHit.sourceJob.sheet_row_num),
-        sessionUser,
-        sourceOrigin: "pma",
-      });
-      deletedSourceJob = Boolean(delRes?.success);
-    }
-  }
-
-  if (Boolean(overridePeriodRevenue) && amountDiffers) {
+  const applyPeriodRevenueOverrideIfNeeded_ = async () => {
+    if (!Boolean(overridePeriodRevenue) || !amountDiffers) return;
     if (effIsVar) {
       const varTag = isJobVariableRetainer_(targetJob);
       const nextTag = formatVariableRetainerTag({
@@ -945,14 +828,277 @@ export async function applyRetainerMoveInvoiceDirect({
       });
       periodRevenueUpdated = Boolean(ovRes?.success);
     }
-  }
+  };
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
-    deferComparisonRecompute: true,
-    onlyCrossJobFormulas: true,
-    editedJobId: targetJob.id,
+  const commitOutcome = await withDeferredClientCommit(sbCtx, async () => {
+    const beforeTargetBook = await captureConfirmedJobBookingsBeforeSafe({
+      supabase,
+      clientId: sbCtx.clientId,
+      job: targetJob,
+      tabName: "Confirmed",
+    });
+
+    if (srcHit && !srcHit.willDeleteSourceJob) {
+      // Keep source job intact; relocate only this invoice via moveInvoiceToJobDirect (UUID + rowOffset safe for overflow retainers)
+      const targetBaseRow = parseValidRow_(targetJob.sheet_row_num);
+      const moveRes = await moveInvoiceToJobDirect({
+        clientSheetId: sbCtx.clientSheetId || cleanSheetId,
+        clientName: sbCtx.clientName,
+        masterSheetId: sbCtx.masterSheetId || "",
+        tabName: "Confirmed",
+        sourceRowNum: parseValidRow_(srcHit.sourceJob.sheet_row_num) || parseValidRow_(sourceConfirmedRow),
+        sourceSlotNum: (Number(srcHit.sourceInv.slot_index) || 0) + 1 || (parseInt(String(sourceSlotNum || 1), 10) || 1),
+        sourceJobClient: srcHit.sourceJob.customer_name || "",
+        sourceJobName: srcHit.sourceJob.job_name || "",
+        targetJobClient: targetJob.customer_name || "",
+        targetJobName: targetJob.job_name || "",
+        targetRowNum: targetBaseRow !== null ? targetBaseRow + effRowOffset : null,
+        targetRowOffset: effRowOffset,
+        targetSlotNum: 1,
+        createNewRow: false,
+        invoice: {
+          amount: effAmount,
+          invoiceNo: canonicalRef,
+          ref: canonicalRef,
+          sentDate: effSentStr,
+          daysToPay: effDaysToPay,
+          status: effStatus,
+          ofWhichRechgd: effRecharged,
+          accountingInvoiceId: acctInv?.id || srcHit.sourceInv.accounting_invoice_id || null,
+        },
+        sourceJobUuid: srcHit.sourceJob.id,
+        sourceInvoiceUuid: srcHit.sourceInv.id,
+        targetJobUuid: targetJob.id,
+      });
+      if (!moveRes?.handled || moveRes.success === false) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: moveRes?.statusCode || 400,
+          error: moveRes?.error || "Failed moving invoice onto retainer.",
+        };
+      }
+      // Clear original_send_date on relocated invoice slot
+      const { data: tgtInvsAfter } = await supabase
+        .from("pulse_job_invoices")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", targetJob.id);
+      const relocatedInv = (tgtInvsAfter || []).find(
+        (i) =>
+          (srcHit.sourceInv?.id && i.id === srcHit.sourceInv.id) ||
+          (acctInv?.id && i.accounting_invoice_id === acctInv.id) ||
+          normalizeRefKey_(i.invoice_ref) === normalizeRefKey_(canonicalRef)
+      );
+      if (relocatedInv?.id) {
+        const nextRelocFn = relocatedInv.field_notes && typeof relocatedInv.field_notes === "object"
+          ? { ...relocatedInv.field_notes }
+          : {};
+        clearOriginalSendDateOnSlot({ field_notes: nextRelocFn });
+        const { error: relocUpdErr } = await supabase
+          .from("pulse_job_invoices")
+          .update({ original_send_date: "", field_notes: nextRelocFn })
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", relocatedInv.id);
+        if (relocUpdErr) {
+          console.warn("[retainerMoveInvoiceService] Failed clearing original_send_date on relocated slot:", relocUpdErr.message);
+        }
+      }
+      if (!effIsVar) {
+        const [{ data: freshTgtJob }, { data: freshTgtExps }] = await Promise.all([
+          supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("id", targetJob.id).maybeSingle(),
+          supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", targetJob.id),
+        ]);
+        await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
+          tabName: "Confirmed",
+          job: freshTgtJob || targetJob,
+          invoices: tgtInvsAfter || [],
+          expenses: freshTgtExps || [],
+        });
+      }
+      await applyPeriodRevenueOverrideIfNeeded_();
+      await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
+        tabName: "Confirmed",
+        jobId: targetJob.id,
+        repackSlots: false,
+      });
+      await reconcileConfirmedJobBookingsAfterSafe({
+        supabase,
+        sbCtx,
+        jobId: targetJob.id,
+        captured: beforeTargetBook,
+        sessionUser,
+        sourceOrigin: "pma",
+        skipCacheAndDirty: true,
+      });
+    } else {
+      // Unattached OR single-invoice standalone source job that will be removed cleanly
+      const extraChildRows = effIsVar
+        ? 0
+        : Math.max(0, effRowOffset - Math.max(0, Number(targetJob.sheet_child_row_count) || 0));
+      const reconcRes = await reconcileAndPersistJobSlotsDirect_({
+        sbCtx,
+        supabase,
+        tabName: "Confirmed",
+        job: targetJob,
+        normalizeKind: null,
+        extraChildRows,
+        repackSlots: false,
+        skipBridgeSync: true,
+        skipCommit: true,
+        mutateProjectedGridFn: async ({ writeCell }) => {
+          const vRowIdx0 = 1 + effRowOffset;
+          writeCell(vRowIdx0, 41, effAmount);
+          writeCell(vRowIdx0, 42, canonicalRef);
+          if (effSentStr) writeCell(vRowIdx0, 43, effSentStr);
+          writeCell(vRowIdx0, 44, effDaysToPay);
+          writeCell(vRowIdx0, 45, effStatus);
+          if (Math.abs(effRecharged) > 0.005) writeCell(vRowIdx0, 46, effRecharged);
+          return {};
+        },
+      });
+      if (!reconcRes?.handled) {
+        return { handled: true, success: false, statusCode: 500, error: "Could not update retainer billing slot." };
+      }
+
+      const placedInv = (reconcRes.persistedInvs || []).find(
+        (i) => Number(i.row_offset) === effRowOffset && Number(i.slot_index) === 0
+      );
+      if (placedInv?.id) {
+        const srcInv = srcHit?.sourceInv || null;
+        const mergedCellNotes = {
+          ...(srcInv?.cell_notes && typeof srcInv.cell_notes === "object" ? srcInv.cell_notes : {}),
+          ...(placedInv.cell_notes && typeof placedInv.cell_notes === "object" ? placedInv.cell_notes : {}),
+        };
+        const nextFn = placedInv.field_notes && typeof placedInv.field_notes === "object" ? { ...placedInv.field_notes } : {};
+        clearOriginalSendDateOnSlot({ field_notes: nextFn });
+        const lineAllocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+          lineAllocationsReady: false,
+        }));
+        const linePatch =
+          allLineIds.length > 0
+            ? buildJobInvoiceLineIdsDbPatch(
+                { accounting_line_ids: allLineIds, field_notes: nextFn },
+                { typedReady: Boolean(lineAllocStatus?.lineAllocationsReady), existingFieldNotes: nextFn }
+              )
+            : {};
+        const invUpdate = {
+          is_placeholder: false,
+          original_send_date: "",
+          ...(acctInv?.id ? { accounting_invoice_id: acctInv.id } : {}),
+          ...(srcInv?.cost_month ? { cost_month: srcInv.cost_month } : {}),
+          ...(Object.keys(mergedCellNotes).length > 0 ? { cell_notes: mergedCellNotes } : {}),
+          ...(srcInv?.override_payment_date !== undefined ? { override_payment_date: srcInv.override_payment_date } : {}),
+          ...(srcInv?.override_note !== undefined ? { override_note: srcInv.override_note } : {}),
+          ...(srcInv?.override_status !== undefined ? { override_status: srcInv.override_status } : {}),
+          ...(srcInv?.override_set_by !== undefined ? { override_set_by: srcInv.override_set_by } : {}),
+          ...(srcInv?.override_set_at !== undefined ? { override_set_at: srcInv.override_set_at } : {}),
+          field_notes: linePatch.field_notes || nextFn,
+          ...(linePatch.accounting_line_ids ? { accounting_line_ids: linePatch.accounting_line_ids } : {}),
+        };
+        const { error: invUpdErr } = await supabase
+          .from("pulse_job_invoices")
+          .update(invUpdate)
+          .eq("id", placedInv.id)
+          .eq("client_id", sbCtx.clientId);
+        if (invUpdErr) {
+          throw new Error(`Failed updating moved retainer invoice metadata: ${invUpdErr.message}`);
+        }
+        if (allLineIds.length > 0) {
+          await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, targetJob.id, [
+            { rowOffset: effRowOffset, slotIndex: 0, invoiceRef: canonicalRef, accountingLineIds: allLineIds },
+          ]).catch(() => {});
+        }
+        // Repoint child invoice FKs (0074 payment tranches & 0050 commission instalments) before source deletion
+        if (srcInv?.id && srcInv.id !== placedInv.id) {
+          for (const fkTable of ["pulse_payment_tranches", "pulse_job_commission_instalments"]) {
+            const { error: fkErr } = await supabase
+              .from(fkTable)
+              .update({ job_invoice_id: placedInv.id })
+              .eq("client_id", sbCtx.clientId)
+              .eq("job_invoice_id", srcInv.id);
+            if (fkErr && fkErr.code !== "42P01" && fkErr.code !== "PGRST205") {
+              console.warn(`[retainerMoveInvoiceService] ${fkTable}.job_invoice_id repoint warning:`, fkErr.message);
+            }
+          }
+        }
+      }
+
+      if (!effIsVar) {
+        await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
+          tabName: "Confirmed",
+          job: reconcRes.job,
+          invoices: reconcRes.persistedInvs,
+          expenses: reconcRes.persistedExps,
+        });
+      }
+      await applyPeriodRevenueOverrideIfNeeded_();
+      await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
+        tabName: "Confirmed",
+        jobId: targetJob.id,
+        repackSlots: false,
+      });
+      await reconcileConfirmedJobBookingsAfterSafe({
+        supabase,
+        sbCtx,
+        jobId: targetJob.id,
+        captured: beforeTargetBook,
+        sessionUser,
+        sourceOrigin: "pma",
+        skipCacheAndDirty: true,
+      });
+
+      if (srcHit && srcHit.willDeleteSourceJob) {
+        for (const [tbl, col] of [
+          ["crm_deals_raw", "matched_job_id"],
+          ["pulse_crm_overrides", "job_id"],
+          ["pulse_notes", "job_id"],
+          ["pulse_alerts", "job_id"],
+          ["pulse_alerts", "secondary_job_id"],
+        ]) {
+          const { error: rpErr } = await supabase
+            .from(tbl)
+            .update({ [col]: targetJob.id })
+            .eq("client_id", sbCtx.clientId)
+            .eq(col, srcHit.sourceJob.id);
+          if (rpErr && !["42P01", "42703", "PGRST205", "PGRST204"].includes(String(rpErr.code || ""))) {
+            console.warn(`[retainerMoveInvoiceService] ${tbl}.${col} repoint warning:`, rpErr.message);
+          }
+        }
+        await relinkCommissionsForJobTransition({
+          supabase,
+          clientId: sbCtx.clientId,
+          fromJobId: srcHit.sourceJob.id,
+          fromRetainerSeriesId: srcHit.sourceJob.retainer_series_id || null,
+          toJobId: targetJob.id,
+          toRetainerSeriesId: targetJob.retainer_series_id || null,
+          toTabType: "confirmed",
+          clearRetainerSeriesIfAbsent: true,
+        }).catch(() => {});
+        const delRes = await deleteJobDirect({
+          clientSheetId: sbCtx.clientSheetId || cleanSheetId,
+          clientName: sbCtx.clientName,
+          targetTab: "Confirmed",
+          jobUuid: srcHit.sourceJob.id,
+          rowNum: parseValidRow_(srcHit.sourceJob.sheet_row_num),
+          sessionUser,
+          sourceOrigin: "pma",
+        });
+        deletedSourceJob = Boolean(delRes?.success);
+      }
+    }
+
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+      deferComparisonRecompute: true,
+      onlyCrossJobFormulas: true,
+      editedJobId: targetJob.id,
+    });
+    return { handled: true, success: true };
   });
-  });
+
+  if (commitOutcome && commitOutcome.success === false) {
+    return commitOutcome;
+  }
 
   await invalidatePmaClientCache(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId, [
     "retainers",
@@ -973,6 +1119,7 @@ export async function applyRetainerMoveInvoiceDirect({
     periodYm: effPeriodYm,
     invoiceNo: canonicalRef,
     invoiceAmount: effAmount,
+    currencySymbol,
     deletedSourceJob,
     periodRevenueUpdated,
   };
@@ -982,7 +1129,26 @@ export async function handleComputeRetainerMoveInvoicePreview(req, res) {
   const sessionUser = req._liveSessionUser || req.sessionUser || null;
   const isAdminUser = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   try {
-    const result = await computeRetainerMoveInvoicePreviewDirect(req.body || {});
+    const body = req.body || {};
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: body.clientId,
+      clientName: body.clientName,
+      clientSheetId: body.clientSheetId,
+      masterSheetId: body.masterSheetId,
+      sheets: req._sheets || null,
+    });
+    if (!auth?.authorized) {
+      return res.status(auth?.status || 403).json({
+        success: false,
+        error: isAdminUser ? (auth?.error || "Forbidden") : sanitizeSpreadsheetTerms(auth?.error || "Forbidden"),
+      });
+    }
+    const result = await computeRetainerMoveInvoicePreviewDirect({
+      ...body,
+      clientId: auth.clientId || body.clientId,
+      clientName: auth.clientName || body.clientName,
+      clientSheetId: auth.clientSheetId || body.clientSheetId,
+    });
     if (!result?.success) {
       const errMsg = result?.error || "Could not compute move preview.";
       return res.status(result?.statusCode || 400).json({
@@ -1004,8 +1170,26 @@ export async function handleComputeRetainerMoveInvoicePreview(req, res) {
 export async function handleApplyRetainerMoveInvoice(req, res, sheets, sessionUser) {
   const isAdminUser = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   try {
+    const body = req.body || {};
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: body.clientId,
+      clientName: body.clientName,
+      clientSheetId: body.clientSheetId,
+      masterSheetId: body.masterSheetId,
+      sheets,
+    });
+    if (!auth?.authorized) {
+      return res.status(auth?.status || 403).json({
+        success: false,
+        error: isAdminUser ? (auth?.error || "Forbidden") : sanitizeSpreadsheetTerms(auth?.error || "Forbidden"),
+      });
+    }
     const result = await applyRetainerMoveInvoiceDirect({
-      ...(req.body || {}),
+      ...body,
+      clientId: auth.clientId || body.clientId,
+      clientName: auth.clientName || body.clientName,
+      clientSheetId: auth.clientSheetId || body.clientSheetId,
+      masterSheetId: auth.masterSheetId || body.masterSheetId,
       isSysAdmin: isAdminUser,
       sessionUser,
     });
@@ -1016,12 +1200,13 @@ export async function handleApplyRetainerMoveInvoice(req, res, sheets, sessionUs
         error: isAdminUser ? errMsg : sanitizeSpreadsheetTerms(errMsg),
       });
     }
+    const sym = result.currencySymbol || "£";
     await logPmaActivity(sheets, {
-      automationCommanderSheetId: req.body?.automationCommanderSheetId,
-      clientName: result.clientName || req.body?.clientName || "",
+      automationCommanderSheetId: body?.automationCommanderSheetId,
+      clientName: result.clientName || body?.clientName || "",
       category: "RETAINERS",
       action: result.deletedSourceJob ? "Invoice moved to retainer" : "Invoice attached to retainer",
-      summary: `${result.deletedSourceJob ? "Moved" : "Attached"} #${result.invoiceNo} (£${Number(result.invoiceAmount || 0).toFixed(2)}) onto ${req.body?.jobName || "retainer"} (${result.periodLabel || result.periodYm || ""})`,
+      summary: `${result.deletedSourceJob ? "Moved" : "Attached"} #${result.invoiceNo} (${sym}${Number(result.invoiceAmount || 0).toFixed(2)}) onto ${body?.jobName || "retainer"} (${result.periodLabel || result.periodYm || ""})`,
       details: {
         invoiceNo: result.invoiceNo,
         deletedSourceJob: result.deletedSourceJob,

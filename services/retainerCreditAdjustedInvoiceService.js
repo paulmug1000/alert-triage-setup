@@ -19,6 +19,8 @@ import {
   parseVariableRetainerTag,
 } from "../utils/helpers.js";
 import { parseMoney } from "../utils/formatMoney.js";
+import { parseInvoiceDateToYmd } from "../utils/portalInvoicesHelpers.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import {
   partitionCreditAdjustedInvoiceLines_,
   findCreditAdjustedRetainerSlot_,
@@ -54,6 +56,12 @@ function formatPeriodLabelFromYm_(ymStr) {
 function parseDateSafe_(raw) {
   if (!raw && raw !== 0) return null;
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  const ymd = parseInvoiceDateToYmd(raw);
+  if (ymd) {
+    const [y, m, d] = ymd.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
   const s = String(raw).trim();
   if (!s) return null;
   const d = new Date(s);
@@ -236,19 +244,26 @@ export function applyCreditAdjustedRetainerMatchOnRepo_(
 
     const baseMonthlyRev = round2_(parseMoney(job.revenue));
     const jobInvs = repo.getInvoicesForJob(job.id) || [];
+    const bgCountMap = new Map();
+    for (const p of periods) {
+      const bgKey = String(p?.billing_group_key || "").trim();
+      if (bgKey) bgCountMap.set(bgKey, (bgCountMap.get(bgKey) || 0) + 1);
+    }
     const allIndices = new Set(periods.map((p) => Number(p.period_index)));
     allIndices.add(periodIndex);
     const candidateEntries = [...allIndices]
       .sort((a, b) => a - b)
       .map((pIdx) => {
-        if (pIdx === periodIndex) return { netFee: netFeeAmt, rowInterval: 1 };
         const pRow = periods.find((p) => Number(p.period_index) === pIdx);
+        const bgKey = String(pRow?.billing_group_key || "").trim();
+        const rowInterval = bgKey ? Math.max(1, bgCountMap.get(bgKey) || 1) : 1;
+        if (pIdx === periodIndex) return { netFee: netFeeAmt, rowInterval };
         const pOff = Number(pRow?.metadata?.sourceRowOffset) || pIdx + 1;
         const pSlot0 = jobInvs.find((i) => Number(i.row_offset) === pOff && Number(i.slot_index) === 0);
         const fee = pSlot0
           ? Math.max(0, round2_((Number(pSlot0.amount) || 0) - (Number(pSlot0.of_which_recharged) || 0)))
-          : baseMonthlyRev;
-        return { netFee: fee, rowInterval: 1 };
+          : round2_(baseMonthlyRev * rowInterval);
+        return { netFee: fee, rowInterval };
       });
     const alignment = checkFixedRetainerInPlaceRevenueAlignment({
       baseMonthlyRevenue: baseMonthlyRev,
@@ -330,37 +345,39 @@ export async function finalizeCreditAdjustedRetainerMatchesPostCommit_({
   dryRun = false,
 } = {}) {
   if (dryRun || !ctx?.clientId) return;
-  for (const co of creditAdjustedCarveOuts || []) {
-    await updateFixedRetainerPeriodRevenueDirect({
-      clientId: ctx.clientId,
-      clientSheetId: ctx.clientSheetId || "",
-      masterSheetId: ctx.masterSheetId || "",
-      clientName: ctx.clientName || "",
-      tabName: "Confirmed",
-      jobUuid: co.jobUuid,
-      retainerPeriodId: co.retainerPeriodId,
-      periodIndex: co.periodIndex,
-      rowOffset: co.rowOffset,
-      periodYm: co.periodYm,
-      newPeriodRevenue: co.newPeriodRevenue,
-      resetToBase: false,
-      allowPlacedPeriod: true,
-      isSysAdmin: true,
-      userEmail: "automation",
-    }).catch((err) => {
-      console.warn("[RetainerCreditAdjusted] Post-commit carve-out warning:", err?.message || err);
-    });
-  }
-  for (const alert of creditAdjustedAlerts || []) {
-    if (!alert) continue;
-    await upsertImmediateProactivePulseAlert({
-      clientId: ctx.clientId,
-      clientName: ctx.clientName || "",
-      alert,
-    }).catch((err) => {
-      console.warn("[RetainerCreditAdjusted] Immediate alert upsert warning:", err?.message || err);
-    });
-  }
+  await withDeferredClientCommit(ctx, async () => {
+    for (const co of creditAdjustedCarveOuts || []) {
+      await updateFixedRetainerPeriodRevenueDirect({
+        clientId: ctx.clientId,
+        clientSheetId: ctx.clientSheetId || "",
+        masterSheetId: ctx.masterSheetId || "",
+        clientName: ctx.clientName || "",
+        tabName: "Confirmed",
+        jobUuid: co.jobUuid,
+        retainerPeriodId: co.retainerPeriodId,
+        periodIndex: co.periodIndex,
+        rowOffset: co.rowOffset,
+        periodYm: co.periodYm,
+        newPeriodRevenue: co.newPeriodRevenue,
+        resetToBase: false,
+        allowPlacedPeriod: true,
+        isSysAdmin: true,
+        userEmail: "automation",
+      }).catch((err) => {
+        console.warn("[RetainerCreditAdjusted] Post-commit carve-out warning:", err?.message || err);
+      });
+    }
+    for (const alert of creditAdjustedAlerts || []) {
+      if (!alert) continue;
+      await upsertImmediateProactivePulseAlert({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName || "",
+        alert,
+      }).catch((err) => {
+        console.warn("[RetainerCreditAdjusted] Immediate alert upsert warning:", err?.message || err);
+      });
+    }
+  });
 }
 
 /**

@@ -585,61 +585,118 @@ export async function syncAllExternalSheetPeriodLinks({
     let metaChanged = false;
     let newRev = null;
     let newDc = null;
+    const pendingOkFields = [];
 
-    for (const fType of ["revenue", "directCosts"]) {
-      const key = `${period.id}:${fType}`;
-      if (!resolvedValues.has(key)) continue;
-      checked++;
-      const res = resolvedValues.get(key);
-      const prevCfg = prevLinks[fType];
-      if (!res.ok) {
-        errors++;
-        nextLinks[fType] = { ...prevCfg, lastStatus: "error", lastError: res.error, lastCheckedAt: nowIso };
-        metaChanged = true;
-        details.push({ clientName: cl.client_name, jobUuid: period.job_id, retainerPeriodId: period.id, periodYm: period.period_ym, fieldType: fType, status: "error", error: res.error });
-        continue;
+    try {
+      for (const fType of ["revenue", "directCosts"]) {
+        const key = `${period.id}:${fType}`;
+        if (!resolvedValues.has(key)) continue;
+        checked++;
+        const res = resolvedValues.get(key);
+        const prevCfg = prevLinks[fType];
+        if (!res.ok) {
+          errors++;
+          nextLinks[fType] = { ...prevCfg, lastStatus: "error", lastError: res.error, lastCheckedAt: nowIso };
+          metaChanged = true;
+          details.push({ clientName: cl.client_name, jobUuid: period.job_id, retainerPeriodId: period.id, periodYm: period.period_ym, fieldType: fType, status: "error", error: res.error });
+          continue;
+        }
+        const prevRaw = fType === "revenue" ? period.revenue : period.direct_costs;
+        const prevVal = Number(prevRaw) || 0;
+        const valChanged = prevRaw === null || prevRaw === undefined || Math.abs(res.value - Number(prevRaw)) > 0.005;
+        const wasErrored = prevCfg.lastStatus === "error" || Boolean(prevCfg.lastError);
+        const lastValChanged = prevCfg.lastValue == null || Math.abs(Number(prevCfg.lastValue) - res.value) > 0.005;
+
+        nextLinks[fType] = { ...prevCfg, linked: true, lastValue: res.value, lastSyncedAt: nowIso, lastCheckedAt: nowIso, lastStatus: "ok", lastError: null };
+        metaChanged = metaChanged || valChanged || wasErrored || lastValChanged;
+        pendingOkFields.push({ fType, prevVal, value: res.value, willWrite: valChanged || forceWrite });
+
+        if (valChanged || forceWrite) {
+          if (fType === "revenue") newRev = res.value;
+          else newDc = res.value;
+        }
       }
-      const prevVal = Number(fType === "revenue" ? period.revenue : period.direct_costs) || 0;
-      const valChanged = Math.abs(res.value - prevVal) > 0.005;
-      const wasErrored = prevCfg.lastStatus === "error" || Boolean(prevCfg.lastError);
-      const lastValChanged = prevCfg.lastValue == null || Math.abs(Number(prevCfg.lastValue) - res.value) > 0.005;
 
-      nextLinks[fType] = { ...prevCfg, linked: true, lastValue: res.value, lastSyncedAt: nowIso, lastCheckedAt: nowIso, lastStatus: "ok", lastError: null };
-      metaChanged = metaChanged || valChanged || wasErrored || lastValChanged;
+      if (newRev !== null || newDc !== null) {
+        const effectiveSheetId = cl.client_sheet_id || (cl.normalized_key ? `sb-client-${cl.normalized_key}` : `sb-client-${cl.id}`);
+        await setRetainerPeriodOverride({ // multi-tenant-recalc-loop-ok
+          sessionUser: sysSession,
+          clientId: cl.id,
+          clientSheetId: effectiveSheetId,
+          clientName: cl.client_name,
+          jobId: period.job_id,
+          retainerSeriesId: period.retainer_series_id || "",
+          periodYm: period.period_ym,
+          monthlyRevenue: newRev,
+          monthlyDirectCosts: newDc,
+          resetToTier: false,
+          unlockClosedMonths: true,
+        });
 
-      if (valChanged || forceWrite) {
-        if (fType === "revenue") newRev = res.value;
-        else newDc = res.value;
-        updated++;
-        details.push({ clientName: cl.client_name, jobUuid: period.job_id, retainerPeriodId: period.id, periodYm: period.period_ym, fieldType: fType, status: "updated", previousValue: prevVal, value: res.value });
+        for (const item of pendingOkFields) {
+          if (item.willWrite) {
+            updated++;
+            details.push({ clientName: cl.client_name, jobUuid: period.job_id, retainerPeriodId: period.id, periodYm: period.period_ym, fieldType: item.fType, status: "updated", previousValue: item.prevVal, value: item.value });
+          }
+        }
+
+        if (metaChanged) {
+          const { data: freshPeriod } = await sb
+            .from("pulse_retainer_periods")
+            .select("metadata")
+            .eq("client_id", cl.id)
+            .eq("id", period.id)
+            .maybeSingle();
+          const freshMeta = freshPeriod?.metadata && typeof freshPeriod.metadata === "object" ? freshPeriod.metadata : prevMeta;
+          const { error: mErr } = await sb
+            .from("pulse_retainer_periods")
+            .update({ metadata: { ...freshMeta, _externalLinks: nextLinks } })
+            .eq("client_id", cl.id)
+            .eq("id", period.id);
+          if (mErr) throw new Error(`Failed updating period external link metadata (${period.id}): ${mErr.message}`);
+        }
+      } else if (metaChanged) {
+        const { error: mErr } = await sb
+          .from("pulse_retainer_periods")
+          .update({ metadata: { ...prevMeta, _externalLinks: nextLinks } })
+          .eq("client_id", cl.id)
+          .eq("id", period.id);
+        if (mErr) throw new Error(`Failed updating period external link metadata (${period.id}): ${mErr.message}`);
+        await invalidatePmaClientCache(cl.client_sheet_id, cl.master_sheet_id || null, ["jobs", "retainers", "views"]).catch(() => {});
       }
-    }
-
-    if (metaChanged) {
-      const { error: mErr } = await sb
+    } catch (periodErr) {
+      errors++;
+      const errMsg = periodErr?.message || String(periodErr);
+      const errLinks = { ...prevLinks };
+      const targetFields = pendingOkFields.length > 0
+        ? pendingOkFields.filter((i) => i.willWrite).map((i) => i.fType)
+        : Object.keys(prevLinks).filter((fk) => fk === "revenue" || fk === "directCosts");
+      for (const fType of targetFields) {
+        errLinks[fType] = {
+          ...(prevLinks[fType] || {}),
+          lastStatus: "error",
+          lastError: errMsg,
+          lastCheckedAt: nowIso,
+        };
+        details.push({
+          clientName: cl.client_name,
+          jobUuid: period.job_id,
+          retainerPeriodId: period.id,
+          periodYm: period.period_ym,
+          fieldType: fType,
+          status: "error",
+          error: errMsg,
+        });
+      }
+      await sb
         .from("pulse_retainer_periods")
-        .update({ metadata: { ...prevMeta, _externalLinks: nextLinks } })
+        .update({ metadata: { ...prevMeta, _externalLinks: errLinks } })
         .eq("client_id", cl.id)
-        .eq("id", period.id);
-      if (mErr) throw new Error(`Failed updating period external link metadata (${period.id}): ${mErr.message}`);
-    }
-
-    if (newRev !== null || newDc !== null) {
-      const effectiveSheetId = cl.client_sheet_id || (cl.normalized_key ? `sb-client-${cl.normalized_key}` : `sb-client-${cl.id}`);
-      await setRetainerPeriodOverride({ // multi-tenant-recalc-loop-ok
-        sessionUser: sysSession,
-        clientId: cl.id,
-        clientSheetId: effectiveSheetId,
-        clientName: cl.client_name,
-        jobId: period.job_id,
-        retainerSeriesId: period.retainer_series_id || "",
-        periodYm: period.period_ym,
-        monthlyRevenue: newRev,
-        monthlyDirectCosts: newDc,
-        resetToTier: false,
-        unlockClosedMonths: true,
-      });
-    } else if (metaChanged) {
+        .eq("id", period.id)
+        .then(({ error: eErr }) => {
+          if (eErr) console.warn(`[externalSheetPeriodLinks] Failed saving error status (${period.id}):`, eErr.message);
+        })
+        .catch(() => {});
       await invalidatePmaClientCache(cl.client_sheet_id, cl.master_sheet_id || null, ["jobs", "retainers", "views"]).catch(() => {});
     }
   }

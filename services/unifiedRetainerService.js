@@ -477,7 +477,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
         if (nextStatus !== "closed_pin") nextStatus = "active";
         if (!hasExtRev) delete nextMeta.revenueOverridden;
         if (!hasExtDc) delete nextMeta.directCostOverridden;
-        nextManual = Boolean(hasExtRev && hasExtDc);
+        nextManual = Boolean(hasExtRev || hasExtDc);
       } else {
         if (nextStatus === "paused") nextStatus = "active";
         const hasRevOv = ov.monthlyRevenue !== null && ov.monthlyRevenue !== undefined;
@@ -490,7 +490,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
           nextDc = ROUND2(Number(ov.monthlyDirectCosts) || 0);
           nextMeta.directCostOverridden = true;
         }
-        nextManual = Boolean((hasRevOv && hasDcOv) || (nextMeta.revenueOverridden && nextMeta.directCostOverridden));
+        nextManual = Boolean(hasRevOv || hasDcOv || nextMeta.revenueOverridden || nextMeta.directCostOverridden);
         if (ov.productLine) {
           nextMeta.productLineOverridden = ov.productLine;
         }
@@ -555,7 +555,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
       vat_applicable: jobRow.vat_applicable || "Yes",
       product_line: (mOv && !mOv.resetToTier && mOv.productLine) || jobRow.product_line || "",
       period_status: pOv?.paused ? "paused" : "active",
-      is_manual_override: Boolean(hasRevOv && hasDcOv),
+      is_manual_override: Boolean(hasRevOv || hasDcOv),
       billing_group_key: "",
       rate_tier_id: null,
       metadata: {
@@ -758,7 +758,13 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
         const prefix = cp.billingIntervalMonths === 3 ? "PLACE-INV-QTR" : "PLACE-INV";
         const keepPh = autoPhInvs[0] || null;
         for (const extra of autoPhInvs.slice(1)) if (extra.id) placeholderInvDeletes.push(extra.id);
-        const sendInfo = cp.expectedGroupSendDate || computeSendDateForMonth(cp.periodYm, 28).sheetDate;
+        const keepPhRolled = Boolean(
+          (keepPh?.original_send_date || keepPh?.field_notes?._sendTiming?.originalSendDate || keepPh?.field_notes?._originalSendDate) &&
+          String(keepPh?.send_date || "").trim()
+        );
+        const sendInfo = keepPhRolled
+          ? String(keepPh.send_date).trim()
+          : (cp.expectedGroupSendDate || computeSendDateForMonth(cp.periodYm, 28).sheetDate);
         const resolvedInvRef = keepPh?.invoice_ref || makePlaceholderRef_(prefix, cp.periodYm);
         placeholderInvUpserts.push({
           ...(keepPh?.id ? { id: keepPh.id } : { id: crypto.randomUUID() }),
@@ -776,6 +782,8 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
           days_to_pay: keepPh?.days_to_pay ?? defaultDaysToPay,
           status: "",
           is_placeholder: true,
+          ...(keepPhRolled && keepPh?.original_send_date ? { original_send_date: keepPh.original_send_date } : {}),
+          ...(keepPhRolled && keepPh?.field_notes ? { field_notes: keepPh.field_notes } : {}),
           raw_cells: [cp.expectedGroupInvoiceNet, resolvedInvRef, sendInfo, keepPh?.days_to_pay ?? defaultDaysToPay, "", 0, ""],
         });
       }
@@ -805,7 +813,13 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
             }
           }
         }
-        const expDate = keepExp?.received_date || cp.expectedGroupSendDate || computeSendDateForMonth(cp.periodYm, 28).sheetDate;
+        const keepExpRolled = Boolean(
+          (keepExp?.original_received_date || keepExp?.field_notes?._receiveTiming?.originalReceivedDate || keepExp?.field_notes?._originalReceivedDate) &&
+          String(keepExp?.received_date || "").trim()
+        );
+        const expDate = keepExpRolled
+          ? String(keepExp.received_date).trim()
+          : (keepExp?.received_date || cp.expectedGroupSendDate || computeSendDateForMonth(cp.periodYm, 28).sheetDate);
         const extId = keepExp?.external_app_id || makePlaceholderRef_("PLACE-EXP", cp.periodYm);
         const descStr = keepExp?.description || "Placeholder - auto";
         const vatStr = keepExp?.vat_applicable || jobRow.vat_applicable || "Yes";
@@ -816,6 +830,8 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
           row_offset: targetOff, slot_index: targetSlot, slot_order: (targetOff - rowOff) * 3 + targetSlot,
           description: descStr, amount: gapNeeded, vat_applicable: vatStr, received_date: expDate, days_to_pay: daysVal,
           status: "", external_app_id: extId, is_placeholder: true,
+          ...(keepExpRolled && keepExp?.original_received_date ? { original_received_date: keepExp.original_received_date } : {}),
+          ...(keepExpRolled && keepExp?.field_notes ? { field_notes: keepExp.field_notes } : {}),
           raw_cells: [descStr, gapNeeded, vatStr, expDate, daysVal, "", extId],
         });
       }
@@ -823,7 +839,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
   }
 
   for (let i = 0; i < placeholderInvDeletes.length; i += 200) {
-    const { error } = await supabase.from("pulse_job_invoices").delete().in("id", placeholderInvDeletes.slice(i, i + 200));
+    const { error } = await supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).in("id", placeholderInvDeletes.slice(i, i + 200));
     if (error) throw new Error(`Failed clearing obsolete placeholder invoices: ${error.message}`);
   }
   for (let i = 0; i < placeholderInvUpserts.length; i += 200) {
@@ -831,7 +847,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     if (error) throw new Error(`Failed upserting placeholder invoices: ${error.message}`);
   }
   for (let i = 0; i < placeholderExpDeletes.length; i += 200) {
-    const { error } = await supabase.from("pulse_job_expenses").delete().in("id", placeholderExpDeletes.slice(i, i + 200));
+    const { error } = await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", placeholderExpDeletes.slice(i, i + 200));
     if (error) throw new Error(`Failed clearing obsolete placeholder expenses: ${error.message}`);
   }
   for (let i = 0; i < placeholderExpUpserts.length; i += 200) {

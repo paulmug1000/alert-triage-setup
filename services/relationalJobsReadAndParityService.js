@@ -8,6 +8,7 @@ import { redisClient } from "./redisClient.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "./jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
+import { checkDirectCostsV2SchemaStatus, isMissingDirectCostsV2ColumnError } from "./directCostsV2SchemaStatus.js";
 import { resolveClientReconciledThroughYm, loadSignedOffClosedMonthsSet } from "./jobRecognitionScheduleService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
@@ -29,15 +30,20 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return null;
 
+  const dcV2LookupSt = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false }));
   const [jobs, invoices, expenses, series, retainerPeriods] = await Promise.all([
     fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, {
-      selectCols: "id, tab_type, sort_order, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code, created_at, extra_fields",
+      selectCols: dcV2LookupSt.jobsReady
+        ? "id, tab_type, sort_order, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code, created_at, extra_fields, job_costing_opt_out"
+        : "id, tab_type, sort_order, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code, created_at, extra_fields",
     }),
     fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId, {
       selectCols: "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_invoice_id",
     }),
     fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId, {
-      selectCols: "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_direct_cost_id",
+      selectCols: dcV2LookupSt.jobExpensesReady
+        ? "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_direct_cost_id, cost_category"
+        : "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_direct_cost_id",
     }),
     fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, {
       selectCols: "id, tab_type, series_type, series_key, series_name",
@@ -828,12 +834,29 @@ export async function preloadClientRelationalJobsBundle(
   let clMetaResp, tenantKeyInfo, jobs, invoices, expenses, series, retainerPeriods, layoutRows;
   const loadTenantKeyInfoForBundle_ = async () => {
     try {
+      const baseCols = "vat_rate, uneven_split, date_adjustment_rules, no_end_date_retainer_months, job_costing_style, standard_charge_out_rate, contractor_day_rate, key_info_extra";
       const { data, error } = await supabase
         .from("tenant_key_info")
-        .select("vat_rate, uneven_split, date_adjustment_rules, no_end_date_retainer_months, job_costing_style, standard_charge_out_rate, contractor_day_rate, key_info_extra")
+        .select(`${baseCols}, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct`)
         .eq("client_id", ctx.clientId)
         .maybeSingle();
-      return error ? null : data || null;
+      if (!error) {
+        if (!data) return null;
+        const extra = data.key_info_extra && typeof data.key_info_extra === "object" ? data.key_info_extra : {};
+        const tplVer = String(extra.templateVersion || "").trim();
+        const isV10Migrated =
+          extra.wave10DirectCostsMigrated === true ||
+          /^v(?:1[0-9]|[2-9][0-9])\./i.test(tplVer) ||
+          String(data.use_direct_contractor_costs || "").toLowerCase() === "yes" ||
+          String(data.use_direct_passthrough_costs || "").toLowerCase() === "yes" ||
+          Number(data.job_costing_pct) > 0;
+        if (isV10Migrated) return data;
+        const { use_direct_contractor_costs: _c, use_direct_passthrough_costs: _p, job_costing_pct: _j, ...legacyRow } = data;
+        return legacyRow;
+      }
+      if (!isMissingDirectCostsV2ColumnError(error)) return null;
+      const fb = await supabase.from("tenant_key_info").select(baseCols).eq("client_id", ctx.clientId).maybeSingle();
+      return fb.error ? null : fb.data || null;
     } catch {
       return null;
     }

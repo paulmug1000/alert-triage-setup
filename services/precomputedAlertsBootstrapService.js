@@ -13,6 +13,7 @@ import {
   isRetiredAlertType,
   detectCrmCopiedDeleteSourceTab,
   resolveCrmCopiedDeleteLabel,
+  sanitizeSpreadsheetTerms,
   sanitizeTriageAlertCollectionForNonAdmin_,
   sanitizeNoActionResultsMapForNonAdmin_,
 } from "../utils/helpers.js";
@@ -890,18 +891,46 @@ export async function readHandledAlertHashesFast(
         }
       }
 
-      _fastHandledHashesCache = handledMap;
+      let mergedHandledMap = handledMap;
+      let existingVer = null;
+      if (redisClient?.isOpen && automationCommanderSheetId) {
+        try {
+          const [latestRaw, latestVer] = await redisClient.mGet([cacheKey, verKey]);
+          existingVer = latestVer ? String(latestVer) : null;
+          if (latestRaw) {
+            const latestObj = JSON.parse(latestRaw);
+            if (latestObj && typeof latestObj === "object" && !Array.isArray(latestObj)) {
+              mergedHandledMap = { ...handledMap, ...latestObj };
+            }
+          }
+        } catch { }
+        const wroteIfAbsent = await redisClient
+          .set(cacheKey, JSON.stringify(mergedHandledMap), { EX: 86400 * 7, NX: true })
+          .catch(() => null);
+        if (wroteIfAbsent) {
+          try {
+            const nextVer = await redisClient.incr(verKey);
+            redisClient.expire(verKey, 86400 * 7).catch(() => { });
+            _fastHandledHashesVer = String(nextVer);
+          } catch { }
+        } else {
+          try {
+            const [raceRaw, raceVer] = await redisClient.mGet([cacheKey, verKey]);
+            if (raceRaw) {
+              const raceObj = JSON.parse(raceRaw);
+              if (raceObj && typeof raceObj === "object" && !Array.isArray(raceObj)) {
+                mergedHandledMap = { ...handledMap, ...raceObj };
+              }
+            }
+            if (raceVer) _fastHandledHashesVer = String(raceVer);
+            else if (existingVer) _fastHandledHashesVer = existingVer;
+          } catch { }
+        }
+      }
+      _fastHandledHashesCache = mergedHandledMap;
       _fastHandledHashesAcId = automationCommanderSheetId;
       _fastHandledHashesCachedAt = now;
-      if (redisClient?.isOpen && automationCommanderSheetId) {
-        await redisClient.set(cacheKey, JSON.stringify(handledMap), { EX: 86400 * 7 }).catch(() => { });
-        try {
-          const nextVer = await redisClient.incr(verKey);
-          redisClient.expire(verKey, 86400 * 7).catch(() => { });
-          _fastHandledHashesVer = String(nextVer);
-        } catch { }
-      }
-      return handledMap;
+      return mergedHandledMap;
     } catch (sbErr) {
       console.warn("⚠️ Supabase readHandledAlertHashesFast fallback:", sbErr.message);
     }
@@ -928,6 +957,31 @@ export {
  *   - SSR `getSsrInitialPmaData` (persistSession: false, hydrateAlerts: false, allowSupabaseFallbacks: false)
  * @returns {Promise<Record<string, any>>}
  */
+function sanitizeNonAdminPrecomputedAlertFields_(alerts) {
+  if (!Array.isArray(alerts)) return alerts;
+  return sanitizeTriageAlertCollectionForNonAdmin_(alerts).map((a) => {
+    if (!a || typeof a !== "object") return a;
+    const copy = { ...a };
+    if (typeof copy.sheetName === "string" && copy.sheetName) {
+      copy.sheetName = sanitizeSpreadsheetTerms(copy.sheetName);
+    }
+    if (typeof copy.previousIgnoreReason === "string" && copy.previousIgnoreReason) {
+      copy.previousIgnoreReason = sanitizeSpreadsheetTerms(copy.previousIgnoreReason);
+    }
+    delete copy.clientSheetId;
+    delete copy.masterSheetId;
+    delete copy.masterId;
+    delete copy.reconSheetId;
+    delete copy.reconId;
+    delete copy.cellRef;
+    delete copy.spreadsheetId;
+    delete copy.sheetId;
+    delete copy.masterSheetUrl;
+    delete copy.clientSheetUrl;
+    return copy;
+  });
+}
+
 export async function buildScopedPrecomputedAlertsPayload({
   sessionUser = null,
   automationCommanderSheetId = null,
@@ -945,14 +999,29 @@ export async function buildScopedPrecomputedAlertsPayload({
   const isAdminSession = Boolean(
     sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
   );
+  if (!sessionUser) {
+    return {
+      success: true,
+      available: false,
+      alerts: [],
+      proactiveAlerts: [],
+      noActionAlerts: [],
+      noActionCount: 0,
+      clientsWithFlags: [],
+      totalAlerts: 0,
+      computedAt: null,
+      computedMinutesAgo: null,
+      isStale: false,
+      _timing: { totalMs: Date.now() - tStart, tRedis: 0, tMem: 0, tFilt: 0, tCm: 0 },
+    };
+  }
 
   if (redisClient && !redisClient.isOpen) {
     await ensureRedisConnected(allowSupabaseFallbacks ? 1000 : 400).catch(() => false);
   }
-  const nonAdminAssigned =
-    sessionUser && !sessionUser.isAdmin
-      ? (Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [])
-      : null;
+  const nonAdminAssigned = !isAdminSession
+    ? (Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [])
+    : null;
 
   const t0 = Date.now();
   const data = await readPrecomputedCache({
@@ -1018,7 +1087,13 @@ export async function buildScopedPrecomputedAlertsPayload({
 
   const filteredProactive = (data.proactiveAlerts || []).filter(alert => {
     if (isClientExcluded(alert.clientName)) return false;
-    const hash = alert.fingerprintHash || createHash("sha256").update(alert.alertKey || "").digest("hex").substring(0, 16);
+    const fallbackProactiveKey = (() => {
+      if (alert.alertKey) return String(alert.alertKey);
+      const eid = String(alert.jobUuid || alert.entityId || alert.metadata?.jobUuid || alert.metadata?.entityId || "").trim();
+      const rowN = Number(alert.rowNumber ?? alert.rowNum ?? 0);
+      return `${alert.clientName || ""}:${alert.alertType || alert.flagType || ""}:${rowN > 0 ? rowN : (eid || "")}`;
+    })();
+    const hash = alert.fingerprintHash || createHash("sha256").update(fallbackProactiveKey).digest("hex").substring(0, 16);
     const status = handledMap[hash];
     if (status) {
       return status === "cached";
@@ -1051,7 +1126,7 @@ export async function buildScopedPrecomputedAlertsPayload({
   let scopedProactive = filteredProactive;
   let scopedNoAction = filteredNoAction;
 
-  if (sessionUser && !sessionUser.isAdmin) {
+  if (!isAdminSession) {
     const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
     const allowSalaries = canViewSalariesAndDividends(sessionUser);
     const isAllowedAlert = a => {
@@ -1171,7 +1246,7 @@ export async function buildScopedPrecomputedAlertsPayload({
   }
 
   let clientsSource = (data.clientsWithFlags || []).filter(c => !isClientExcluded(c.clientName));
-  if (sessionUser && !sessionUser.isAdmin && sessionUser.assignedClients !== "*") {
+  if (!isAdminSession && sessionUser.assignedClients !== "*") {
     const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
     clientsSource = clientsSource.filter(c =>
       assignedList.some(assigned => matchesClientName(assigned, c.clientName))
@@ -1276,7 +1351,7 @@ export async function buildScopedPrecomputedAlertsPayload({
     ...(persistSession ? { sessionId } : {}),
     totalAlerts: scopedAlerts.length,
     noActionCount: scopedNoAction.length,
-    proactiveAlerts: isAdminSession ? scopedProactive : sanitizeTriageAlertCollectionForNonAdmin_(scopedProactive),
+    proactiveAlerts: isAdminSession ? scopedProactive : sanitizeNonAdminPrecomputedAlertFields_(scopedProactive),
     clientsWithFlags: clientsWithUpdatedCounts.map(c => ({
       ...(c.clientId ? { clientId: c.clientId } : {}),
       clientName: c.clientName,

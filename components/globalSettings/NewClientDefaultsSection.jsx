@@ -104,6 +104,7 @@ export default function NewClientDefaultsSection({
 }) {
   const [activeProfileKey, setActiveProfileKey] = useState("standard");
   const [pctDrafts, setPctDrafts] = useState({});
+  const [numDrafts, setNumDrafts] = useState({});
   const [expandedAuto, setExpandedAuto] = useState({
     invoices: false,
     expenses: false,
@@ -205,6 +206,7 @@ export default function NewClientDefaultsSection({
   const handleCopyFromStandard = () => {
     if (isReadOnly || activeProfileKey !== "selfServe") return;
     setPctDrafts({});
+    setNumDrafts({});
     onChange?.((prev) => ({
       ...prev,
       selfServe: cloneNewClientDefaultsProfile(prev?.standard || BUILTIN_STANDARD_NEW_CLIENT_DEFAULTS),
@@ -214,6 +216,7 @@ export default function NewClientDefaultsSection({
   const handleResetToBuiltin = () => {
     if (isReadOnly) return;
     setPctDrafts({});
+    setNumDrafts({});
     const builtin =
       activeProfileKey === "selfServe"
         ? BUILTIN_SELF_SERVE_NEW_CLIENT_DEFAULTS
@@ -303,31 +306,46 @@ export default function NewClientDefaultsSection({
    * @param {(n: number) => void} onCommitNumber
    * @param {{ min?: number, max?: number, step?: number | string, helperText?: string }} [opts]
    */
-  const renderNumberField = (label, currentValue, onCommitNumber, { min = 0, max = 1000000, step = "any", helperText = "" } = {}) => (
-    <div>
-      <label style={labelStyle}>{label}</label>
-      <input
-        type="number"
-        min={min}
-        max={max}
-        step={step}
-        disabled={isReadOnly}
-        value={currentValue ?? ""}
-        onChange={(e) => {
-          const raw = e.target.value;
-          if (raw === "") return;
-          const n = Number(raw);
-          if (Number.isFinite(n)) onCommitNumber(n);
-        }}
-        style={isReadOnly ? disabledInputStyle : inputStyle}
-      />
-      {helperText && (
-        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", marginTop: "3px" }}>
-          {helperText}
-        </div>
-      )}
-    </div>
-  );
+  const renderNumberField = (label, currentValue, onCommitNumber, { min = 0, max = 1000000, step = "any", helperText = "" } = {}) => {
+    const draftKey = `${activeProfileKey}:num:${label}`;
+    const displayValue = numDrafts[draftKey] !== undefined ? numDrafts[draftKey] : (currentValue ?? "");
+    return (
+      <div>
+        <label style={labelStyle}>{label}</label>
+        <input
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          disabled={isReadOnly}
+          value={displayValue}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setNumDrafts((prev) => ({ ...prev, [draftKey]: raw }));
+            if (raw === "") return;
+            const n = Number(raw);
+            if (Number.isFinite(n)) onCommitNumber(n);
+          }}
+          onBlur={(e) => {
+            const raw = e.target.value;
+            setNumDrafts((prev) => {
+              const next = { ...prev };
+              delete next[draftKey];
+              return next;
+            });
+            const n = raw.trim() === "" ? Math.max(min, 0) : Number(raw);
+            if (Number.isFinite(n)) onCommitNumber(Math.max(min, Math.min(max, n)));
+          }}
+          style={isReadOnly ? disabledInputStyle : inputStyle}
+        />
+        {helperText && (
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", marginTop: "3px" }}>
+            {helperText}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderDiscrepancySelect = (sectionKey, ruleDef, currentVal) => {
     const modeOpts = getAccountingRuleModeOptions({ kind: ruleDef.kind, currentVal: currentVal || ruleDef.defaultAction });
@@ -555,12 +573,6 @@ export default function NewClientDefaultsSection({
               pMain.employmentAllowanceAmount ?? 0,
               (n) => updateMainField("employmentAllowanceAmount", Math.max(0, n)),
               { min: 0, max: 1000000, step: "any" }
-            )}
-            {renderSelect(
-              "Invoice method",
-              pMain.invoiceMethod || "Whole",
-              NEW_CLIENT_DEFAULTS_OPTIONS.invoiceMethod,
-              (v) => updateMainField("invoiceMethod", v)
             )}
             {renderSelect(
               "Personal income tax managed?",

@@ -61,13 +61,30 @@ export async function hydrateExpenseAlertSourceTypes_(alerts, { supabase = null 
     const byTenantExt = new Map();
 
     const uuidList = [...acctUuids];
+    const runPagedOrDirect_ = async (buildBaseQuery) => {
+      const probe = buildBaseQuery();
+      if (probe && typeof probe.order === "function" && typeof probe.range === "function") {
+        let pageIdx = 0;
+        return fetchAllPagedRows((from, to) => {
+          const q = pageIdx === 0 ? probe : buildBaseQuery();
+          pageIdx++;
+          return q.order("id", { ascending: true }).range(from, to);
+        });
+      }
+      if (probe && typeof probe.limit === "function") {
+        return probe.limit(1000);
+      }
+      return probe;
+    };
+
     for (let i = 0; i < uuidList.length; i += 200) {
       const chunk = uuidList.slice(i, i + 200);
-      const { data, error } = await sb
-        .from("accounting_direct_costs")
-        .select("id, client_name, external_id, source_type")
-        .in("id", chunk)
-        .limit(1000);
+      const { data, error } = await runPagedOrDirect_(() =>
+        sb
+          .from("accounting_direct_costs")
+          .select("id, client_name, external_id, source_type")
+          .in("id", chunk)
+      );
       if (error || !Array.isArray(data)) continue;
       for (const row of data) {
         const st = String(row?.source_type || "").trim();
@@ -102,12 +119,13 @@ export async function hydrateExpenseAlertSourceTypes_(alerts, { supabase = null 
         const clientChunk = uniqClients.slice(ci, ci + 200);
         for (let ei = 0; ei < uniqExts.length; ei += 200) {
           const extChunk = uniqExts.slice(ei, ei + 200);
-          const { data, error } = await sb
-            .from("accounting_direct_costs")
-            .select("id, client_name, external_id, source_type")
-            .in("client_name", clientChunk)
-            .in("external_id", extChunk)
-            .limit(1000);
+          const { data, error } = await runPagedOrDirect_(() =>
+            sb
+              .from("accounting_direct_costs")
+              .select("id, client_name, external_id, source_type")
+              .in("client_name", clientChunk)
+              .in("external_id", extChunk)
+          );
           if (error || !Array.isArray(data)) continue;
           for (const row of data) {
             const st = String(row?.source_type || "").trim();
@@ -216,11 +234,14 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
     const clientIdByLower = new Map();
     for (let ci = 0; ci < uniqueClientNames.length; ci += 200) {
       const chunk = uniqueClientNames.slice(ci, ci + 200);
-      const { data: clientRows, error: clientErr } = await sb
-        .from("clients")
-        .select("id, client_name")
-        .in("client_name", chunk)
-        .limit(1000);
+      const { data: clientRows, error: clientErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("clients")
+          .select("id, client_name")
+          .in("client_name", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       if (clientErr || !Array.isArray(clientRows)) continue;
       for (const row of clientRows) {
         const lower = String(row?.client_name || "").trim().toLowerCase();

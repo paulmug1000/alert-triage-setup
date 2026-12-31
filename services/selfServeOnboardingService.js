@@ -910,6 +910,7 @@ export async function applySelfServeCrm({
   }
 
   await recalculateClientPureRelational({ clientId, clientName, persist: true }).catch(() => null);
+  invalidateTenantKeyInfoCache(clientName, clientId);
   invalidateClientRelationalFinancialsCache(clientName);
 
   const { data: freshCrmCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();

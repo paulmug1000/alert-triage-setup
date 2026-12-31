@@ -12,6 +12,7 @@
  * ============================================================================
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -28,6 +29,34 @@ const DEFAULT_LINT_DIRS = [
   "scripts",
 ];
 
+function computeLintConfigHash(appRoot) {
+  const hash = crypto.createHash("sha256");
+  const candidates = [
+    "eslint.config.mjs",
+    "eslint.config.js",
+    "eslint.config.cjs",
+    ".eslintrc",
+    ".eslintrc.json",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.yml",
+    ".eslintrc.yaml",
+    "package.json",
+  ];
+  for (const rel of candidates) {
+    const fp = path.join(appRoot, rel);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      hash.update(`${rel}\n`);
+      hash.update(fs.readFileSync(fp));
+      hash.update("\n");
+    } catch {
+      // Non-fatal if a config file cannot be read
+    }
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
 function main() {
   const appRoot = resolveCanonicalAppRoot(["package.json"]);
   const eslintBin = path.join(appRoot, "node_modules", "eslint", "bin", "eslint.js");
@@ -43,6 +72,7 @@ function main() {
     // Non-fatal if cache directory is read-only
   }
 
+  const configHash = computeLintConfigHash(appRoot);
   const forwardedArgs = process.argv.slice(2);
   const eslintArgs =
     forwardedArgs.length > 0
@@ -50,7 +80,7 @@ function main() {
       : [
           "--cache",
           "--cache-location",
-          path.join(appRoot, ".next", "cache", "eslint", ".eslintcache"),
+          path.join(appRoot, ".next", "cache", "eslint", `.eslintcache-${configHash}`),
           "--max-warnings",
           "0",
           ...DEFAULT_LINT_DIRS,

@@ -121,7 +121,8 @@ export function syncOriginalSendDateOnManualInvoiceSave({
   const prevYmd = normalizePaymentDateYmd(matchedPre.send_date);
   const nextYmd = normalizePaymentDateYmd(nextSendRaw);
   const changed = Boolean(nextYmd && prevYmd && nextYmd !== prevYmd);
-  if (!isPlaceholder || changed) {
+  const cleared = !String(nextSendRaw ?? "").trim() || !nextYmd;
+  if (!isPlaceholder || changed || cleared) {
     delete nextFieldNotes._sendTiming;
     if (matchedPre.original_send_date !== undefined) dbPatch.original_send_date = "";
   } else if (matchedPre.field_notes?._sendTiming && !nextFieldNotes._sendTiming) {
@@ -141,7 +142,8 @@ export function syncOriginalReceivedDateOnManualExpenseSave({
   const prevYmd = normalizePaymentDateYmd(matchedPre.received_date);
   const nextYmd = normalizePaymentDateYmd(nextRecRaw);
   const changed = Boolean(nextYmd && prevYmd && nextYmd !== prevYmd);
-  if (!isPlaceholder || changed) {
+  const cleared = !String(nextRecRaw ?? "").trim() || !nextYmd;
+  if (!isPlaceholder || changed || cleared) {
     delete nextFn._receiveTiming;
     if (matchedPre.original_received_date !== undefined) dbPatch.original_received_date = "";
   } else if (matchedPre.field_notes?._receiveTiming && !nextFn._receiveTiming) {

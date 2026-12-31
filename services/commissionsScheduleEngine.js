@@ -30,6 +30,8 @@ if (typeof window !== "undefined") {
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { readJobCostingOptOut } from "./directCostsV2SchemaStatus.js";
 
 const ISO_YM_RE = /^\d{4}-\d{2}$/;
 const ISO_YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -736,11 +738,13 @@ export function resolveEffectivePipelineStartYmd(job, tenantKeyInfo = {}, todayY
 // BASE FEE REVENUE & GROSS MARGIN CALCULATION
 // ============================================================================
 
-export function computeJobFeeAndMarginForCommission(job, invoices = []) {
+export function computeJobFeeAndMarginForCommission(job, invoices = [], tenantKeyInfo = null) {
   if (!job) {
     return { feeRevenue: 0, directCosts: 0, externalCosts: 0, deductibleCosts: 0, grossMargin: 0, isJobCosting: false };
   }
-  const isJc = Boolean(job.is_job_costing);
+  const isV10 = isWave10DirectCostsV2Active(tenantKeyInfo);
+  const dcCfg = isV10 ? resolveDirectCostsSettings(tenantKeyInfo) : null;
+  const isJc = Boolean(job.is_job_costing) || isV10;
   let feeRevenue = toNum(job.revenue, 0);
   if (isJc && feeRevenue === 0 && job.jc_job_revenue !== null && job.jc_job_revenue !== undefined) {
     feeRevenue = toNum(job.jc_job_revenue, 0);
@@ -756,15 +760,21 @@ export function computeJobFeeAndMarginForCommission(job, invoices = []) {
     if (invFeeSum > 0) feeRevenue = round2(invFeeSum);
   }
 
+  feeRevenue = round2(Math.max(0, feeRevenue));
   const hasDualCols = job.jc_external_costs !== null && job.jc_external_costs !== undefined || job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined;
   const externalCosts = (isJc || hasDualCols) ? round2(Math.max(0, toNum(job.jc_external_costs, 0))) : 0;
+  const hasContrVal = job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined && String(job.jc_contractor_costs).trim() !== "";
+  const contrCosts = hasContrVal
+    ? toNum(job.jc_contractor_costs, 0)
+    : isV10 && dcCfg?.useDirectContractorCosts && dcCfg.jobCostingPct > 0 && !readJobCostingOptOut(job)
+      ? round2(feeRevenue * dcCfg.jobCostingPct)
+      : 0;
   let directCosts = toNum(job.direct_costs, 0);
-  if ((isJc || hasDualCols) && directCosts === 0) {
-    const jcDc = toNum(job.jc_contractor_costs, 0) + externalCosts;
+  if ((isJc || hasDualCols) && (directCosts === 0 || (isV10 && !hasContrVal && contrCosts > 0))) {
+    const jcDc = contrCosts + externalCosts;
     if (jcDc > 0) directCosts = jcDc;
   }
 
-  feeRevenue = round2(Math.max(0, feeRevenue));
   directCosts = round2(Math.max(0, directCosts));
   const deductibleCosts = (isJc || hasDualCols) ? externalCosts : directCosts;
   const grossMargin = round2(feeRevenue - deductibleCosts);
@@ -1425,11 +1435,15 @@ export function generateCommissionInstalments({
         const fallbackBaseRev = round2(Math.max(0, toNum(retainerSeries?.base_revenue ?? pJob?.revenue, 0)));
         const pFee = rawPeriodRev > 0 ? rawPeriodRev : periodInvFeeSum > 0 ? periodInvFeeSum : fallbackBaseRev;
         const isJcPeriod = Boolean(
-          pJob?.is_job_costing || String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting"
+          pJob?.is_job_costing || String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting" || isWave10DirectCostsV2Active(tenantKeyInfo)
         );
+        const hasPeriodDcOv =
+          p.direct_costs !== null &&
+          p.direct_costs !== undefined &&
+          (Boolean(p.metadata?.directCostOverridden) || Boolean(p.is_manual_override) || String(p.period_status || "") === "closed_pin" || toNum(p.direct_costs, 0) > 0);
         const rawPeriodDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
         const fallbackBaseDc = round2(Math.max(0, toNum(retainerSeries?.base_direct_costs ?? pJob?.direct_costs, 0)));
-        const pAllDirectDc = rawPeriodDc > 0 ? rawPeriodDc : fallbackBaseDc;
+        const pAllDirectDc = hasPeriodDcOv ? rawPeriodDc : fallbackBaseDc;
         const pPtDc = isJcPeriod
           ? round2(Math.max(0, toNum(pJob?.jc_external_costs, 0)))
           : pAllDirectDc;

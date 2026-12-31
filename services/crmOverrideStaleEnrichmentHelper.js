@@ -5,7 +5,7 @@
  *      falling back to override `forcedAt`)
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
 import { parseMoney } from "../utils/formatMoney.js";
 import { classifyRevenueMismatchInvoiceSlot, isDraftInvoice } from "../utils/helpers.js";
 import { normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
@@ -206,11 +206,14 @@ export async function enrichStaleCrmOverrideAlerts({
     }
   } else if (sb && (codesNorm.length > 0 || jobIdsFromOverrides.length > 0)) {
     try {
-      const { data: jobsData } = await sb
-        .from("pulse_jobs")
-        .select("id, project_code, revenue, tab_type")
-        .eq("client_id", clientId)
-        .limit(1000);
+      const { data: jobsData } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_jobs")
+          .select("id, project_code, revenue, tab_type")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       const codeSet = new Set(codesNorm);
       const idSet = new Set(jobIdsFromOverrides);
       const matchedIds = [];
@@ -232,12 +235,15 @@ export async function enrichStaleCrmOverrideAlerts({
       if (matchedIds.length > 0) {
         for (let i = 0; i < matchedIds.length; i += 200) {
           const chunk = matchedIds.slice(i, i + 200);
-          const { data: invData } = await sb
-            .from("pulse_job_invoices")
-            .select("job_id, invoice_ref, amount, status")
-            .eq("client_id", clientId)
-            .in("job_id", chunk)
-            .limit(1000);
+          const { data: invData } = await fetchAllPagedRows((from, to) =>
+            sb
+              .from("pulse_job_invoices")
+              .select("job_id, invoice_ref, amount, status")
+              .eq("client_id", clientId)
+              .in("job_id", chunk)
+              .order("id", { ascending: true })
+              .range(from, to)
+          );
           for (const inv of invData || []) {
             if (!inv?.job_id) continue;
             const k = String(inv.job_id);

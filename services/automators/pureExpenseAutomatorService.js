@@ -2792,7 +2792,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           semantic_formulas: {},
         };
         repo.syncExpenseRawCells(createdBal);
-        resolveExpenseAutoCostCategoryForRepo(repo, { accountCode: primary.account_code, accountName: primary.account_name }, createdBal);
+        resolveExpenseAutoCostCategoryForRepo(repo, { accountCode: primary.account_code, accountName: primary.account_name }, createdBal, { jobExpensesReady: Boolean(repo?.directCostsV2Status?.jobExpensesReady ?? true) });
         repo.upsertExpense(createdBal);
       }
 
@@ -3788,7 +3788,7 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
     }
   }
 
-  resolveExpenseAutoCostCategoryForRepo(repo, appData, exp);
+  resolveExpenseAutoCostCategoryForRepo(repo, appData, exp, { jobExpensesReady: Boolean(repo?.directCostsV2Status?.jobExpensesReady ?? true) });
   repo.syncExpenseRawCells(exp);
   repo.upsertExpense(exp);
   applyLockedContractorCostsOnRepoJob_(repo, job);

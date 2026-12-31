@@ -2287,13 +2287,10 @@ export default function PortalJobsView({
   const resolveInitialContractorCostsOverride = (job) => {
     const raw = String(job?.contractorCosts ?? "").trim();
     if (!raw || raw === "—" || raw === "-") return "";
-    const kNum = parseMoney(raw, thousandsSeparator);
-    const iNum = parseMoney(job?.revenue, thousandsSeparator);
-    if (!job?.matchContractorToBills && iNum > 0 && standardChargeOutRate > 0) {
-      const autoVal = (iNum / standardChargeOutRate) * contractorDayRate;
-      if (Math.abs(kNum - autoVal) <= 0.05) {
-        return "";
-      }
+    const isDualV2 = Boolean(job?.isDualDirectCostsV2 || data?.isDualDirectCostsV2);
+    if (!isDualV2 && !job?.matchContractorToBills && parseMoney(job?.revenue, thousandsSeparator) > 0 && standardChargeOutRate > 0) {
+      const autoVal = (parseMoney(job?.revenue, thousandsSeparator) / standardChargeOutRate) * contractorDayRate;
+      if (Math.abs(parseMoney(raw, thousandsSeparator) - autoVal) <= 0.05) return "";
     }
     return normalizeAmount(raw);
   };
@@ -2302,16 +2299,18 @@ export default function PortalJobsView({
     const jobRevNum = parseMoney(jobState?.revenue, thousandsSeparator) || 0;
     const rechExpNum = parseMoney(jobState?.rechargedExpenses, thousandsSeparator) || 0;
     const totalRevNum = jobRevNum + rechExpNum;
-
     const rawContractor = String(jobState?.contractorCosts ?? "").trim();
     const hasManualContractor = rawContractor !== "";
     const manualContractorNum = hasManualContractor ? (parseMoney(rawContractor, thousandsSeparator) || 0) : 0;
-
+    const isDualV2 = Boolean(jobState?.isDualDirectCostsV2 || data?.isDualDirectCostsV2);
+    const jcPct = Number(jobState?.jobCostingPct ?? data?.jobCostingPct) || 0;
+    const useContr = Boolean(jobState?.useDirectContractorCosts ?? data?.useDirectContractorCosts);
     const equivDays = hasManualContractor
       ? (contractorDayRate > 0 ? manualContractorNum / contractorDayRate : 0)
       : (standardChargeOutRate > 0 ? jobRevNum / standardChargeOutRate : 0);
-    const equivContractorCosts = equivDays * contractorDayRate;
-
+    const equivContractorCosts = isDualV2
+      ? (hasManualContractor ? manualContractorNum : (useContr && jcPct > 0 && !jobState?.jobCostingOptOut ? Math.round(jobRevNum * jcPct * 100) / 100 : 0))
+      : equivDays * contractorDayRate;
     const extCostsNum = parseMoney(jobState?.externalCosts, thousandsSeparator) || 0;
     const totalDcNum = equivContractorCosts + extCostsNum;
 
@@ -2666,36 +2665,31 @@ export default function PortalJobsView({
     });
   };
 
-  const updateJobCostingField = (patch) => {
+  const updateJobCostingField = (patch, opts = {}) => {
     setEditingJob((prev) => {
       if (!prev) return prev;
       const next = { ...prev, ...patch };
-      if (patch.contractorCosts !== undefined && patch.matchContractorToBills === undefined) {
-        next.matchContractorToBills = false;
-      }
+      if (patch.contractorCosts !== undefined && patch.matchContractorToBills === undefined) next.matchContractorToBills = false;
       const isConfProj = next.type === "Confirmed" && !String(next.projectRetainer || "").toLowerCase().includes("retainer");
       if (next.matchContractorToBills && isConfProj && (patch.contractorCosts === undefined || patch.matchContractorToBills === true)) {
-        const realAttachedBills = sumRealReceivedJobExpenses(next.directExpenses || []);
-        const extCostsNum = Math.max(0, parseMoney(next.externalCosts, thousandsSeparator) || 0);
-        const lockedContractor = computeJobCostingContractorFromBills({
-          realAttachedBills,
-          externalCosts: extCostsNum,
-          legacyPropSuccFeeAmt: 0,
-        });
+        const isDualV2 = Boolean(next.isDualDirectCostsV2 || data?.isDualDirectCostsV2);
+        const defaultBucket = Boolean(next.useDirectContractorCosts ?? data?.useDirectContractorCosts) ? "contractor" : "passthrough";
+        const lockedContractor = isDualV2
+          ? sumRealReceivedJobExpenses((next.directExpenses || []).filter((exp) => exp && (exp.costCategory || exp.cost_category || defaultBucket) === "contractor"))
+          : computeJobCostingContractorFromBills({
+              realAttachedBills: sumRealReceivedJobExpenses(next.directExpenses || []),
+              externalCosts: Math.max(0, parseMoney(next.externalCosts, thousandsSeparator) || 0),
+              legacyPropSuccFeeAmt: 0,
+            });
         next.contractorCosts = formatMoney(lockedContractor, 2, currencySymbol, thousandsSeparator);
       }
       const totals = computeJobCostingTotals(next);
       const rawPureFee = next.revenue !== undefined ? next.revenue : (prev.revenue ?? "");
       const parsedPureFee = parseMoney(rawPureFee, thousandsSeparator);
-      const formattedPureFee =
-        String(rawPureFee ?? "").trim() !== "" && !isNaN(parsedPureFee)
-          ? formatMoney(parsedPureFee, 2, currencySymbol, thousandsSeparator)
-          : String(rawPureFee ?? "");
-      return {
-        ...next,
-        revenue: formattedPureFee,
-        directCosts: totals.totalDcFormatted,
-      };
+      const formattedPureFee = opts?.formatRevenue === true && String(rawPureFee ?? "").trim() !== "" && !isNaN(parsedPureFee)
+        ? formatMoney(parsedPureFee, 2, currencySymbol, thousandsSeparator)
+        : String(rawPureFee ?? "");
+      return { ...next, revenue: formattedPureFee, directCosts: totals.totalDcFormatted };
     });
   };
 
@@ -4097,7 +4091,7 @@ export default function PortalJobsView({
       matchContractorToBills: Boolean(
         isTargetConfirmedJob &&
         !isRetainerSaving &&
-        (editingJob.isJobCosting || isClientJobCosting) &&
+        (editingJob.isJobCosting || isClientJobCosting || editingJob.isDualDirectCostsV2 || data?.isDualDirectCostsV2) &&
         editingJob.matchContractorToBills
       ),
       rechargedExpenses: rechActiveOnSave ? serializeAmountForSave(editingJob.rechargedExpenses) : "",

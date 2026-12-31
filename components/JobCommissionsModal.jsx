@@ -293,6 +293,7 @@ export default function JobCommissionsModal({
   const externalCostsNum = Number(activeDeal?.externalCosts) || 0;
   const deductibleCostsNum = isJobCostingDeal ? externalCostsNum : directCostsNum;
   const netCommissionableRevNum = Math.round((feeRevenueNum - deductibleCostsNum) * 100) / 100;
+  const allDirectMarginNum = Math.round((feeRevenueNum - directCostsNum) * 100) / 100;
 
   const dealTotalCommission = useMemo(() => {
     if (!activeDeal) return 0;
@@ -311,8 +312,9 @@ export default function JobCommissionsModal({
     const fixed = Math.max(0, parseFloat(form.fixedAmount) || 0);
     if (form.calcBasis === "fixed_amount") return Math.round(fixed * 100) / 100;
     if (form.calcBasis === "pct_gross_margin") return Math.round(Math.max(0, netCommissionableRevNum) * rate * 100) / 100;
+    if (form.calcBasis === "pct_all_direct_margin") return Math.round(Math.max(0, allDirectMarginNum) * rate * 100) / 100;
     return Math.round(Math.max(0, feeRevenueNum) * rate * 100) / 100;
-  }, [form.calcBasis, form.ratePct, form.fixedAmount, feeRevenueNum, netCommissionableRevNum]);
+  }, [form.calcBasis, form.ratePct, form.fixedAmount, feeRevenueNum, netCommissionableRevNum, allDirectMarginNum]);
 
   const postCommissionMutation = async (bodyObj) => {
     const res =
@@ -596,7 +598,7 @@ export default function JobCommissionsModal({
       <div className="job-comm-override-actions">
         <button
           type="button"
-          disabled={saving}
+          disabled={isReadOnly || saving}
           onClick={() =>
             handleSaveInstalmentOverride({
               id: inst.id,
@@ -1572,6 +1574,7 @@ export default function JobCommissionsModal({
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px" }}>
                     <button
                       type="button"
+                      disabled={isReadOnly}
                       onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_fee_revenue" }))}
                       style={{
                         textAlign: "left",
@@ -1590,6 +1593,7 @@ export default function JobCommissionsModal({
                     </button>
                     <button
                       type="button"
+                      disabled={isReadOnly}
                       onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_gross_margin" }))}
                       style={{
                         textAlign: "left",
@@ -1608,6 +1612,7 @@ export default function JobCommissionsModal({
                     </button>
                     <button
                       type="button"
+                      disabled={isReadOnly}
                       onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_all_direct_margin" }))}
                       style={{
                         textAlign: "left",
@@ -1618,11 +1623,11 @@ export default function JobCommissionsModal({
                         color: form.calcBasis === "pct_all_direct_margin" ? "#0047AB" : "#334155",
                         fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
-                        cursor: "pointer",
+                        cursor: isReadOnly ? "not-allowed" : "pointer",
                         fontFamily: "inherit",
                       }}
                     >
-                      Revenue minus all direct costs
+                      Revenue minus all direct costs ({fmtMoney(Math.max(0, allDirectMarginNum), currencySymbol, thousandsSeparator)})
                     </button>
                   </div>
                 </div>
@@ -1914,7 +1919,7 @@ export default function JobCommissionsModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || !activeDeal}
+                  disabled={isReadOnly || saving || !activeDeal}
                   style={{
                     padding: "8px 16px",
                     borderRadius: "6px",

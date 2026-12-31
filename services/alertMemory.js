@@ -944,14 +944,20 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
       if (snap && Object.keys(snap).length > 0) {
         const snapData = snap.summary || snap;
         const changes = [];
-        const snapAmt = parseFloat(String(snapData.amount || "").replace(/[£$€,]/g, "")) || null;
-        const currentAmt = parseFloat(String(alert.summary?.amount || alert.amount || "").replace(/[£$€,]/g, "")) || null;
+        const parseFiniteMoneyOrNull_ = (v) => {
+          const s = String(v ?? "").replace(/[£$€,]/g, "").trim();
+          if (!s) return null;
+          const n = parseFloat(s);
+          return Number.isFinite(n) ? n : null;
+        };
+        const snapAmt = parseFiniteMoneyOrNull_(snapData.amount);
+        const currentAmt = parseFiniteMoneyOrNull_(alert.summary?.amount ?? alert.amount);
         if (snapAmt !== null && currentAmt !== null && Math.abs(snapAmt - currentAmt) > 0.005) {
           changes.push(`amount changed from £${snapAmt.toFixed(2)} to £${currentAmt.toFixed(2)}`);
         }
 
-        const snapVAT = parseFloat(String(snapData.vatIncluded || snapData.vatAmount || "").replace(/[£$€,]/g, "")) || null;
-        const currentVAT = parseFloat(String(alert.summary?.vatIncluded || alert.summary?.vatAmount || alert.vatIncluded || "").replace(/[£$€,]/g, "")) || null;
+        const snapVAT = parseFiniteMoneyOrNull_(snapData.vatIncluded ?? snapData.vatAmount);
+        const currentVAT = parseFiniteMoneyOrNull_(alert.summary?.vatIncluded ?? alert.summary?.vatAmount ?? alert.vatIncluded);
         if (snapVAT !== null && currentVAT !== null && Math.abs(snapVAT - currentVAT) > 0.005) {
           changes.push(`VAT changed from £${snapVAT.toFixed(2)} to £${currentVAT.toFixed(2)}`);
         }

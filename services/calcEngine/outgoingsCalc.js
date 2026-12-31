@@ -21,7 +21,7 @@
  */
 
 import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
-import { isWave10DirectCostsV2Active } from "./wave10DirectCostsVersion.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./wave10DirectCostsVersion.js";
 import { resolveBudgetDirectCostsMonth, resolveNbToFindDualPcts } from "./directCostsV2Helpers.js";
 import { toPositiveRowNum } from "../../utils/rowNumHelpers.js";
 import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
@@ -1841,8 +1841,9 @@ export function computeNbToFind({
         R23_contractor[m] = cAmt;
         R23_passthrough[m] = r23 - cAmt;
       } else {
-        R23_contractor[m] = r23;
-        R23_passthrough[m] = 0;
+        const dcCfgNb = resolveDirectCostsSettings(tenantKeyInfo);
+        R23_contractor[m] = dcCfgNb.useDirectContractorCosts ? r23 : 0;
+        R23_passthrough[m] = dcCfgNb.useDirectContractorCosts ? 0 : (dcCfgNb.useDirectPassthroughCosts ? r23 : 0);
       }
     } else {
       R23_contractor[m] = isIncome ? 0 : r23;

@@ -60,6 +60,9 @@ import {
 import { getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { attachJobCostingOptOutPayload, checkDirectCostsV2SchemaStatus, readJobCostingOptOut } from "./directCostsV2SchemaStatus.js";
+import { applyWave10PortalParentRowValues_, computeWave10LockedContractorFromExpenses, mergePreservedExpenseCategoryMeta_ } from "./directCostsV2JobReadWriteHelpers.js";
 import { recordCrmFieldOverrides, recordCrmStageOverride, overrideValuesEqual_ } from "./crmOverridesService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
@@ -196,8 +199,8 @@ function buildHeaderColDict_(headerRow, isTargetConfirmed) {
     lead: getColIdx(["lead"], -1),
     dateConfirmed: getColIdx(["date conf", "date originally added to pipeline", "date confirmed", "date added"], 3),
     leadSource: getColIdx(["lead src", "lead source"], 4),
-    contractorCosts: getColIdx(["contractor costs"], isJc ? 10 : -1),
-    externalCosts: getColIdx(["external costs"], isJc ? 16 : -1),
+    contractorCosts: getColIdx(["direct contractor costs", "contractor costs"], isJc ? 10 : -1),
+    externalCosts: getColIdx(["direct pass-through costs", "external costs"], isJc ? 16 : -1),
     rechargedExpenses: isTargetConfirmed ? getColIdx(["recharged expenses (excl vat)", "rechgd exp", "recharged expenses"], 17) : -1,
     splitStr: getColIdx(["revunevensplit", "rev uneven split", "rev_uneven_split", "uneven split"], 30),
     revenue: getColIdx(["revenue (proj total / ongoing pm) - excl vat", "revenue"], 32),
@@ -210,36 +213,9 @@ function buildHeaderColDict_(headerRow, isTargetConfirmed) {
     likelihood: getColIdx(["% likel.", "% likelihood", "% likely", "likelihood"], 39),
     prodTime: getColIdx(["prod. time", "production time"], -1),
     inv: [
-      {
-        amount: getColIdx(["project invoice 1 / monthly retainer (excl vat)", "project invoice 1 / monthly retainer (excl. vat)", "project invoice 1", "inv 1 amount"], 41),
-        ref: getColIdx(["inv 1 ref"], 42),
-        sendDate: getColIdx(["inv 1 send date", "inv 1 date"], 43),
-        days: getColIdx(["inv 1 days to pay", "inv 1 days"], 44),
-        status: getColIdx(["inv 1 status"], 45),
-        rechgd: isTargetConfirmed ? getColIdx(["inv 1 of which rechgd", "inv. 1 of which rechgd", "inv 1 recharged", "inv 1 rechgd"], 46) : -1,
-        costMonth: isTargetConfirmed ? getColIdx(["inv 1 cost month", "inv. 1 cost month"], 47) : -1,
-        desc: !isTargetConfirmed ? getColIdx(["inv 1 descr.", "inv 1 desc"], -1) : -1,
-      },
-      {
-        amount: getColIdx(["project invoice 2 (excl vat)", "project invoice 2 (excl. vat)", "project invoice 2", "inv 2 amount"], 48),
-        ref: getColIdx(["inv 2 ref"], 49),
-        sendDate: getColIdx(["inv 2 send date", "inv 2 date"], 50),
-        days: getColIdx(["inv 2 days to pay", "inv 2 days"], 51),
-        status: getColIdx(["inv 2 status"], 52),
-        rechgd: isTargetConfirmed ? getColIdx(["inv 2 of which rechgd", "inv. 2 of which rechgd", "inv 2 recharged", "inv 2 rechgd"], 53) : -1,
-        costMonth: isTargetConfirmed ? getColIdx(["inv 2 cost month", "inv. 2 cost month"], 54) : -1,
-        desc: !isTargetConfirmed ? getColIdx(["inv 2 descr.", "inv 2 desc"], -1) : -1,
-      },
-      {
-        amount: getColIdx(["project invoice 3 (excl vat)", "project invoice 3 (excl. vat)", "project invoice 3", "inv 3 amount"], 55),
-        ref: getColIdx(["inv 3 ref"], 56),
-        sendDate: getColIdx(["inv 3 send date", "inv 3 date"], 57),
-        days: getColIdx(["inv 3 days to pay", "inv 3 days"], 58),
-        status: getColIdx(["inv 3 status"], 59),
-        rechgd: isTargetConfirmed ? getColIdx(["inv 3 of which rechgd", "inv. 3 of which rechgd", "inv 3 recharged", "inv 3 rechgd"], 60) : -1,
-        costMonth: isTargetConfirmed ? getColIdx(["inv 3 cost month", "inv. 3 cost month"], 61) : -1,
-        desc: !isTargetConfirmed ? getColIdx(["inv 3 descr.", "inv 3 desc"], -1) : -1,
-      },
+      { amount: getColIdx(["project invoice 1 / monthly retainer (excl vat)", "project invoice 1 / monthly retainer (excl. vat)", "project invoice 1", "inv 1 amount"], 41), ref: getColIdx(["inv 1 ref"], 42), sendDate: getColIdx(["inv 1 send date", "inv 1 date"], 43), days: getColIdx(["inv 1 days to pay", "inv 1 days"], 44), status: getColIdx(["inv 1 status"], 45), rechgd: isTargetConfirmed ? getColIdx(["inv 1 of which rechgd", "inv. 1 of which rechgd", "inv 1 recharged", "inv 1 rechgd"], 46) : -1, costMonth: isTargetConfirmed ? getColIdx(["inv 1 cost month", "inv. 1 cost month"], 47) : -1, desc: !isTargetConfirmed ? getColIdx(["inv 1 descr.", "inv 1 desc"], -1) : -1 },
+      { amount: getColIdx(["project invoice 2 (excl vat)", "project invoice 2 (excl. vat)", "project invoice 2", "inv 2 amount"], 48), ref: getColIdx(["inv 2 ref"], 49), sendDate: getColIdx(["inv 2 send date", "inv 2 date"], 50), days: getColIdx(["inv 2 days to pay", "inv 2 days"], 51), status: getColIdx(["inv 2 status"], 52), rechgd: isTargetConfirmed ? getColIdx(["inv 2 of which rechgd", "inv. 2 of which rechgd", "inv 2 recharged", "inv 2 rechgd"], 53) : -1, costMonth: isTargetConfirmed ? getColIdx(["inv 2 cost month", "inv. 2 cost month"], 54) : -1, desc: !isTargetConfirmed ? getColIdx(["inv 2 descr.", "inv 2 desc"], -1) : -1 },
+      { amount: getColIdx(["project invoice 3 (excl vat)", "project invoice 3 (excl. vat)", "project invoice 3", "inv 3 amount"], 55), ref: getColIdx(["inv 3 ref"], 56), sendDate: getColIdx(["inv 3 send date", "inv 3 date"], 57), days: getColIdx(["inv 3 days to pay", "inv 3 days"], 58), status: getColIdx(["inv 3 status"], 59), rechgd: isTargetConfirmed ? getColIdx(["inv 3 of which rechgd", "inv. 3 of which rechgd", "inv 3 recharged", "inv 3 rechgd"], 60) : -1, costMonth: isTargetConfirmed ? getColIdx(["inv 3 cost month", "inv. 3 cost month"], 61) : -1, desc: !isTargetConfirmed ? getColIdx(["inv 3 descr.", "inv 3 desc"], -1) : -1 },
     ],
     dir: [
       {
@@ -274,7 +250,7 @@ function buildHeaderColDict_(headerRow, isTargetConfirmed) {
 }
 
 function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSlots, options = {}) {
-  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 2, canEnterFormulas = false, commissionsEnabled = false } = options;
+  const { isJobCosting = false, isWave10V2 = false, dcCfg = null, sheetName = "Confirmed", rowNum = 2, canEnterFormulas = false, commissionsEnabled = false } = options;
 
   if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = parseTextVal_(job.client);
   if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = parseTextVal_(job.jobName);
@@ -295,7 +271,16 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
         ? toSheetDateFormat(job.endDate)
         : undefined;
 
-  if (isJobCosting) {
+  if (isWave10V2) {
+    applyWave10PortalParentRowValues_(rowArray, job, cols, rowNum, {
+      dcCfg,
+      canEnterFormulas,
+      parseMoneyOrBlankFn: parseMoneyOrBlank_,
+      sanitizeFormulaFn: sanitizeFormulaInput,
+      toSheetDateFn: toSheetDateFormat,
+      resolvedEndDate,
+    });
+  } else if (isJobCosting) {
     const revVal = job.revenue !== undefined ? job.revenue : job.jobRevenue;
     if (cols.revenue !== -1 && revVal !== undefined) rowArray[cols.revenue] = parseMoneyOrBlank_(revVal, canEnterFormulas);
     if (cols.startDate !== -1 && job.startDate !== undefined) rowArray[cols.startDate] = toSheetDateFormat(job.startDate);
@@ -563,6 +548,10 @@ async function persistSingleIsolatedJobGridDirect_({
   preservedExtraFields = null,
   addedMetaOverride = null,
   carryOverInvs = [],
+  tenantKeyInfo = null,
+  v10Schema = null,
+  expenseMetaList = [],
+  jobCostingOptOut = undefined,
 }) {
   if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
     return persistIsolatedJobPureEntityAdapter_({
@@ -608,7 +597,7 @@ async function persistSingleIsolatedJobGridDirect_({
     existingJob?.id
       ? Promise.all([
         supabase.from("pulse_job_invoices").select("id, row_offset, slot_index, invoice_ref, is_placeholder, accounting_invoice_id, accounting_line_ids, field_notes").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
-        supabase.from("pulse_job_expenses").select("id, row_offset, slot_index, external_app_id, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+        supabase.from("pulse_job_expenses").select(v10Schema?.jobExpensesReady ? "id, row_offset, slot_index, external_app_id, is_placeholder, cost_category, field_notes" : "id, row_offset, slot_index, external_app_id, is_placeholder, field_notes").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
         supabase.from("pulse_retainer_periods").select("id, period_index").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
       ]).then(([ir, er, pr]) => ({
         existingInvs: ir.data || [],
@@ -653,7 +642,7 @@ async function persistSingleIsolatedJobGridDirect_({
       resolvedSortOrder = realParentRowNum * 100;
     }
   }
-  const jobPayload = {
+  const jobPayload = attachJobCostingOptOutPayload({
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     tab_type: tabType,
@@ -697,7 +686,7 @@ async function persistSingleIsolatedJobGridDirect_({
     extra_fields: mergedExtra,
     cell_notes: pj.cell_notes || {},
     field_notes: jobSplit.fieldNotes,
-  };
+  }, jobCostingOptOut !== undefined ? jobCostingOptOut : readJobCostingOptOut(existingJob), { jobsReady: Boolean(v10Schema?.jobsReady) });
 
   let savedJob = null;
   if (existingJob?.id) {
@@ -781,7 +770,7 @@ async function persistSingleIsolatedJobGridDirect_({
   const expPayloads = (pj.expenses || []).map((exp, idx) => {
     const sp = splitEntityFormulasAndNotes({ entityType: "job_expense", record: exp, tabName });
     const el = String(exp.external_app_id || "").trim().toLowerCase();
-    return {
+    return mergePreservedExpenseCategoryMeta_({
       job_id: savedJob.id,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
@@ -803,7 +792,7 @@ async function persistSingleIsolatedJobGridDirect_({
       field_formulas: sp.fieldFormulas,
       cell_notes: exp.cell_notes || {},
       field_notes: sp.fieldNotes,
-    };
+    }, exp, expenseMetaList, existingSlotMeta.existingExps, tenantKeyInfo, { jobExpensesReady: Boolean(v10Schema?.jobExpensesReady) });
   });
 
   const invRec = reconcileSlotPayloadsWithExistingUuids_(invPayloads, existingSlotMeta.existingInvs, {
@@ -910,12 +899,15 @@ export async function savePortalJobDirect({
   return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
-  const [keyInfoRes, confGridRes, pipeGridRes, tkiDirect] = await Promise.all([
+  const [keyInfoRes, confGridRes, pipeGridRes, tkiDirect, v10Schema] = await Promise.all([
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo"),
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Pipeline"),
     sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false })),
   ]);
+  const isWave10V2 = isWave10DirectCostsV2Active(tkiDirect);
+  const dcCfg = resolveDirectCostsSettings(tkiDirect);
   const effThousandsSep = tkiDirect?.thousands_separator || (String(tkiDirect?.currency_symbol || "").trim() === "€" ? "." : ",");
   job = normalizeJobMoneyFieldsForSave(job, effThousandsSep);
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
@@ -964,7 +956,7 @@ export async function savePortalJobDirect({
     const jcFlag =
       String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
       Boolean(sbCtx?.metadata?.jobCosting);
-    targetHeaderRow = buildCanonicalJobTabHeaderRow(sheetName, { isJobCosting: jcFlag });
+    targetHeaderRow = buildCanonicalJobTabHeaderRow(sheetName, { isJobCosting: jcFlag || isWave10V2, isWave10V2 });
   }
   if (targetHeaderRow.length === 0) return { handled: false };
 
@@ -1208,7 +1200,7 @@ export async function savePortalJobDirect({
     if (job.revenue !== undefined || job.jobRevenue !== undefined) {
       fUpdates.push({ colLetters: isJobCosting ? "I" : "AG", rowNum: fRowNum, rowOffset: 0, value: job.revenue ?? job.jobRevenue });
     }
-    if (isJobCosting) {
+    if (isJobCosting || isWave10V2) {
       if (job.contractorCosts !== undefined) fUpdates.push({ colLetters: "K", rowNum: fRowNum, rowOffset: 0, value: job.contractorCosts });
       if (job.externalCosts !== undefined) fUpdates.push({ colLetters: "Q", rowNum: fRowNum, rowOffset: 0, value: job.externalCosts });
     } else if (job.directCosts !== undefined) {
@@ -1322,6 +1314,8 @@ export async function savePortalJobDirect({
         appId: se.external_app_id || "",
         rowOffset: Number(se.row_offset) || 0,
         slotIndex: Number(se.slot_index) || 0,
+        ...(se.cost_category ? { cost_category: se.cost_category } : {}),
+        ...(se.field_notes && typeof se.field_notes === "object" ? { field_notes: se.field_notes } : {}),
       }))
     : (job.directExpenses || []).filter(
         (exp) =>
@@ -1339,12 +1333,16 @@ export async function savePortalJobDirect({
   );
   const isFixedRetainer = isRetainer && !isVarRetainer;
 
+  const resolvedOptOut = isWave10V2
+    ? (typeof job.jobCostingOptOut === "boolean" ? job.jobCostingOptOut : readJobCostingOptOut(sourceJob))
+    : undefined;
   const workingJob = {
     ...job,
     ...(defaultDateConfirmedToday ? { dateConfirmed: defaultDateConfirmedToday } : {}),
+    ...(resolvedOptOut !== undefined ? { jobCostingOptOut: resolvedOptOut } : {}),
   };
 
-  const isMatchEligible = isJobCosting && isTargetConfirmed && !isRetainer;
+  const isMatchEligible = (isWave10V2 || isJobCosting) && isTargetConfirmed && !isRetainer;
   const effectiveMatchToBills = !isMatchEligible
     ? false
     : typeof job.matchContractorToBills === "boolean"
@@ -1352,15 +1350,21 @@ export async function savePortalJobDirect({
       : Boolean(!isSheetChange && sourceJob?.extra_fields?._matchContractorToBills);
 
   if (isMatchEligible && effectiveMatchToBills) {
-    const realAttachedBills = sumRealReceivedJobExpenses(validExpenses);
     const extCostsNum = Math.max(0, parseMoneyVal_(workingJob.externalCosts));
-    const lockedContractor = computeJobCostingContractorFromBills({
-      realAttachedBills,
-      externalCosts: extCostsNum,
-      legacyPropSuccFeeAmt: 0,
-    });
-    workingJob.contractorCosts = String(lockedContractor);
-    workingJob.directCosts = String(Math.round((lockedContractor + extCostsNum) * 100) / 100);
+    if (isWave10V2) {
+      const w10Lock = computeWave10LockedContractorFromExpenses(validExpenses, { jc_external_costs: extCostsNum }, tkiDirect);
+      workingJob.contractorCosts = String(w10Lock.nextContractor);
+      workingJob.directCosts = String(w10Lock.nextDirectCosts);
+    } else {
+      const realAttachedBills = sumRealReceivedJobExpenses(validExpenses);
+      const lockedContractor = computeJobCostingContractorFromBills({
+        realAttachedBills,
+        externalCosts: extCostsNum,
+        legacyPropSuccFeeAmt: 0,
+      });
+      workingJob.contractorCosts = String(lockedContractor);
+      workingJob.directCosts = String(Math.round((lockedContractor + extCostsNum) * 100) / 100);
+    }
   }
 
   // Interactive closed-month date-change choice check for existing Confirmed Projects
@@ -2338,6 +2342,8 @@ export async function savePortalJobDirect({
   const saveCommissionsEnabled = Boolean(tkiDirect?.key_info_extra?.commissions?.enabled);
   applyParentRowValuesDirect_(updatedParentRow, workingJob, cols, parentInvoices, parentExpenses, {
     isJobCosting,
+    isWave10V2,
+    dcCfg,
     sheetName,
     rowNum: targetParentRow,
     canEnterFormulas,
@@ -2442,6 +2448,10 @@ export async function savePortalJobDirect({
         }).catch(() => null)
       : null;
 
+  if (resolvedOptOut !== undefined) {
+    preservedExtraForSave._jobCostingOptOut = resolvedOptOut;
+    preservedExtraForSave.job_costing_opt_out = resolvedOptOut;
+  }
   const persistRes = await persistSingleIsolatedJobGridDirect_({
     supabase,
     sbCtx,
@@ -2453,6 +2463,10 @@ export async function savePortalJobDirect({
     retainerSeriesId: !isSheetChange && sourceJob ? sourceJob.retainer_series_id : null,
     preservedNotesGrid: existingSourceNotesGrid,
     preservedExtraFields: preservedExtraForSave,
+    tenantKeyInfo: tkiDirect,
+    v10Schema,
+    expenseMetaList: validExpenses,
+    jobCostingOptOut: resolvedOptOut,
     addedMetaOverride,
     carryOverInvs: isSheetChange ? sourceInvs : [],
   });
@@ -3057,15 +3071,17 @@ export async function confirmPortalJobDirect({
   }
 
   const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
-  const [invRes, expRes, perRes, keyInfoRes, pipeGridRes, confGridRes, tkiDirect] = await Promise.all([
+  const [invRes, expRes, perRes, keyInfoRes, pipeGridRes, confGridRes, tkiDirect, v10Schema] = await Promise.all([
     supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("period_index", { ascending: true }),
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo"),
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Pipeline"),
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false })),
   ]);
+  const isWave10V2 = isWave10DirectCostsV2Active(tkiDirect);
 
   let pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
   let confHeaderRow = confGridRes?.data?.values_grid?.[0] || [];
@@ -3082,11 +3098,11 @@ export async function confirmPortalJobDirect({
     sbCtx?.gridStorageRetired
   );
   if (pipeHeaderRow.length === 0 && (isPureRel || confHeaderRow.length > 0)) {
-    pipeHeaderRow = confHeaderRow.length > 0 ? confHeaderRow : buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isJcHint });
+    pipeHeaderRow = confHeaderRow.length > 0 ? confHeaderRow : buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isJcHint || isWave10V2, isWave10V2 });
   }
   if (confHeaderRow.length === 0) {
     confHeaderRow = isPureRel
-      ? buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJcHint })
+      ? buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJcHint || isWave10V2, isWave10V2 })
       : pipeHeaderRow;
   }
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
@@ -3470,7 +3486,9 @@ export async function confirmPortalJobDirect({
     }
     const { data: pipeExps, error: pipeExpsErr } = await supabase
       .from("pulse_job_expenses")
-      .select("description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, row_offset, is_placeholder")
+      .select(v10Schema?.jobExpensesReady
+        ? "description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, row_offset, is_placeholder, cost_category, field_notes"
+        : "description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, row_offset, is_placeholder, field_notes")
       .eq("client_id", sbCtx.clientId)
       .eq("job_id", pipeJob.id)
       .gte("row_offset", 1)
@@ -3489,6 +3507,8 @@ export async function confirmPortalJobDirect({
         daysToPay: exp.days_to_pay ?? 30,
         status: exp.status || "",
         appId: exp.external_app_id || "",
+        ...(exp.cost_category ? { cost_category: exp.cost_category } : {}),
+        ...(exp.field_notes && typeof exp.field_notes === "object" ? { field_notes: exp.field_notes } : {}),
       });
     }
   }
@@ -3545,6 +3565,10 @@ export async function confirmPortalJobDirect({
     preservedExtraFields: pipeJob.extra_fields || null,
     addedMetaOverride: buildJobAddedMeta("promoted"),
     carryOverInvs: pipeInvs,
+    tenantKeyInfo: tkiDirect,
+    v10Schema,
+    expenseMetaList: pipeExps,
+    jobCostingOptOut: isWave10V2 ? readJobCostingOptOut(pipeJob) : undefined,
   });
 
   let finalParentRow = Number(persistConf.savedJob.sheet_row_num || targetParentRow);
@@ -3813,7 +3837,7 @@ export async function unconfirmPortalJobDirect({
   }
 
   const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
-  const [invRes, expRes, perRes, keyInfoRes, confGridRes, pipeGridRes, allPipeJobs, tkiDirect] = await Promise.all([
+  const [invRes, expRes, perRes, keyInfoRes, confGridRes, pipeGridRes, allPipeJobs, tkiDirect, v10Schema] = await Promise.all([
     supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("period_index", { ascending: true }),
@@ -3837,8 +3861,10 @@ export async function unconfirmPortalJobDirect({
       }
       return rows;
     })(),
-    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false })),
   ]);
+  const isWave10V2 = isWave10DirectCostsV2Active(tkiDirect);
 
   let crmOverrideUsed = false;
   let resolvedUnconfCrmTool = "None";
@@ -3877,8 +3903,8 @@ export async function unconfirmPortalJobDirect({
       Boolean(confJob?.is_job_costing) ||
       String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
       Boolean(sbCtx?.metadata?.jobCosting);
-    if (confHeaderRow.length === 0) confHeaderRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: jcFlag });
-    if (pipeHeaderRow.length === 0) pipeHeaderRow = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: jcFlag });
+    if (confHeaderRow.length === 0) confHeaderRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: jcFlag || isWave10V2, isWave10V2 });
+    if (pipeHeaderRow.length === 0) pipeHeaderRow = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: jcFlag || isWave10V2, isWave10V2 });
   }
   if (pipeHeaderRow.length === 0) pipeHeaderRow = confHeaderRow;
   const confInvs = invRes.data || [];
@@ -4144,6 +4170,10 @@ export async function unconfirmPortalJobDirect({
     })(),
     carryOverInvs: confInvs,
     addedMetaOverride: buildJobAddedMeta("unconfirmed"),
+    tenantKeyInfo: tkiDirect,
+    v10Schema,
+    expenseMetaList: confExps,
+    jobCostingOptOut: isWave10V2 ? readJobCostingOptOut(confJob) : undefined,
   });
 
   let pipeSeriesId = persistPipe.savedJob.retainer_series_id || null;

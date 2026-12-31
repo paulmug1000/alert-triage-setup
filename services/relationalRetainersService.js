@@ -36,7 +36,10 @@ import { isJobCostingStyle, getJobCostingRowFormulasLetterMap, isNoEndDateSentin
 import { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, nonFormulaStr_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, repackConfirmedAndSyncBridgeSafely_, safeDateCell_, safeMoneyCell_, syncFixedRetainerPeriodsAndSeriesDirect_, syncPureRetainerJobSemanticFormulasDirect_ } from "./relationalRetainersShared.js";
 import { buildJobInvoiceLineIdsDbPatch, checkInvoiceLineAllocationsSchemaStatus, extractJobInvoiceLineIds } from "./invoiceLineAllocationsSchemaStatus.js";
 import { initConfirmedJobBookingsSafe, captureConfirmedJobBookingsBeforeSafe, reconcileConfirmedJobBookingsAfterSafe } from "./utils/jobSlotMoveMetaHelpers.js";
-import { parseOptionalSplitDirectCosts, applySplitDirectCostsToChildRow, seedBaselineTierForSplitRetainerSeries } from "./retainerSplitDirectCostsHelper.js";
+import { parseOptionalSplitDirectCosts, applySplitDirectCostsToChildRow, buildChildDirectCostColumnsFromSplit, seedBaselineTierForSplitRetainerSeries } from "./retainerSplitDirectCostsHelper.js";
+import { clearOriginalSendDateOnSlot } from "./utils/retainerMatchingAndOriginalDateHelpers.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { attachJobCostingOptOutPayload, checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 
 // FIXED RETAINER DIRECT WRITERS (100% VERBATIM SERVICES/RETAINERS.JS PARITY)
 // ============================================================================
@@ -2280,51 +2283,33 @@ export async function changeRetainerMonthlyAmountDirect({
   );
   const splitInsertExtra = zeroBaselinePatch.extra_fields || newJobExtraFields;
   const { extra_fields: _ignEx, ...zeroBaselineCols } = zeroBaselinePatch;
-
-  const { data: insertedNewJob, error: insNewErr } = await supabase
-    .from("pulse_jobs")
-    .insert({
-      ...zeroBaselineCols,
-      client_id: sbCtx.clientId,
-      client_name: sbCtx.clientName,
-      tab_type: "confirmed",
-      retainer_series_id: null,
-      retainer_period_ym: parsedNewJob.retainer_period_ym || parseYmKeyFromDateObj_(newJobStartDate),
-      sort_order: newParentRowNum ?? ((Number(job.sort_order) || 0) + 1),
-      sheet_row_num: newParentRowNum,
-      sheet_child_row_count: movedOffsets.length,
-      customer_name: parsedNewJob.customer_name || effClient,
-      job_name: newJobName,
-      project_code: parsedNewJob.project_code || "",
-      lead_owner: "",
-      date_confirmed: parsedNewJob.date_confirmed || "",
-      lead_source: parsedNewJob.lead_source || "",
-      uneven_split: "",
-      revenue: parsedAmount,
-      direct_costs: dirCostVal,
-      recharged_expenses: parsedNewJob.recharged_expenses ?? 0,
+  const splitTenantKeyInfo = sbCtx?.tenantKeyInfo || (await loadTenantKeyInfo(sbCtx.clientId).catch(() => ({})));
+  const splitDcV2Status = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false }));
+  const splitDcCols = buildChildDirectCostColumnsFromSplit({ parentJob: job, tenantKeyInfo: splitTenantKeyInfo, dirCostVal, isJobCosting });
+  const splitJobBaseInsert = attachJobCostingOptOutPayload(
+    {
+      ...zeroBaselineCols, client_id: sbCtx.clientId, client_name: sbCtx.clientName, tab_type: "confirmed",
+      retainer_series_id: null, retainer_period_ym: parsedNewJob.retainer_period_ym || parseYmKeyFromDateObj_(newJobStartDate),
+      sort_order: newParentRowNum ?? ((Number(job.sort_order) || 0) + 1), sheet_row_num: newParentRowNum,
+      sheet_child_row_count: movedOffsets.length, customer_name: parsedNewJob.customer_name || effClient,
+      job_name: newJobName, project_code: parsedNewJob.project_code || "", lead_owner: "",
+      date_confirmed: parsedNewJob.date_confirmed || "", lead_source: parsedNewJob.lead_source || "", uneven_split: "",
+      revenue: parsedAmount, direct_costs: dirCostVal, recharged_expenses: parsedNewJob.recharged_expenses ?? 0,
       vat_applicable: parsedNewJob.vat_applicable || String(parentRow[34] || "Yes"),
-      job_type: parsedNewJob.job_type || "Retainer",
-      product_line: parsedNewJob.product_line || "",
-      start_date: newJobStartFormatted,
-      end_date: newJobEndFormatted,
-      no_end_date: Boolean(isNoEndDateSentinel(newJobEndFormatted)),
-      likelihood_pct: parsedNewJob.likelihood_pct ?? null,
-      copied_to_confirmed: "",
-      is_job_costing: isJobCosting,
-      jc_start_date: "",
-      jc_end_date: "",
-      jc_job_revenue: null,
-      jc_contractor_costs: isJobCosting && dirCostVal > 0 ? dirCostVal : null,
-      raw_scalars: parsedNewJob.raw_scalars || {},
-      custom_formulas: parsedNewJob.custom_formulas || {},
-      field_formulas: newJobSplit.fieldFormulas,
-      extra_fields: splitInsertExtra,
-      cell_notes: parsedNewJob.cell_notes || {},
-      field_notes: newJobSplit.fieldNotes,
-    })
-    .select("*")
-    .single();
+      job_type: parsedNewJob.job_type || "Retainer", product_line: parsedNewJob.product_line || "",
+      start_date: newJobStartFormatted, end_date: newJobEndFormatted,
+      no_end_date: Boolean(isNoEndDateSentinel(newJobEndFormatted)), likelihood_pct: parsedNewJob.likelihood_pct ?? null,
+      copied_to_confirmed: "", is_job_costing: isJobCosting, jc_start_date: "", jc_end_date: "", jc_job_revenue: null,
+      jc_contractor_costs: splitDcCols.jc_contractor_costs, jc_external_costs: splitDcCols.jc_external_costs,
+      raw_scalars: parsedNewJob.raw_scalars || {}, custom_formulas: parsedNewJob.custom_formulas || {},
+      field_formulas: newJobSplit.fieldFormulas, extra_fields: splitInsertExtra,
+      cell_notes: parsedNewJob.cell_notes || {}, field_notes: newJobSplit.fieldNotes,
+    },
+    Boolean(job?.job_costing_opt_out || job?.extra_fields?.job_costing_opt_out),
+    { jobsReady: Boolean(splitDcV2Status?.jobsReady) }
+  );
+
+  const { data: insertedNewJob, error: insNewErr } = await supabase.from("pulse_jobs").insert(splitJobBaseInsert).select("*").single();
   if (insNewErr) throw new Error(`Failed inserting split retainer parent job: ${insNewErr.message}`);
 
   // Move child invoices & expenses for row_offset >= splitOffset to insertedNewJob with re-indexed offsets 1..k,
@@ -2363,6 +2348,9 @@ export async function changeRetainerMonthlyAmountDirect({
       nextFieldNotes._sendTiming = existingOldInv.field_notes._sendTiming;
     }
     const isAdoptingFirst = pInv.row_offset === 1 && pInv.slot_index === 0 && Boolean(sourceInvoiceRef);
+    if (isAdoptingFirst) {
+      clearOriginalSendDateOnSlot({ field_notes: nextFieldNotes });
+    }
     const fkId = isAdoptingFirst ? sourceAccInvId : (existingOldInv?.accounting_invoice_id || null);
     const preservedLineIds = !isAdoptingFirst && existingOldInv ? extractJobInvoiceLineIds(existingOldInv) : [];
     const lineIdPatch =
@@ -2392,6 +2380,7 @@ export async function changeRetainerMonthlyAmountDirect({
             status: pInv.status || "",
             cost_month: pInv.cost_month || "",
             is_placeholder: Boolean(pInv.is_placeholder),
+            ...(isAdoptingFirst ? { original_send_date: "" } : {}),
             raw_cells: pInv.raw_cells || [],
             custom_formulas: pInv.custom_formulas || {},
             field_formulas: sp.fieldFormulas,
@@ -2422,11 +2411,12 @@ export async function changeRetainerMonthlyAmountDirect({
         status: pInv.status || "",
         cost_month: pInv.cost_month || "",
         is_placeholder: Boolean(pInv.is_placeholder),
+        ...(isAdoptingFirst ? { original_send_date: "" } : {}),
         raw_cells: pInv.raw_cells || [],
         custom_formulas: pInv.custom_formulas || {},
         field_formulas: sp.fieldFormulas,
         cell_notes: mergedInvNotes,
-        field_notes: sp.fieldNotes,
+        field_notes: nextFieldNotes,
       });
     }
   }
@@ -2714,7 +2704,9 @@ export async function changeRetainerMonthlyAmountDirect({
   const newSplitSeriesId = newSeriesSync?.seriesId || insertedNewJob?.retainer_series_id || null;
   if (newSplitSeriesId) {
     await seedBaselineTierForSplitRetainerSeries({
-      supabase, sbCtx, seriesId: newSplitSeriesId, effectiveFromYm: parseYmKeyFromDateObj_(newJobStartDate),
+      supabase, sbCtx, seriesId: newSplitSeriesId, sourceSeriesId: job.retainer_series_id || null,
+      tenantKeyInfo: splitTenantKeyInfo, invoiceTimingOffset,
+      effectiveFromYm: parseYmKeyFromDateObj_(newJobStartDate),
       monthlyRevenue: parsedAmount, monthlyDirectCosts: dirCostVal, billingIntervalMonths: intervalMonths,
       productLine: String(parsedNewJob.product_line || ""), userEmail: String(sessionUser?.email || ""),
     });

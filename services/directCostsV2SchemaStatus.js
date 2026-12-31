@@ -54,7 +54,8 @@ export function isMissingDirectCostsV2ColumnError(err) {
 
 export async function checkDirectCostsV2SchemaStatus({ forceRefresh = false, supabase = null } = {}) {
   const now = Date.now();
-  if (!forceRefresh && !supabase && _schemaCache.value && _schemaCache.expiresAt > now) {
+  const useSharedCache = !supabase || (isSupabaseConfigured() && supabase === getSupabaseAdmin());
+  if (!forceRefresh && useSharedCache && _schemaCache.value && _schemaCache.expiresAt > now) {
     return _schemaCache.value;
   }
 
@@ -116,7 +117,7 @@ export async function checkDirectCostsV2SchemaStatus({ forceRefresh = false, sup
     nbToFindReady,
   };
 
-  if (!supabase) {
+  if (useSharedCache) {
     _schemaCache = { value: status, expiresAt: now + SCHEMA_STATUS_TTL_MS };
   }
   return status;
@@ -161,6 +162,7 @@ export function readJobCostingOptOut(job) {
   if (typeof job.job_costing_opt_out === "boolean") return job.job_costing_opt_out;
   if (typeof job.jobCostingOptOut === "boolean") return job.jobCostingOptOut;
   if (typeof job.extra_fields?.job_costing_opt_out === "boolean") return job.extra_fields.job_costing_opt_out;
+  if (typeof job.extra_fields?._jobCostingOptOut === "boolean") return job.extra_fields._jobCostingOptOut;
   return false;
 }
 

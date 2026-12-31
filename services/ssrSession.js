@@ -21,20 +21,27 @@ export function clearSsrClientsMemoryCache() {
   _l1CachedAt = 0;
 }
 
-function parseCookies(cookieHeader) {
-  if (!cookieHeader) return {};
-  return cookieHeader.split(";").reduce((acc, pair) => {
+export function parseCookies(cookieHeader) {
+  const out = Object.create(null);
+  if (!cookieHeader) return out;
+  for (const pair of cookieHeader.split(";")) {
     const idx = pair.indexOf("=");
-    if (idx === -1) return acc;
-    const key = pair.slice(0, idx).trim();
-    const val = pair.slice(idx + 1).trim();
+    if (idx === -1) continue;
+    const rawKey = pair.slice(0, idx).trim();
+    const rawVal = pair.slice(idx + 1).trim();
+    let key = rawKey;
+    let val = rawVal;
     try {
-      acc[decodeURIComponent(key)] = decodeURIComponent(val);
+      key = decodeURIComponent(rawKey);
+      val = decodeURIComponent(rawVal);
     } catch {
-      acc[key] = val;
+      key = rawKey;
+      val = rawVal;
     }
-    return acc;
-  }, {});
+    if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    out[key] = val;
+  }
+  return out;
 }
 
 function verifyHs256Jwt(token, secret) {
@@ -465,14 +472,29 @@ async function loadClientsArrayFromSupabaseFallback_() {
       }
       return { data: out, error: null };
     };
-    const [{ data: sbClients, error: sbClientsErr }, { data: kiRows, error: kiErr }] = await Promise.all([
+    const [
+      { resolveDirectCostsSettings, isWave10DirectCostsV2Active },
+      { data: sbClients, error: sbClientsErr },
+      initialKiRes,
+    ] = await Promise.all([
+      import("./calcEngine/wave10DirectCostsVersion.js"),
       loadPagedTable_("clients", "*", "client_name"),
       loadPagedTable_(
         "tenant_key_info",
-        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split",
+        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct, key_info_extra",
         "normalized_key"
       ),
     ]);
+    let { data: kiRows, error: kiErr } = initialKiRes;
+    if (kiErr && /use_direct_contractor_costs|use_direct_passthrough_costs|job_costing_pct|key_info_extra|42703|does not exist/i.test(String(kiErr.message || kiErr.code || ""))) {
+      const legacyKiRes = await loadPagedTable_(
+        "tenant_key_info",
+        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split",
+        "normalized_key"
+      );
+      kiRows = legacyKiRes.data;
+      kiErr = legacyKiRes.error;
+    }
     if (sbClientsErr || kiErr || !Array.isArray(sbClients) || sbClients.length === 0) return null;
     const kiByNorm = new Map();
     const kiByName = new Map();
@@ -507,6 +529,10 @@ async function loadClientsArrayFromSupabaseFallback_() {
       const revFocus = String(ki?.revenue_or_income_mode || c.metadata?.revenueFocus || "Revenue").trim();
       const rawDcMode = String(ki?.direct_costs_mode || c.metadata?.directCostsMode || "Contractors").trim();
       const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+      const dcSettings = resolveDirectCostsSettings(
+        ki || { revenue_or_income_mode: revFocus, direct_costs_mode: rawDcMode }
+      );
+      const isDualDirectCostsV2 = isWave10DirectCostsV2Active(ki || null);
       clientsArray.push({
         clientId: c.id,
         clientName,
@@ -527,6 +553,10 @@ async function loadClientsArrayFromSupabaseFallback_() {
         crmTool,
         crmDrives,
         directCostsMode,
+        useDirectContractorCosts: dcSettings.useDirectContractorCosts,
+        useDirectPassthroughCosts: dcSettings.useDirectPassthroughCosts,
+        jobCostingPct: dcSettings.jobCostingPct,
+        isDualDirectCostsV2,
         hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),
         clientMode: "supabase",
         masterMode: "supabase",
@@ -582,22 +612,27 @@ export async function getSsrInitialPmaData(sessionUser) {
                 new Promise((resolve) => setTimeout(() => resolve(null), 400))
               ]);
               if (Array.isArray(setupRawList)) {
-                rawClients.clientsArray.forEach((c, idx) => {
-                  const sRaw = setupRawList[idx];
-                  if (sRaw) {
-                    try {
-                      const cfg = JSON.parse(sRaw);
-                      const revFocus = String(cfg.revenueFocus || "Revenue").trim();
-                      const rawDcMode = String(cfg.directCostsMode || "Contractors").trim();
-                      c.directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
-                      if (cfg.accountingTool) c.accountingTool = cfg.accountingTool;
-                      if (cfg.crmTool) c.crmTool = cfg.crmTool;
-                      if (cfg.crmDrives) c.crmDrives = cfg.crmDrives;
-                      c.setupMode = Boolean(cfg.setupMode);
-                      c.pulseLive = Boolean(cfg.pulseLive) || !c.setupMode;
-                    } catch { }
-                  }
-                });
+                rawClients = {
+                  ...rawClients,
+                  clientsArray: rawClients.clientsArray.map((c, idx) => {
+                    const copy = { ...c };
+                    const sRaw = setupRawList[idx];
+                    if (sRaw) {
+                      try {
+                        const cfg = JSON.parse(sRaw);
+                        const revFocus = String(cfg.revenueFocus || "Revenue").trim();
+                        const rawDcMode = String(cfg.directCostsMode || "Contractors").trim();
+                        copy.directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+                        if (cfg.accountingTool) copy.accountingTool = cfg.accountingTool;
+                        if (cfg.crmTool) copy.crmTool = cfg.crmTool;
+                        if (cfg.crmDrives) copy.crmDrives = cfg.crmDrives;
+                        copy.setupMode = Boolean(cfg.setupMode);
+                        copy.pulseLive = Boolean(cfg.pulseLive) || !copy.setupMode;
+                      } catch { }
+                    }
+                    return copy;
+                  }),
+                };
               }
             } catch { }
             _l1Clients = rawClients;
@@ -659,7 +694,7 @@ export async function getSsrInitialPmaData(sessionUser) {
           setupMode: nextSetupMode,
           pulseLive: nextPulseLive
         };
-        if (!sessionUser.isAdmin) {
+        if (!sessionUser.isAdmin || sessionUser.isReadOnly) {
           delete item.scriptId;
           delete item.webAppUrl;
           delete item.reconSheetUrl;

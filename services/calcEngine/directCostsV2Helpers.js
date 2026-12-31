@@ -70,7 +70,7 @@ export function resolveJobDualDirectCostsV2({
     passthroughCosts = evalAmt(job.jc_external_costs, jobFormulas.jc_external_costs, 16, jobExact.jc_external_costs);
   }
 
-  if (!hasExplicitContractor && !hasExplicitPassthrough && contractorCosts === 0 && passthroughCosts === 0 && baseDirectCosts !== 0) {
+  if (!hasExplicitContractor && !hasExplicitPassthrough && contractorCosts === 0 && passthroughCosts === 0 && baseDirectCosts !== 0 && !readJobCostingOptOut(job)) {
     const legacyDc = baseDirectCosts * fxMult;
     if (dcCfg.useDirectContractorCosts || !dcCfg.useDirectPassthroughCosts) contractorCosts = legacyDc;
     else passthroughCosts = legacyDc;
@@ -305,6 +305,8 @@ export function resolveBudgetDirectCostsMonth({
   let r18Contr = 0;
   let r18Pt = 0;
   let unpinnedDcSum = 0;
+  const dcCfgBud = v10Bud ? resolveDirectCostsSettings(tenantKeyInfo) : null;
+  const v10BudNoNo = Boolean(dcCfgBud && !dcCfgBud.useDirectContractorCosts && !dcCfgBud.useDirectPassthroughCosts);
   if (v10Bud && (budAssumedContrPct !== null || budAssumedPtPct !== null)) {
     const cPct = budAssumedContrPct ?? 0;
     const pPct = budAssumedPtPct ?? 0;
@@ -326,8 +328,8 @@ export function resolveBudgetDirectCostsMonth({
     rows.R17[m] = round2Fn(Math.max(0, rows.R9[m]) * assumedDcPct);
     unpinnedDcSum = round2Fn(Math.max(0, unpinnedRevSum) * assumedDcPct);
     r18 = rows.R13[m] + rows.R14[m] + rows.R15[m] + rows.R16[m] + rows.R17[m] + unpinnedDcSum;
-    r18Contr = isIncome ? 0 : isContrDC ? r18 : 0;
-    r18Pt = r18 - r18Contr;
+    r18Contr = v10BudNoNo || isIncome ? 0 : isContrDC ? r18 : 0;
+    r18Pt = v10BudNoNo ? 0 : r18 - r18Contr;
   } else {
     for (const rn of dcRows) {
       const it = itemsByRowNum.get(rn);
@@ -339,13 +341,58 @@ export function resolveBudgetDirectCostsMonth({
       unpinnedDcSum += resolveLineCellFn(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
     }
     r18 += unpinnedDcSum;
-    r18Contr = isIncome ? 0 : isContrDC ? r18 : 0;
-    r18Pt = r18 - r18Contr;
+    r18Contr = v10BudNoNo || isIncome ? 0 : isContrDC ? r18 : 0;
+    r18Pt = v10BudNoNo ? 0 : r18 - r18Contr;
   }
   rows.R18[m] = r18;
   if (rows.R18_contractor) rows.R18_contractor[m] = r18Contr;
   if (rows.R18_passthrough) rows.R18_passthrough[m] = r18Pt;
   return { r18, r18Contr, r18Pt, unpinnedDcSum };
+}
+
+export function resolveWave10UnifiedRetainerChildDc_({
+  v10Job,
+  cEw,
+  cExps,
+  lc,
+  periodRec,
+  bgKey,
+  bgAgg,
+  tier,
+  job,
+  uChildSplit,
+  defaultCategory = "contractor",
+}) {
+  if (!v10Job) return { contractor: cEw, passthrough: 0 };
+  if (lc.periodStatus === "paused") return { contractor: 0, passthrough: 0 };
+  const splitScheduled_ = (amt) => {
+    const tC = Number(tier?.monthlyContractorCosts) || 0;
+    const tP = Number(tier?.monthlyPassthroughCosts) || 0;
+    if (tC + tP > 0) return splitScheduledDirectCostProRata(amt, tC, tP);
+    const jC = Number(job?.jc_contractor_costs) || 0;
+    const jP = Number(job?.jc_external_costs) || 0;
+    if (jC + jP > 0) return splitScheduledDirectCostProRata(amt, jC, jP);
+    return defaultCategory === "passthrough"
+      ? splitScheduledDirectCostProRata(amt, 0, 1)
+      : splitScheduledDirectCostProRata(amt, 1, 0);
+  };
+  if (bgKey && bgAgg.has(bgKey)) {
+    const g = bgAgg.get(bgKey);
+    if (lc.periodStatus === "closed_pin" || lc.isManualOverride || periodRec?.metadata?.directCostOverridden) {
+      return splitScheduled_(cEw);
+    }
+    if (g.groupHasExpenses && g.activeMembers.length > 0) {
+      return {
+        contractor: g.groupExpContrSum / g.activeMembers.length,
+        passthrough: g.groupExpPtSum / g.activeMembers.length,
+      };
+    }
+    return splitScheduled_(cEw);
+  }
+  if ((cExps || []).length > 0 && lc.periodStatus !== "closed_pin" && uChildSplit) {
+    return { contractor: uChildSplit.contractor, passthrough: uChildSplit.passthrough };
+  }
+  return splitScheduled_(cEw);
 }
 
 export function applyDualDirectCostRollupsToMonth({

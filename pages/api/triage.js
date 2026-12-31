@@ -188,7 +188,10 @@ async function checkTriageClientAuth(sheets, sessionUser, clientNameClaim, sheet
   const isFullAdmin = Boolean(sessionUser?.isAdmin && !isReadOnlySession(sessionUser));
   const canonicalAcId = getCanonicalAcSheetId();
 
-  const validSheetIds = (Array.isArray(sheetIds) ? sheetIds : [sheetIds])
+  const rawSheetIds = Array.isArray(sheetIds) ? sheetIds : [sheetIds];
+  if (rawSheetIds.some(s => s !== null && s !== undefined && typeof s !== "string")) return false;
+  if (clientNameClaim !== null && clientNameClaim !== undefined && typeof clientNameClaim !== "string") return false;
+  const validSheetIds = rawSheetIds
     .map(s => (typeof s === "string" ? s.trim() : ""))
     .filter(s => s && !(isFullAdmin && (s === canonicalAcId || s === "__SHARED__")));
 
@@ -213,38 +216,7 @@ async function checkTriageClientAuth(sheets, sessionUser, clientNameClaim, sheet
   return Boolean(clientNameClaim && isUserAuthorizedForClient(sessionUser, clientNameClaim));
 }
 
-// eomTabsVerified moved to eomTools.js
-
-// ============================================================================
-// CONSTANTS & CONFIGURATION
-// ============================================================================
-// FLAG_COLUMNS/NO_ACTION_FLAGS retired 24 Aug 2026 - both were only used by
-// the old start_triage implementation (AutoUpdates sticky-column-based),
-// which has been fully replaced by a thin orchestrator that reuses
-// run_flag_sweep/build_cached_alert_options/store_precomputed instead.
-
-// ============================================================================
-// OUTGOINGS TAB WRITE HELPER
-// Mirrors the logic of the GAS updateOutgoingsExpense_ function.
-// Finds the correct category row and month column, then:
-//   - Adds the expense amount to the existing cell value
-//   - Appends a structured {App ID:...} block to the cell note
-// ============================================================================
-
-// Increase body size limit - store_precomputed sends the full alert list
-// Set maxDuration to 300s (5 minutes) on Vercel Pro for background sweeps
-export const config = {
-  maxDuration: 300,
-  api: {
-    bodyParser: {
-      sizeLimit: "10mb",
-    },
-  },
-};
-
-// ============================================================================
-// MAIN HANDLER
-// ============================================================================
+export const config = { maxDuration: 300, api: { bodyParser: { sizeLimit: "10mb" } } };
 
 export default async function handler(req, res) {
   // Set CORS headers (MED-03: strict origin allowlist)
@@ -2336,7 +2308,7 @@ export default async function handler(req, res) {
     } else if (action === "get_refresh_status") {
       try {
         const rawStatus = await getTriageRefreshStatus();
-        const isPriv = Boolean(req.isSystemAuthorized || sessionUser?.isAdmin);
+        const isPriv = Boolean(req.isSystemAuthorized || (sessionUser && !isReadOnlySession(sessionUser) && sessionUser.isAdmin));
         const status =
           isPriv || !rawStatus || typeof rawStatus !== "object"
             ? rawStatus
@@ -2347,7 +2319,7 @@ export default async function handler(req, res) {
               finishedAt: rawStatus.finishedAt || null,
               completed: typeof rawStatus.completed === "number" ? rawStatus.completed : undefined,
               total: typeof rawStatus.total === "number" ? rawStatus.total : undefined,
-              error: typeof rawStatus.error === "string" ? sanitizeSpreadsheetTerms(rawStatus.error) : undefined,
+              error: typeof rawStatus.error === "string" ? sanitizeNonAdminServerErrorMessage(rawStatus.error, "Background refresh encountered an issue.") : undefined,
             };
         return res.status(200).json({ success: true, status });
       } catch (err) {

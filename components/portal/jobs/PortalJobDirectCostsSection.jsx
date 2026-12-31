@@ -66,19 +66,19 @@ export default function PortalJobModalDirectCostsSection({
             value={editingJob.revenue ?? ""}
             onChange={(e) => {
               if (jcRevDisabled) return;
-              updateJobCostingField({ revenue: e.target.value });
+              updateJobCostingField({ revenue: e.target.value }, { formatRevenue: false });
             }}
             onBlur={(e) => {
               if (jcRevDisabled) return;
               const n = parseMoney(e.target.value, thousandsSeparator);
-              if (Number.isFinite(n)) updateJobCostingField({ revenue: fmt(n) });
+              if (Number.isFinite(n)) updateJobCostingField({ revenue: fmt(n) }, { formatRevenue: true });
             }}
             style={getFieldInputStyle("revenue", false)}
           />
           {editingJobInvoiceMatchInfo?.isConfirmed && !isRetainerRow3 && !isVarRetainerRow3 && editingJobInvoiceMatchInfo.matchInvoicedTarget && !jcRevDisabled && (
             <button
               type="button"
-              onClick={() => updateJobCostingField({ revenue: fmt(editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue) })}
+              onClick={() => updateJobCostingField({ revenue: fmt(editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue) }, { formatRevenue: true })}
               style={{ marginTop: "4px", padding: "2px 8px", borderRadius: "6px", border: "1px solid #93c5fd", background: "#eff6ff", color: "#1d4ed8", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}
             >
               Match invoiced ({fmt(editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue)})

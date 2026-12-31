@@ -15,6 +15,7 @@ import { classifyExpenseCostCategoryFromCoa, normalizeExpenseCostCategory } from
 import { parseMoney } from "../utils/formatMoney.js";
 import { isPlaceholderExpense } from "../utils/helpers.js";
 import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { buildWave10JobRowFormulas } from "./sheetBridge/wave10SheetFormulas.js";
 import {
   attachExpenseCostCategoryPayload,
   attachJobCostingOptOutPayload,
@@ -55,21 +56,30 @@ export function resolveExpenseAutoCostCategoryForRepo(repo, appData, existingExp
   const tki = repo?.tenantKeyInfo || null;
   const defaultCategory = resolveDefaultExpenseCategoryForTenant(tki);
 
+  const isPh =
+    Boolean(existingExp?.is_placeholder) ||
+    isPlaceholderExpense(existingExp?.external_app_id || existingExp?.appId, existingExp?.description || existingExp?.desc, existingExp?.status);
+  const isExplicitLock = existingExp?.field_notes?._costCategoryExplicit === true;
+  const hasCoaInfo = Boolean(
+    String(appData?.accountName || appData?.account_name || appData?.category || "").trim() ||
+    String(appData?.accountCode || appData?.account_code || "").trim()
+  );
   const explicitExisting =
     existingExp?.cost_category ||
     existingExp?.costCategory ||
     existingExp?.field_notes?._costCategory ||
     existingExp?.cell_notes?._costCategory;
 
-  const category = explicitExisting
-    ? normalizeExpenseCostCategory(explicitExisting, defaultCategory)
-    : classifyExpenseCostCategoryFromCoa({
-        accountName: appData?.accountName || appData?.account_name || appData?.category || "",
-        accountCode: appData?.accountCode || appData?.account_code || "",
-        contractorCategories: Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [],
-        passthroughCategories: Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : [],
-        defaultCategory,
-      });
+  const category =
+    explicitExisting && (isExplicitLock || (!isPh && !hasCoaInfo))
+      ? normalizeExpenseCostCategory(explicitExisting, defaultCategory)
+      : classifyExpenseCostCategoryFromCoa({
+          accountName: appData?.accountName || appData?.account_name || appData?.category || "",
+          accountCode: appData?.accountCode || appData?.account_code || "",
+          contractorCategories: Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [],
+          passthroughCategories: Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : [],
+          defaultCategory,
+        });
 
   if (existingExp && typeof existingExp === "object") {
     const patched = attachExpenseCostCategoryPayload(existingExp, category, { jobExpensesReady });
@@ -96,7 +106,7 @@ export function computeWave10LockedContractorFromExpenses(exps, job, tenantKeyIn
     }
     const cat = readExpenseCostCategory(ex, defaultCategory);
     if (cat === "contractor") {
-      contractorBills += Math.max(0, Number(ex.amount) || 0);
+      contractorBills += Number(ex.amount) || 0;
     }
   }
   const passthroughNum = Math.max(0, Number(job?.jc_external_costs) || 0);
@@ -257,6 +267,8 @@ export function applyWave10ExpenseWriteCategory(expPayload, expSource, tenantKey
  */
 export function resolveNbDualDirectCostsPctUpdate({
   existingPct = "0%",
+  existingContractorPct = undefined,
+  existingPassthroughPct = undefined,
   directCostsPercentage = undefined,
   directContractorCostsPct = undefined,
   directPassthroughCostsPct = undefined,
@@ -267,8 +279,8 @@ export function resolveNbDualDirectCostsPctUpdate({
   };
   const hasDualPcts = directContractorCostsPct !== undefined || directPassthroughCostsPct !== undefined;
   if (hasDualPcts) {
-    const cPct100 = parsePctLocal_(directContractorCostsPct ?? 0);
-    const pPct100 = parsePctLocal_(directPassthroughCostsPct ?? 0);
+    const cPct100 = parsePctLocal_(directContractorCostsPct !== undefined ? directContractorCostsPct : (existingContractorPct ?? 0));
+    const pPct100 = parsePctLocal_(directPassthroughCostsPct !== undefined ? directPassthroughCostsPct : (existingPassthroughPct ?? 0));
     return {
       changed: true,
       hasDualPcts: true,
@@ -287,4 +299,125 @@ export function resolveNbDualDirectCostsPctUpdate({
     };
   }
   return { changed: false, hasDualPcts: false, nextDcPct: existingPct || "0%", contrRatio: null, ptRatio: null };
+}
+
+/**
+ * Applies Wave 10 parent-row values & formulas onto a 2D portal job row array
+ * (Col K contractor, Col M retired blank, Col N/O/AH formulas, Col Q pass-through).
+ * @param {any[]} rowArray
+ * @param {Record<string, any>} job
+ * @param {Record<string, number>} cols
+ * @param {number} rowNum
+ * @param {{ dcCfg?: any, canEnterFormulas?: boolean, parseMoneyOrBlankFn?: any, sanitizeFormulaFn?: any, toSheetDateFn?: any, resolvedEndDate?: any }} [opts]
+ */
+export function applyWave10PortalParentRowValues_(rowArray, job, cols, rowNum, { dcCfg = null, canEnterFormulas = false, parseMoneyOrBlankFn, sanitizeFormulaFn, toSheetDateFn, resolvedEndDate } = {}) {
+  const revVal = job.revenue !== undefined ? job.revenue : job.jobRevenue;
+  if (cols.revenue !== -1 && revVal !== undefined) rowArray[cols.revenue] = parseMoneyOrBlankFn(revVal, canEnterFormulas);
+  if (cols.startDate !== -1 && job.startDate !== undefined) rowArray[cols.startDate] = toSheetDateFn(job.startDate);
+  if (cols.endDate !== -1 && resolvedEndDate !== undefined) rowArray[cols.endDate] = resolvedEndDate;
+  const f10 = buildWave10JobRowFormulas(rowNum);
+  const contrCol = cols.contractorCosts !== -1 ? cols.contractorCosts : 10;
+  const extCol = cols.externalCosts !== -1 ? cols.externalCosts : 16;
+  if (job.contractorCosts !== undefined) {
+    const rawCc = String(job.contractorCosts ?? "").trim();
+    if (rawCc === "") {
+      rowArray[contrCol] =
+        dcCfg?.useDirectContractorCosts && Number(dcCfg?.jobCostingPct) > 0 && !Boolean(job.jobCostingOptOut)
+          ? f10.autoContractorFormula
+          : "";
+    } else if (rawCc.startsWith("=")) {
+      rowArray[contrCol] = canEnterFormulas ? rawCc : sanitizeFormulaFn(rawCc);
+    } else {
+      rowArray[contrCol] = parseMoneyOrBlankFn(rawCc, canEnterFormulas);
+    }
+  }
+  if (job.externalCosts !== undefined) {
+    rowArray[extCol] = parseMoneyOrBlankFn(job.externalCosts, canEnterFormulas);
+  }
+  rowArray[12] = "";
+  rowArray[13] = f10.equivContractorFormula;
+  rowArray[14] = f10.contractorCheckFormula;
+  rowArray[33] = f10.totalDirectCostsFormula;
+}
+
+/**
+ * Computes Wave 10 dual-column `jc_contractor_costs` / `jc_external_costs` / `direct_costs`
+ * working totals across multi-leg supplier bill allocations for a single job.
+ */
+export function stepWave10BillJobBudgetPatch_({
+  job,
+  costCat,
+  netAmount,
+  priorBucket = null,
+  subtractPrior = false,
+  workingDc,
+  workingContr,
+  workingPt,
+  isWave10 = false,
+}) {
+  const priorTot = subtractPrior ? (Number(priorBucket?.total) || 0) : 0;
+  const priorC = subtractPrior ? (Number(priorBucket?.contractor) || 0) : 0;
+  const priorP = subtractPrior ? (Number(priorBucket?.passthrough) || 0) : 0;
+  const nextDc = ROUND2((Number(workingDc) || 0) - priorTot + (Number(netAmount) || 0));
+  if (!isWave10) {
+    return { nextDc, nextContr: workingContr, nextPt: workingPt, patch: { id: job.id, direct_costs: nextDc } };
+  }
+  const nextContr = ROUND2((Number(workingContr) || 0) - priorC + (costCat === "passthrough" ? 0 : (Number(netAmount) || 0)));
+  const nextPt = ROUND2((Number(workingPt) || 0) - priorP + (costCat === "passthrough" ? (Number(netAmount) || 0) : 0));
+  return {
+    nextDc,
+    nextContr,
+    nextPt,
+    patch: { id: job.id, direct_costs: nextDc, jc_contractor_costs: nextContr, jc_external_costs: nextPt },
+  };
+}
+
+/**
+ * Preserves Wave 10 `cost_category` & `field_notes._costCategory` (and `_costCategoryExplicit`)
+ * on a mapped expense row during pure-entity job writes.
+ */
+export function preserveWave10MappedExpenseFields_(rec, match, baseFieldNotes) {
+  const costCategory = rec?.cost_category || match?.cost_category || undefined;
+  const srcNoteCat = rec?.field_notes?._costCategory ?? match?.field_notes?._costCategory;
+  const srcExplicit = rec?.field_notes?._costCategoryExplicit ?? match?.field_notes?._costCategoryExplicit;
+  let nextFieldNotes = baseFieldNotes;
+  if (srcNoteCat !== undefined || srcExplicit !== undefined) {
+    nextFieldNotes = {
+      ...(nextFieldNotes && typeof nextFieldNotes === "object" ? nextFieldNotes : {}),
+      ...(srcNoteCat !== undefined ? { _costCategory: srcNoteCat } : {}),
+      ...(srcExplicit !== undefined ? { _costCategoryExplicit: srcExplicit } : {}),
+    };
+  }
+  return { costCategory, fieldNotes: nextFieldNotes };
+}
+
+/**
+ * Matches a parsed expense row back to its incoming/existing source metadata
+ * to preserve `cost_category` & `field_notes._costCategory*` across 2D grid round-trips.
+ */
+export function mergePreservedExpenseCategoryMeta_(expPayload, parsedExp, expSourceList = [], existingExps = [], tenantKeyInfo = null, { jobExpensesReady = false } = {}) {
+  const norm = (v) => String(v || "").trim().toLowerCase();
+  const off = Number(parsedExp?.row_offset) || 0;
+  const slot = Number(parsedExp?.slot_index) || 0;
+  const ext = norm(parsedExp?.external_app_id);
+  const srcMatch =
+    expSourceList.find((e) => e && Number(e.rowOffset ?? e.row_offset ?? -1) === off && Number(e.slotIndex ?? e.slot_index ?? -1) === slot) ||
+    (ext ? expSourceList.find((e) => e && norm(e.appId || e.external_app_id) === ext) : null) ||
+    existingExps.find((e) => e && Number(e.row_offset) === off && Number(e.slot_index) === slot) ||
+    (ext ? existingExps.find((e) => e && !e.is_placeholder && norm(e.external_app_id) === ext) : null) ||
+    null;
+  const explicitCat = srcMatch?.costCategory || srcMatch?.cost_category || srcMatch?.field_notes?._costCategory || parsedExp?.cost_category;
+  const explicitFlag = srcMatch?.field_notes?._costCategoryExplicit ?? srcMatch?._costCategoryExplicit;
+  const mergedNotes = {
+    ...(expPayload.field_notes && typeof expPayload.field_notes === "object" ? expPayload.field_notes : {}),
+    ...(explicitFlag !== undefined ? { _costCategoryExplicit: Boolean(explicitFlag) } : {}),
+  };
+  const nextPayload = { ...expPayload, field_notes: mergedNotes };
+  if (!explicitCat && !srcMatch) return nextPayload;
+  return applyWave10ExpenseWriteCategory(
+    nextPayload,
+    { ...parsedExp, ...(srcMatch || {}), cost_category: explicitCat || undefined, field_notes: mergedNotes },
+    tenantKeyInfo,
+    { jobExpensesReady }
+  );
 }

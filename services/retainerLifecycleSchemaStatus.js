@@ -198,17 +198,24 @@ export async function loadClientRetainerRateTiersBundle(supabase, clientId, { re
   let tiers = [];
 
   if (status.rateTiersTableReady) {
-    const res = await fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_retainer_rate_tiers")
-        .select(
-          "id, client_id, client_name, retainer_series_id, effective_from_ym, effective_to_ym, monthly_revenue, monthly_direct_costs, billing_interval_months, billing_timing, invoice_send_day, tier_status, product_line, change_reason, created_by, updated_at"
-        )
-        .eq("client_id", clientId)
-        .order("retainer_series_id", { ascending: true })
-        .order("effective_from_ym", { ascending: true })
-        .range(from, to)
-    ).catch(() => ({ data: [], error: null }));
+    const tierSelectV10 =
+      "id, client_id, client_name, retainer_series_id, effective_from_ym, effective_to_ym, monthly_revenue, monthly_direct_costs, monthly_contractor_costs, monthly_passthrough_costs, billing_interval_months, billing_timing, invoice_send_day, tier_status, product_line, change_reason, created_by, updated_at";
+    const tierSelectLegacy =
+      "id, client_id, client_name, retainer_series_id, effective_from_ym, effective_to_ym, monthly_revenue, monthly_direct_costs, billing_interval_months, billing_timing, invoice_send_day, tier_status, product_line, change_reason, created_by, updated_at";
+    const fetchTiers_ = (sel) =>
+      fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_retainer_rate_tiers")
+          .select(sel)
+          .eq("client_id", clientId)
+          .order("retainer_series_id", { ascending: true })
+          .order("effective_from_ym", { ascending: true })
+          .range(from, to)
+      );
+    let res = await fetchTiers_(tierSelectV10).catch((err) => ({ data: null, error: err }));
+    if (res?.error) {
+      res = await fetchTiers_(tierSelectLegacy).catch(() => ({ data: [], error: null }));
+    }
     if (Array.isArray(res?.data)) {
       tiers = res.data;
     }

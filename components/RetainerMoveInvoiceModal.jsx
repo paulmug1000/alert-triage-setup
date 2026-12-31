@@ -5,6 +5,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import { useModalEscape } from "../hooks/useModalEscape";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { formatMoney } from "../utils/formatMoney";
 
 export default function RetainerMoveInvoiceModal({
   alertMeta,
@@ -24,10 +25,12 @@ export default function RetainerMoveInvoiceModal({
     : Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
 
   const effectiveClientName = clientName || alertMeta?.clientName || "";
-  const resolvedClientId = clientId
-    || alertMeta?.pulseClientId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientId);
+  const clientRecord = (effectiveClientName && allClientsMap?.[effectiveClientName])
+    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase()));
+  const resolvedClientId = clientId || alertMeta?.pulseClientId || clientRecord?.clientId;
+  const currencySymbol = clientRecord?.currencySymbol || alertMeta?.currencySymbol || undefined;
+  const thousandsSeparator = clientRecord?.thousandsSeparator || alertMeta?.thousandsSeparator || undefined;
+  const fmtAmt = (v) => formatMoney(Number(v) || 0, 2, currencySymbol, thousandsSeparator);
 
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
@@ -39,6 +42,7 @@ export default function RetainerMoveInvoiceModal({
   const [error, setError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
 
+  const previewAbortRef = useRef(null);
   const fetchPreview = useCallback(async () => {
     if (!resolvedClientId) {
       setError("Could not find client configuration in Pulse.");
@@ -48,7 +52,9 @@ export default function RetainerMoveInvoiceModal({
 
     setLoading(true);
     setError("");
+    previewAbortRef.current?.abort();
     const controller = new AbortController();
+    previewAbortRef.current = controller;
     const timeoutId = setTimeout(() => controller.abort(), 30000);
 
     try {
@@ -87,6 +93,7 @@ export default function RetainerMoveInvoiceModal({
       }
     } catch (e) {
       clearTimeout(timeoutId);
+      if (previewAbortRef.current !== controller) return;
       if (e.name === "AbortError") {
         setError("Preparing the invoice move timed out. Please try again.");
       } else {
@@ -94,7 +101,7 @@ export default function RetainerMoveInvoiceModal({
         setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       }
     } finally {
-      setLoading(false);
+      if (previewAbortRef.current === controller) setLoading(false);
     }
   }, [
     resolvedClientId,
@@ -118,6 +125,7 @@ export default function RetainerMoveInvoiceModal({
 
   useEffect(() => {
     fetchPreview();
+    return () => previewAbortRef.current?.abort();
   }, [fetchPreview, retryKey]);
 
   const close = () => {
@@ -129,7 +137,7 @@ export default function RetainerMoveInvoiceModal({
     hasUnsavedChanges: false,
   });
 
-  const isAttached = Boolean(preview?.sourceJobInfo || alertMeta?.possibleMatchConfirmedRow);
+  const isAttached = Boolean(preview?.sourceJobInfo || alertMeta?.possibleMatchJobUuid || alertMeta?.possibleMatchConfirmedRow);
 
   const handleConfirm = async () => {
     if (!preview || isReadOnly) return;
@@ -193,7 +201,7 @@ export default function RetainerMoveInvoiceModal({
           console.error("Failed to mark alert resolved:", resolveErr);
         });
       }
-      Promise.resolve(onResolved(alertKey, alertMeta?.rowIndex)).catch(() => {});
+      Promise.resolve(onResolved?.(alertKey, alertMeta?.rowIndex)).catch(() => {});
       onClose();
     } catch (e) {
       const rawErr = e.message || "Failed to move invoice onto retainer.";
@@ -292,7 +300,7 @@ export default function RetainerMoveInvoiceModal({
               <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#333", display: "flex", flexDirection: "column", gap: "10px", marginBottom: "16px" }}>
                 <div><strong>Retainer job:</strong> {preview.targetJobName}</div>
                 <div style={{ padding: "10px", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: "6px", lineHeight: "1.45" }}>
-                  Invoice <strong>#{preview.invoiceNo}</strong> for <strong>£{Number(preview.invoiceAmount || 0).toFixed(2)}</strong>
+                  Invoice <strong>#{preview.invoiceNo}</strong> for <strong>{fmtAmt(preview.invoiceAmount)}</strong>
                   {preview.invoiceSentDate ? ` (sent ${preview.invoiceSentDate})` : ""} will be placed on the{" "}
                   <strong>{preview.periodLabel}</strong> billing period.
                 </div>
@@ -306,7 +314,7 @@ export default function RetainerMoveInvoiceModal({
                       <div key={li.lineId || idx} style={{ display: "flex", justifyContent: "space-between", gap: "12px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", padding: "2px 0" }}>
                         <span style={{ overflowWrap: "anywhere" }}>{li.description || "Line item"}</span>
                         <span style={{ fontWeight: "600", whiteSpace: "nowrap", color: li.amount < 0 ? "#b91c1c" : "#0f172a" }}>
-                          {li.amount < 0 ? `-£${Math.abs(li.amount).toFixed(2)}` : `£${Number(li.amount || 0).toFixed(2)}`}
+                          {fmtAmt(li.amount)}
                         </span>
                       </div>
                     ))}
@@ -323,12 +331,12 @@ export default function RetainerMoveInvoiceModal({
                     />
                     <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", lineHeight: "1.45" }}>
                       <div style={{ fontWeight: "600", color: "#0f172a" }}>
-                        Override {preview.periodLabel} retainer fee to £{Number(preview.invoiceNetFee || 0).toFixed(2)}
+                        Override {preview.periodLabel} retainer fee to {fmtAmt(preview.invoiceNetFee)}
                       </div>
                       <div style={{ color: "#475569", marginTop: "2px" }}>
-                        When checked, {preview.periodLabel} recognises <strong>£{Number(preview.invoiceNetFee || 0).toFixed(2)}</strong> while ongoing billing periods stay at{" "}
-                        <strong>£{Number(preview.ongoingMonthlyRevenue || 0).toFixed(2)}/month</strong>. When unchecked, {preview.periodLabel} keeps its{" "}
-                        <strong>£{Number(preview.expectedPeriodAmount || 0).toFixed(2)}</strong> fee budget.
+                        When checked, {preview.periodLabel} recognises <strong>{fmtAmt(preview.invoiceNetFee)}</strong> while ongoing billing periods stay at{" "}
+                        <strong>{fmtAmt(preview.ongoingMonthlyRevenue)}/month</strong>. When unchecked, {preview.periodLabel} keeps its{" "}
+                        <strong>{fmtAmt(preview.expectedPeriodAmount)}</strong> fee budget.
                       </div>
                     </div>
                   </label>

@@ -4757,10 +4757,10 @@ export default function BudgetView({
             fyStartYm={activeFyStartYm}
             activeFyLabel={activeFyLabel}
             monthHeaders={monthHeaders}
-            isAdmin={isAdmin}
-            isSysAdmin={isSysAdmin}
-            isIncomeMode={isIncomeMode}
+            isAdmin={isAdmin} isSysAdmin={isSysAdmin} isIncomeMode={isIncomeMode}
             useGpMethod={computedModel.useGpMethod}
+            useDirectContractorCosts={Boolean(budgetData?.useDirectContractorCosts ?? computedModel?.useDirectContractorCosts)}
+            useDirectPassthroughCosts={Boolean(budgetData?.useDirectPassthroughCosts ?? computedModel?.useDirectPassthroughCosts)}
             commissionsEnabled={budgetData?.commissionsEnabled !== false}
             assumedDirectCostsConfig={budgetData?.assumedDirectCostsByFy?.[activeFyStartYm] || null}
             commissionsConfig={budgetData?.commissionsAssumptionsByFy?.[activeFyStartYm] || null}

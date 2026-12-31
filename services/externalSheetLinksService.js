@@ -41,6 +41,7 @@ import { applyExternalSheetJobUpdatesDirect } from "./relationalViewsService.js"
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { hasForbiddenInternalPulseTabs } from "./googleSheetService.js";
 import { isCrmDeal } from "../utils/helpers.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 
 export const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
 
@@ -226,45 +227,17 @@ export async function inspectExternalGoogleSheet({ spreadsheetUrl, isSysAdmin = 
   }
   const rawSheets = await getExternalRawSheets_();
   try {
-    const resp = await withRetry(() =>
-      rawSheets.spreadsheets.get({
-        spreadsheetId: urlRes.spreadsheetId,
-        fields: "properties.title,sheets.properties(sheetId,title)",
-      })
-    );
+    const resp = await withRetry(() => rawSheets.spreadsheets.get({ spreadsheetId: urlRes.spreadsheetId, fields: "properties.title,sheets.properties(sheetId,title)" }));
     const title = String(resp?.data?.properties?.title || "").trim();
-    const tabs = (resp?.data?.sheets || [])
-      .map((s) => ({
-        sheetId: s?.properties?.sheetId !== undefined ? String(s.properties.sheetId) : "",
-        title: String(s?.properties?.title || "").trim(),
-      }))
-      .filter((t) => t.title);
+    const tabs = (resp?.data?.sheets || []).map((s) => ({ sheetId: s?.properties?.sheetId !== undefined ? String(s.properties.sheetId) : "", title: String(s?.properties?.title || "").trim() })).filter((t) => t.title);
     if (hasForbiddenInternalPulseTabs(tabs.map((t) => t.title))) {
-      return {
-        ok: false,
-        error: isSysAdmin
-          ? "Access denied: Cannot inspect or link an internal Pulse resource."
-          : "Access denied: This resource cannot be linked as an external source.",
-      };
+      return { ok: false, error: isSysAdmin ? "Access denied: Cannot inspect or link an internal Pulse resource." : "Access denied: This resource cannot be linked as an external source." };
     }
-    const gidMatch = urlRes.sheetGid
-      ? tabs.find((t) => t.sheetId === urlRes.sheetGid)
-      : null;
+    const gidMatch = urlRes.sheetGid ? tabs.find((t) => t.sheetId === urlRes.sheetGid) : null;
     const defaultTabName = gidMatch?.title || tabs[0]?.title || "";
-    return {
-      ok: true,
-      spreadsheetId: urlRes.spreadsheetId,
-      spreadsheetUrl: urlRes.normalizedUrl,
-      sheetGid: urlRes.sheetGid,
-      title,
-      tabs,
-      defaultTabName,
-    };
+    return { ok: true, spreadsheetId: urlRes.spreadsheetId, spreadsheetUrl: urlRes.normalizedUrl, sheetGid: urlRes.sheetGid, title, tabs, defaultTabName };
   } catch (err) {
-    return {
-      ok: false,
-      error: formatGoogleSheetAccessError_(err, urlRes.spreadsheetId, { isSysAdmin }),
-    };
+    return { ok: false, error: formatGoogleSheetAccessError_(err, urlRes.spreadsheetId, { isSysAdmin }) };
   }
 }
 
@@ -491,8 +464,15 @@ export function sanitizeExternalLinksForPortal(links) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+async function getPulseJobWave10Cols_(sb) {
+  const v10 = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ jobsReady: false }));
+  return v10?.jobsReady ? ", jc_contractor_costs, jc_external_costs, job_costing_opt_out" : "";
+}
+
 async function resolveTargetPulseJob_({ sb, sbCtx, jobUuid, tabName, rowNum }) {
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
+  const wave10Cols = await getPulseJobWave10Cols_(sb);
+  const selectCols = `id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, uneven_split, is_job_costing, revenue, direct_costs, extra_fields${wave10Cols}`;
   if (jobUuid) {
     const anchor = await resolveAuthoritativeJobAnchor({
       spreadsheetId: sbCtx.clientSheetId,
@@ -504,7 +484,7 @@ async function resolveTargetPulseJob_({ sb, sbCtx, jobUuid, tabName, rowNum }) {
     const resolvedId = anchor?.resolved && anchor.jobUuid ? anchor.jobUuid : jobUuid;
     const { data, error } = await sb
       .from("pulse_jobs")
-      .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, uneven_split, is_job_costing, revenue, direct_costs, extra_fields")
+      .select(selectCols)
       .eq("id", resolvedId)
       .eq("client_id", sbCtx.clientId)
       .maybeSingle();
@@ -516,7 +496,7 @@ async function resolveTargetPulseJob_({ sb, sbCtx, jobUuid, tabName, rowNum }) {
   if (Number.isInteger(parsedRow) && parsedRow >= 2) {
     const { data, error } = await sb
       .from("pulse_jobs")
-      .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, uneven_split, is_job_costing, revenue, direct_costs, extra_fields")
+      .select(selectCols)
       .eq("client_id", sbCtx.clientId)
       .eq("tab_type", tabType)
       .eq("sheet_row_num", parsedRow)
@@ -592,8 +572,18 @@ async function checkJobFieldIsCrmLocked_(ctx, job, fieldType) {
       tabName: tabTitle,
       isJobCosting: Boolean(job?.is_job_costing) || String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",
     });
-    const fieldKey = fieldType === "directCosts" ? "directCosts" : "revenue";
-    return lockedFields?.[fieldKey] !== false;
+    const fieldKey =
+      fieldType === "directContractorCosts" ? "directContractorCosts"
+        : fieldType === "directPassthroughCosts" ? "directPassthroughCosts"
+          : fieldType === "directCosts" ? "directCosts"
+            : "revenue";
+    const lockVal =
+      fieldKey === "directContractorCosts"
+        ? (lockedFields?.directContractorCosts ?? lockedFields?.contractorCosts ?? lockedFields?.directCosts)
+        : fieldKey === "directPassthroughCosts"
+          ? (lockedFields?.directPassthroughCosts ?? lockedFields?.directCosts)
+          : lockedFields?.[fieldKey];
+    return lockVal !== false;
   } catch {
     return false;
   }
@@ -719,19 +709,38 @@ export async function linkJobFieldToExternalSheet({
   const nextLinks = { ...prevLinks, [fieldType]: linkObj };
   const nextExtra = { ...prevExtra, _externalLinks: nextLinks };
 
+  const v10SchemaForLink = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ jobsReady: false }));
+  const linkMetaPatch = { extra_fields: nextExtra };
+  const singleDirectJobPatch = { jobId: job.id };
+  if (fieldType === "directContractorCosts") {
+    if (v10SchemaForLink?.jobsReady) linkMetaPatch.jc_contractor_costs = preview.numericValue;
+    const siblingPt = Number(job.jc_external_costs) || 0;
+    singleDirectJobPatch.directCosts = Math.round((preview.numericValue + siblingPt) * 100) / 100;
+  } else if (fieldType === "directPassthroughCosts") {
+    if (v10SchemaForLink?.jobsReady) linkMetaPatch.jc_external_costs = preview.numericValue;
+    const siblingContr = Number(job.jc_contractor_costs) || 0;
+    singleDirectJobPatch.directCosts = Math.round((siblingContr + preview.numericValue) * 100) / 100;
+  } else {
+    singleDirectJobPatch[fieldType] = preview.numericValue;
+  }
+
   const { error: upErr } = await sb
     .from("pulse_jobs")
-    .update({ extra_fields: nextExtra })
+    .update(linkMetaPatch)
     .eq("id", job.id)
     .eq("client_id", ctx.clientId);
   if (upErr) throw new Error(`Failed saving external link metadata: ${upErr.message}`);
 
   const resolvedTab = String(job.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
-  const targetCol = fieldType === "revenue" ? "AG" : "AH";
+  const targetCol =
+    fieldType === "revenue" ? "AG"
+      : fieldType === "directContractorCosts" ? "K"
+        : fieldType === "directPassthroughCosts" ? "Q"
+          : "AH";
   const directRes = await applyExternalSheetJobUpdatesDirect({
     clientSheetId: ctx.clientSheetId,
     clientName: ctx.clientName,
-    jobUpdates: [{ jobId: job.id, [fieldType]: preview.numericValue }],
+    jobUpdates: [singleDirectJobPatch],
   });
 
   if (directRes?.handled) {
@@ -944,12 +953,14 @@ export async function syncAllExternalSheetLinks({
   const sb = getSupabaseAdmin();
   if (!sb) return { success: true, checked: 0, updated: 0, errors: 0, details: [] };
 
+  const v10Schema = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ jobsReady: false }));
+  const syncSelectCols = `id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, uneven_split, is_job_costing, revenue, direct_costs, extra_fields${v10Schema?.jobsReady ? ", jc_contractor_costs, jc_external_costs, job_costing_opt_out" : ""}`;
   const linkedJobs = [];
   const PAGE_SIZE = 1000;
   for (let from = 0; ; from += PAGE_SIZE) {
     let query = sb
       .from("pulse_jobs")
-      .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, uneven_split, is_job_costing, revenue, direct_costs, extra_fields")
+      .select(syncSelectCols)
       .not("extra_fields->_externalLinks", "is", null);
     if (clientName) query = query.eq("client_name", clientName);
     if (jobUuid) query = query.eq("id", jobUuid);
@@ -1228,13 +1239,16 @@ export async function syncAllExternalSheetLinks({
         continue;
       }
 
-      const prevJobVal = Number(
+      const prevJobRaw =
         fType === "revenue" ? job.revenue
           : fType === "directContractorCosts" ? job.jc_contractor_costs
             : fType === "directPassthroughCosts" ? job.jc_external_costs
-              : job.direct_costs
-      ) || 0;
-      const valChanged = Math.abs(res.value - prevJobVal) > 0.005;
+              : job.direct_costs;
+      const prevJobVal = Number(prevJobRaw) || 0;
+      const valChanged =
+        prevJobRaw === null ||
+        prevJobRaw === undefined ||
+        Math.abs(res.value - Number(prevJobRaw)) > 0.005;
       const wasErrored = prevCfg.lastStatus === "error" || Boolean(prevCfg.lastError);
       const lastValChanged = prevCfg.lastValue === undefined || prevCfg.lastValue === null || Math.abs(Number(prevCfg.lastValue) - res.value) > 0.005;
 
@@ -1261,10 +1275,18 @@ export async function syncAllExternalSheetLinks({
         }
         if (fType === "directContractorCosts") {
           directJobPatch.jc_contractor_costs = res.value;
-          directJobPatch.directCosts = Math.round((res.value + (Number(job.jc_external_costs) || 0)) * 100) / 100;
+          const siblingPt =
+            directJobPatch.jc_external_costs !== undefined
+              ? directJobPatch.jc_external_costs
+              : Number(job.jc_external_costs) || 0;
+          directJobPatch.directCosts = Math.round((res.value + siblingPt) * 100) / 100;
         } else if (fType === "directPassthroughCosts") {
           directJobPatch.jc_external_costs = res.value;
-          directJobPatch.directCosts = Math.round(((Number(job.jc_contractor_costs) || 0) + res.value) * 100) / 100;
+          const siblingContr =
+            directJobPatch.jc_contractor_costs !== undefined
+              ? directJobPatch.jc_contractor_costs
+              : Number(job.jc_contractor_costs) || 0;
+          directJobPatch.directCosts = Math.round((siblingContr + res.value) * 100) / 100;
         } else {
           directJobPatch[fType] = res.value;
         }
@@ -1289,16 +1311,28 @@ export async function syncAllExternalSheetLinks({
       }
     }
 
-    if (metaChanged) {
+    const hasWave10BucketPatch = Boolean(
+      v10Schema?.jobsReady &&
+      (directJobPatch.jc_contractor_costs !== undefined || directJobPatch.jc_external_costs !== undefined)
+    );
+    if (metaChanged || hasWave10BucketPatch) {
+      const jobUpdatePayload = {};
+      if (metaChanged) jobUpdatePayload.extra_fields = { ...prevExtra, _externalLinks: nextLinks };
+      if (v10Schema?.jobsReady && directJobPatch.jc_contractor_costs !== undefined) {
+        jobUpdatePayload.jc_contractor_costs = directJobPatch.jc_contractor_costs;
+      }
+      if (v10Schema?.jobsReady && directJobPatch.jc_external_costs !== undefined) {
+        jobUpdatePayload.jc_external_costs = directJobPatch.jc_external_costs;
+      }
       const { error: jobMetaErr } = await sb
         .from("pulse_jobs")
-        .update({ extra_fields: { ...prevExtra, _externalLinks: nextLinks } })
+        .update(jobUpdatePayload)
         .eq("id", job.id)
         .eq("client_id", cl.id);
       if (jobMetaErr) {
         throw new Error(`Failed updating external link metadata on job ${job.id}: ${jobMetaErr.message}`);
       }
-      dirtyMetaClients.set(cl.id, cl);
+      if (metaChanged) dirtyMetaClients.set(cl.id, cl);
     }
 
     const effectiveClientSheetId =
@@ -1397,12 +1431,14 @@ export async function getExternalSheetLinkErrorsForClient(clientId) {
   const sb = getSupabaseAdmin();
   if (!sb) return [];
 
+  const wave10Cols = await getPulseJobWave10Cols_(sb);
+  const errSelectCols = `id, tab_type, sheet_row_num, customer_name, job_name, revenue, direct_costs, extra_fields${wave10Cols}`;
   const data = [];
   const PAGE_SIZE = 1000;
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data: page, error } = await sb
       .from("pulse_jobs")
-      .select("id, tab_type, sheet_row_num, customer_name, job_name, revenue, direct_costs, extra_fields")
+      .select(errSelectCols)
       .eq("client_id", clientId)
       .not("extra_fields->_externalLinks", "is", null)
       .order("id", { ascending: true })
@@ -1430,12 +1466,22 @@ export async function getExternalSheetLinkErrorsForClient(clientId) {
           customerName: job.customer_name || "",
           jobName: job.job_name || "",
           fieldType: fType,
-          fieldLabel: fType === "revenue" ? "Revenue" : "Direct costs",
+          fieldLabel:
+            fType === "revenue" ? "Revenue"
+              : fType === "directContractorCosts" ? "Direct contractor costs"
+                : fType === "directPassthroughCosts" ? "Direct pass-through costs"
+                  : "Direct costs",
           sheetName: cfg.sheetName || "",
           cellRef: cfg.cellRef || "",
           spreadsheetUrl: cfg.spreadsheetUrl || "",
           lastError: cfg.lastError,
-          lastValue: cfg.lastValue ?? (fType === "revenue" ? job.revenue : job.direct_costs) ?? 0,
+          lastValue:
+            cfg.lastValue ??
+            (fType === "revenue" ? job.revenue
+              : fType === "directContractorCosts" ? job.jc_contractor_costs
+                : fType === "directPassthroughCosts" ? job.jc_external_costs
+                  : job.direct_costs) ??
+            0,
           lastSyncedAt: cfg.lastSyncedAt || null,
           lastCheckedAt: cfg.lastCheckedAt || null,
         });

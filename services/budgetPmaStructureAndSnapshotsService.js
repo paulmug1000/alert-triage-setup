@@ -436,7 +436,7 @@ export async function addBudgetContractor({
     clientSheetId,
     masterSheetId,
   });
-  return await withDeferredClientCommit(sbCtx, async () => {
+  const txResult = await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
 
   const [existingRows, ymLookups, perFyCtx] = await Promise.all([
@@ -541,24 +541,30 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferComparisonRecompute: true,
   });
 
+  return {
+    sheetRow: targetRow,
+    budgetItemUuid: insertedContrId,
+    unpinned: targetRow === null,
+    name: rawName,
+    delPctNum,
+  };
+  });
+
   const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
   logPmaActivity(null, {
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Contractor Added",
-    summary: `Added budget contractor "${rawName}" (${delPctNum}% delivery)`,
-    details: { sheetRow: targetRow, budgetItemUuid: insertedContrId, userEmail },
+    summary: `Added budget contractor "${rawName}" (${txResult.delPctNum}% delivery)`,
+    details: { sheetRow: txResult.sheetRow, budgetItemUuid: txResult.budgetItemUuid, userEmail },
   }).catch(() => {});
 
+  const { delPctNum: _delPctNum, ...publicResult } = txResult;
   return {
     success: true,
-    sheetRow: targetRow,
-    budgetItemUuid: insertedContrId,
-    unpinned: targetRow === null,
-    name: rawName,
+    ...publicResult,
     ...rebuilt,
   };
-  });
 }
 
 /**
@@ -1892,7 +1898,7 @@ export async function copyBudgetSectionFromPrevFy({
     targetExistingRows,
     allCandidateSlots,
   } = snap;
-  return await withDeferredClientCommit(sbCtx, async () => {
+  const txResult = await withDeferredClientCommit(sbCtx, async () => {
   assertBudgetFyEditableFromRollups({
     rollups: prevRollups,
     ymLookups,
@@ -2267,20 +2273,32 @@ export async function copyBudgetSectionFromPrevFy({
     deferComparisonRecompute: true,
   });
 
+  return {
+    section: cleanSection,
+    sectionNoun,
+    sourceFyIdx: rawSource,
+    targetFyIdx: cleanTargetFyIdx,
+    sourceFyLabel,
+    targetFyLabel,
+    copiedCount: toInsert.length,
+    copiedRulesCount,
+  };
+  });
+
   const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
   logPmaActivity(null, {
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Section Copied Across FY",
-    summary: `Copied ${toInsert.length} ${sectionNoun}${copiedRulesCount > 0 ? ` and ${copiedRulesCount} salary increase rule(s)` : ""} from ${sourceFyLabel} to ${targetFyLabel}`,
+    summary: `Copied ${txResult.copiedCount} ${txResult.sectionNoun}${txResult.copiedRulesCount > 0 ? ` and ${txResult.copiedRulesCount} salary increase rule(s)` : ""} from ${txResult.sourceFyLabel} to ${txResult.targetFyLabel}`,
     details: {
-      section: cleanSection,
-      sourceFyIdx: rawSource,
-      targetFyIdx: cleanTargetFyIdx,
-      sourceFyLabel,
-      targetFyLabel,
-      copiedCount: toInsert.length,
-      copiedRulesCount,
+      section: txResult.section,
+      sourceFyIdx: txResult.sourceFyIdx,
+      targetFyIdx: txResult.targetFyIdx,
+      sourceFyLabel: txResult.sourceFyLabel,
+      targetFyLabel: txResult.targetFyLabel,
+      copiedCount: txResult.copiedCount,
+      copiedRulesCount: txResult.copiedRulesCount,
       replaceExisting,
       includeMonthlyAmounts,
       excludeHistoricalLeavers,
@@ -2288,18 +2306,12 @@ export async function copyBudgetSectionFromPrevFy({
     },
   }).catch(() => {});
 
+  const { sectionNoun: _sectionNoun, ...publicResult } = txResult;
   return {
     success: true,
-    section: cleanSection,
-    sourceFyIdx: rawSource,
-    targetFyIdx: cleanTargetFyIdx,
-    sourceFyLabel,
-    targetFyLabel,
-    copiedCount: toInsert.length,
-    copiedRulesCount,
+    ...publicResult,
     ...rebuilt,
   };
-  });
 }
 
 /**

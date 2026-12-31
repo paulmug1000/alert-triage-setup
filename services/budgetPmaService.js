@@ -1662,7 +1662,7 @@ export async function saveBudgetSalaryIncreaseRules({
     clientSheetId,
     masterSheetId,
   });
-  return await withDeferredClientCommit(sbCtx, async () => {
+  const txResult = await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const { data: nbRow, error: nbErr } = await supabase
     .from("pulse_nb_to_find")
@@ -1938,30 +1938,22 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
         ymLookups,
         tki,
       });
-      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
-        deferComparisonRecompute: true,
-      });
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { deferComparisonRecompute: true });
       const { invalidateSalariesCache } = await import("./salariesService.js");
       await invalidateSalariesCache(cleanMasterId, cleanClientId, { skipRecomputeFlush: true });
       liveAppliedRulesCount = mappedLiveRules.length;
     }
   }
-
+  return { ruleCount: cleanedRules.length, liveAppliedRulesCount };
+  });
   const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
-  logPmaActivity(null, {
-    clientName: sbCtx.clientName,
-    category: "BUDGET",
-    action: "Budget Salary Increases Updated",
-    summary: `Saved ${cleanedRules.length} planned salary increase rule(s)`,
-    details: { ruleCount: cleanedRules.length, liveAppliedRulesCount, userEmail },
-  }).catch(() => {});
+  logPmaActivity(null, { clientName: sbCtx.clientName, category: "BUDGET", action: "Budget Salary Increases Updated", summary: `Saved ${txResult.ruleCount} planned salary increase rule(s)`, details: { ruleCount: txResult.ruleCount, liveAppliedRulesCount: txResult.liveAppliedRulesCount, userEmail } }).catch(() => {});
 
   return {
     success: true,
-    liveAppliedRulesCount,
+    liveAppliedRulesCount: txResult.liveAppliedRulesCount,
     ...rebuilt,
   };
-  });
 }
 
 /**
@@ -2365,7 +2357,7 @@ export async function applyPullLatestEmployees({
     clientSheetId,
     masterSheetId,
   });
-  return await withDeferredClientCommit(sbCtx, async () => {
+  const txResult = await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const [existingRows, ymLookups, perFyCtx, paritySchema, tkiBud] = await Promise.all([
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
@@ -2731,22 +2723,11 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferComparisonRecompute: true,
     });
 
-    const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
-    logPmaActivity(null, {
-      clientName: sbCtx.clientName,
-      category: "BUDGET",
-      action: "Budget Employees Overwritten",
-      summary: `Replaced all ${existingSalaryRows.length} budget employee(s) with ${cleanAdditions.length} actual employee(s)`,
-      details: { removed: existingSalaryRows.length, added: cleanAdditions.length, overwriteAll: true, userEmail },
-    }).catch(() => {});
-
     return {
-      success: true,
       overwriteAll: true,
       updatedCount: 0,
       addedCount: cleanAdditions.length,
       removedCount: existingSalaryRows.length,
-      ...rebuilt,
     };
   }
 
@@ -2806,23 +2787,48 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferComparisonRecompute: true,
   });
 
+  return {
+    overwriteAll: false,
+    updatedCount: updates.length,
+    addedCount: cleanAdditions.length,
+    removedCount: toDeleteIds.length,
+  };
+  });
+
   const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  if (txResult.overwriteAll) {
+    logPmaActivity(null, {
+      clientName: sbCtx.clientName,
+      category: "BUDGET",
+      action: "Budget Employees Overwritten",
+      summary: `Replaced all ${txResult.removedCount} budget employee(s) with ${txResult.addedCount} actual employee(s)`,
+      details: { removed: txResult.removedCount, added: txResult.addedCount, overwriteAll: true, userEmail },
+    }).catch(() => {});
+    return {
+      success: true,
+      overwriteAll: true,
+      updatedCount: 0,
+      addedCount: txResult.addedCount,
+      removedCount: txResult.removedCount,
+      ...rebuilt,
+    };
+  }
+
   logPmaActivity(null, {
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Employees Synced",
-    summary: `Synced latest employees (${updates.length} updated, ${cleanAdditions.length} added, ${toDeleteIds.length} removed)`,
-    details: { updated: updates.length, added: cleanAdditions.length, removed: toDeleteIds.length, userEmail },
+    summary: `Synced latest employees (${txResult.updatedCount} updated, ${txResult.addedCount} added, ${txResult.removedCount} removed)`,
+    details: { updated: txResult.updatedCount, added: txResult.addedCount, removed: txResult.removedCount, userEmail },
   }).catch(() => {});
 
   return {
     success: true,
-    updatedCount: updates.length,
-    addedCount: cleanAdditions.length,
-    removedCount: toDeleteIds.length,
+    updatedCount: txResult.updatedCount,
+    addedCount: txResult.addedCount,
+    removedCount: txResult.removedCount,
     ...rebuilt,
   };
-  });
 }
 
 /**

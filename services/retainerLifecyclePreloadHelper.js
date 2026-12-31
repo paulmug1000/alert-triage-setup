@@ -75,6 +75,7 @@ export function enrichPortalJobsWithRetainerLifecycle(jobsList, relBundle) {
 
     const relJob = relBundle.relLookup.jobsByUuid?.get(j.jobUuid);
     if (!relJob) return j;
+    if (String(relJob.uneven_split ?? "").trim().startsWith("[VarRetainer]")) return j;
 
     const seriesRow =
       (relJob.retainer_series_id && relBundle.relLookup.seriesById?.get(relJob.retainer_series_id)) || null;

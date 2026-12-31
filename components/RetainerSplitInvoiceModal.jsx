@@ -39,6 +39,7 @@ export default function RetainerSplitInvoiceModal({
   const [error, setError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
 
+  const previewAbortRef = useRef(null);
   const fetchPreview = useCallback(async () => {
     if (!resolvedClientId) {
       setError("Could not find client configuration in Pulse.");
@@ -49,7 +50,9 @@ export default function RetainerSplitInvoiceModal({
     setLoading(true);
     setError("");
 
+    previewAbortRef.current?.abort();
     const controller = new AbortController();
+    previewAbortRef.current = controller;
     const timeoutId = setTimeout(() => {
       controller.abort();
     }, 30000); // 30-second timeout
@@ -91,6 +94,7 @@ export default function RetainerSplitInvoiceModal({
       }
     } catch (e) {
       clearTimeout(timeoutId);
+      if (previewAbortRef.current !== controller) return;
       if (e.name === "AbortError") {
         setError("Working out the split timed out. Please try again.");
       } else {
@@ -98,7 +102,7 @@ export default function RetainerSplitInvoiceModal({
         setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       }
     } finally {
-      setLoading(false);
+      if (previewAbortRef.current === controller) setLoading(false);
     }
   }, [
     resolvedClientId,
@@ -121,6 +125,7 @@ export default function RetainerSplitInvoiceModal({
 
   useEffect(() => {
     fetchPreview();
+    return () => previewAbortRef.current?.abort();
   }, [fetchPreview, retryKey]);
 
   const close = () => { if (!applying) onClose(); };
@@ -195,7 +200,7 @@ export default function RetainerSplitInvoiceModal({
           console.error("Failed to mark alert resolved:", resolveErr);
         });
       }
-      Promise.resolve(onResolved(alertKey, alertMeta?.rowIndex)).catch(() => {});
+      Promise.resolve(onResolved?.(alertKey, alertMeta?.rowIndex)).catch(() => {});
       onClose();
     } catch (e) {
       const rawErr = e.message || "Failed to apply the split.";
@@ -324,6 +329,7 @@ export default function RetainerSplitInvoiceModal({
                       type="radio"
                       name="retainerSplitMode"
                       value="extra_revenue"
+                      disabled={isReadOnly}
                       checked={splitMode === "extra_revenue"}
                       onChange={() => setSplitMode("extra_revenue")}
                       style={{ marginTop: "3px" }}
@@ -346,6 +352,7 @@ export default function RetainerSplitInvoiceModal({
                       type="radio"
                       name="retainerSplitMode"
                       value="recharged_expense"
+                      disabled={isReadOnly}
                       checked={splitMode === "recharged_expense"}
                       onChange={() => setSplitMode("recharged_expense")}
                       style={{ marginTop: "3px" }}
@@ -362,6 +369,7 @@ export default function RetainerSplitInvoiceModal({
                           </label>
                           <input
                             type="text"
+                            disabled={isReadOnly}
                             value={costMonth}
                             onChange={e => setCostMonth(e.target.value)}
                             placeholder={preview.defaultCostMonth || "e.g. Oct-26"}
@@ -401,8 +409,8 @@ export default function RetainerSplitInvoiceModal({
               <button
                 type="button"
                 onClick={handleConfirm}
-                disabled={applying}
-                style={{ padding: "8px 22px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
+                disabled={applying || isReadOnly}
+                style={{ padding: "8px 22px", background: isReadOnly ? "#94a3b8" : "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
               >
                 {splitMode === "recharged_expense" && preview.difference > 0 ? "Confirm recharged expenses" : "Confirm split"}
               </button>

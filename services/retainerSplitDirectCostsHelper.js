@@ -14,6 +14,8 @@
  */
 
 import { isPlaceholderExpense } from "../utils/helpers.js";
+import { parseMoney } from "../utils/formatMoney.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { checkRetainerLifecycleSchemaStatus } from "./retainerLifecycleSchemaStatus.js";
 
 if (typeof window !== "undefined") {
@@ -31,11 +33,46 @@ export function parseOptionalSplitDirectCosts(raw) {
   if (raw === undefined || raw === null || String(raw).trim() === "") {
     return { hasValue: false, value: null, error: null };
   }
-  const n = parseFloat(String(raw));
+  const n = parseMoney(raw);
   if (Number.isNaN(n) || !Number.isFinite(n) || n < 0) {
     return { hasValue: true, value: null, error: "Monthly direct costs must be a valid non-negative number." };
   }
   return { hasValue: true, value: Math.round(n * 100) / 100, error: null };
+}
+
+/**
+ * Builds Wave 10-aware child job direct-cost columns (`jc_contractor_costs`,
+ * `jc_external_costs`) when splitting a retainer.
+ */
+export function buildChildDirectCostColumnsFromSplit({
+  parentJob = null,
+  tenantKeyInfo = null,
+  dirCostVal = 0,
+  isJobCosting = false,
+} = {}) {
+  const amt = Math.round((Number(dirCostVal) || 0) * 100) / 100;
+  const dcCfg = resolveDirectCostsSettings(tenantKeyInfo || {});
+  const posAmt = amt > 0 ? amt : null;
+  if (isJobCosting) {
+    const hasParentExt = parentJob?.jc_external_costs !== null && parentJob?.jc_external_costs !== undefined && Number(parentJob.jc_external_costs) > 0;
+    const hasParentContr = parentJob?.jc_contractor_costs !== null && parentJob?.jc_contractor_costs !== undefined && Number(parentJob.jc_contractor_costs) > 0;
+    if (dcCfg.wave10Active && !dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) {
+      return { jc_contractor_costs: null, jc_external_costs: posAmt };
+    }
+    if (hasParentExt && !hasParentContr) {
+      return { jc_contractor_costs: null, jc_external_costs: posAmt };
+    }
+    return { jc_contractor_costs: posAmt, jc_external_costs: null };
+  }
+  if (dcCfg.wave10Active) {
+    if (dcCfg.useDirectContractorCosts && !dcCfg.useDirectPassthroughCosts) {
+      return { jc_contractor_costs: posAmt, jc_external_costs: null };
+    }
+    if (!dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) {
+      return { jc_contractor_costs: null, jc_external_costs: posAmt };
+    }
+  }
+  return { jc_contractor_costs: null, jc_external_costs: null };
 }
 
 /**
@@ -90,16 +127,22 @@ export function applySplitDirectCostsToChildRow({
 /**
  * Seeds a matching baseline `pulse_retainer_rate_tiers` row on a newly split
  * retainer series so its Retainer contract timeline reflects the new revenue
- * and direct costs immediately.
+ * and direct costs immediately. Inherits `billing_timing` and `invoice_send_day`
+ * from `sourceSeriesId` (or `tenantKeyInfo` / `invoiceTimingOffset`) when unset.
  */
 export async function seedBaselineTierForSplitRetainerSeries({
   supabase,
   sbCtx,
   seriesId,
+  sourceSeriesId = null,
+  tenantKeyInfo = null,
+  invoiceTimingOffset = "",
   effectiveFromYm,
   monthlyRevenue,
   monthlyDirectCosts,
   billingIntervalMonths = 1,
+  billingTiming = "",
+  invoiceSendDay = null,
   productLine = "",
   userEmail = "",
 }) {
@@ -109,6 +152,48 @@ export async function seedBaselineTierForSplitRetainerSeries({
   const status = await checkRetainerLifecycleSchemaStatus({ supabase }).catch(() => ({ rateTiersTableReady: false }));
   if (!status?.rateTiersTableReady) return;
   const interval = [1, 2, 3, 6, 12].includes(Number(billingIntervalMonths)) ? Number(billingIntervalMonths) : 1;
+
+  let resolvedTiming = String(billingTiming || "").trim().toLowerCase();
+  let resolvedDay = invoiceSendDay !== null && invoiceSendDay !== undefined ? parseInt(String(invoiceSendDay), 10) : NaN;
+  const tkiExtra = tenantKeyInfo?.key_info_extra && typeof tenantKeyInfo.key_info_extra === "object"
+    ? tenantKeyInfo.key_info_extra
+    : {};
+
+  if ((!resolvedTiming || !Number.isInteger(resolvedDay)) && sourceSeriesId) {
+    const { data: srcTier } = await supabase
+      .from("pulse_retainer_rate_tiers")
+      .select("billing_timing, invoice_send_day")
+      .eq("client_id", sbCtx.clientId)
+      .eq("retainer_series_id", sourceSeriesId)
+      .order("effective_from_ym", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!resolvedTiming && srcTier?.billing_timing) resolvedTiming = String(srcTier.billing_timing).trim().toLowerCase();
+    if (!Number.isInteger(resolvedDay) && srcTier?.invoice_send_day) resolvedDay = Number(srcTier.invoice_send_day);
+    if (!resolvedTiming || !Number.isInteger(resolvedDay)) {
+      const { data: srcSeries } = await supabase
+        .from("pulse_retainer_series")
+        .select("metadata")
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", sourceSeriesId)
+        .maybeSingle();
+      if (!resolvedTiming && srcSeries?.metadata?.billingTiming) resolvedTiming = String(srcSeries.metadata.billingTiming).trim().toLowerCase();
+      if (!Number.isInteger(resolvedDay) && srcSeries?.metadata?.invoiceSendDay) resolvedDay = Number(srcSeries.metadata.invoiceSendDay);
+    }
+  }
+  if (!resolvedTiming) {
+    const rawPt = tkiExtra.retainerBillingTiming || tkiExtra.paymentTiming || tenantKeyInfo?.payment_timing;
+    if (rawPt) resolvedTiming = String(rawPt).trim().toLowerCase();
+  }
+  if (!resolvedTiming || !["upfront", "in_month", "arrears"].includes(resolvedTiming)) {
+    const offLow = String(invoiceTimingOffset || "").trim().toLowerCase();
+    resolvedTiming = offLow === "during" ? "in_month" : offLow === "after" ? "arrears" : "upfront";
+  }
+  if (!Number.isInteger(resolvedDay) || resolvedDay < 1 || resolvedDay > 31) {
+    const rawDay = parseInt(String(tkiExtra.retainerInvoiceDay ?? tenantKeyInfo?.retainer_invoice_day ?? ""), 10);
+    resolvedDay = Number.isInteger(rawDay) && rawDay >= 1 && rawDay <= 31 ? rawDay : 28;
+  }
+  const safeDay = Math.min(31, Math.max(1, resolvedDay));
   const { error } = await supabase
     .from("pulse_retainer_rate_tiers")
     .upsert(
@@ -121,8 +206,8 @@ export async function seedBaselineTierForSplitRetainerSeries({
         monthly_revenue: Math.round((Number(monthlyRevenue) || 0) * 100) / 100,
         monthly_direct_costs: Math.round((Number(monthlyDirectCosts) || 0) * 100) / 100,
         billing_interval_months: interval,
-        billing_timing: "upfront",
-        invoice_send_day: 28,
+        billing_timing: resolvedTiming,
+        invoice_send_day: safeDay,
         tier_status: "active",
         product_line: String(productLine || "").trim(),
         change_reason: "Split retainer",

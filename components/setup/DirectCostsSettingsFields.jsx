@@ -117,23 +117,25 @@ export default function DirectCostsSettingsFields({
           />
           <button
             type="button"
+            disabled={disabled}
             onClick={() => setShowHelper((v) => !v)}
-            style={{ marginTop: "4px", background: "none", border: "none", padding: 0, fontSize: "11px", color: "#005EB8", cursor: "pointer" }}
+            style={{ marginTop: "4px", background: "none", border: "none", padding: 0, fontSize: "11px", color: disabled ? "#94A3B8" : "#005EB8", cursor: disabled ? "not-allowed" : "pointer" }}
           >
             {showHelper ? "Hide day-rate calculator" : "Calculate from day rates"}
           </button>
           {showHelper && (
-            <div style={{ marginTop: "6px", padding: "8px", background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "6px", display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: "6px", alignItems: "end" }}>
+            <div style={{ marginTop: "6px", padding: "8px", background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "6px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(90px, 1fr))", gap: "6px", alignItems: "end" }}>
               <div>
                 <label style={{ display: "block", fontSize: "10px", color: "#475569" }}>Contractor rate</label>
                 <input
                   type="number"
                   min="0"
                   step="any"
+                  disabled={disabled}
                   value={contractorRate}
                   onChange={(e) => setContractorRate(e.target.value)}
                   placeholder="2000"
-                  style={{ width: "100%", padding: "4px 6px", fontSize: "12px", borderRadius: "4px", border: "1px solid #CBD5E1" }}
+                  style={{ width: "100%", padding: "4px 6px", fontSize: "12px", borderRadius: "4px", border: "1px solid #CBD5E1", boxSizing: "border-box" }}
                 />
               </div>
               <div>
@@ -142,16 +144,18 @@ export default function DirectCostsSettingsFields({
                   type="number"
                   min="0"
                   step="any"
+                  disabled={disabled}
                   value={chargeRate}
                   onChange={(e) => setChargeRate(e.target.value)}
                   placeholder="2750"
-                  style={{ width: "100%", padding: "4px 6px", fontSize: "12px", borderRadius: "4px", border: "1px solid #CBD5E1" }}
+                  style={{ width: "100%", padding: "4px 6px", fontSize: "12px", borderRadius: "4px", border: "1px solid #CBD5E1", boxSizing: "border-box" }}
                 />
               </div>
               <button
                 type="button"
+                disabled={disabled}
                 onClick={applyDayRateRatio}
-                style={{ padding: "5px 10px", fontSize: "11px", fontWeight: "600", background: "#0F172A", color: "#FFFFFF", border: "none", borderRadius: "4px", cursor: "pointer" }}
+                style={{ padding: "5px 10px", fontSize: "11px", fontWeight: "600", background: disabled ? "#94A3B8" : "#0F172A", color: "#FFFFFF", border: "none", borderRadius: "4px", cursor: disabled ? "not-allowed" : "pointer" }}
               >
                 Apply
               </button>

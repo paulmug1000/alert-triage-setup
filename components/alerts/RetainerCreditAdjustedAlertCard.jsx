@@ -1,11 +1,17 @@
 import React from "react";
+import { formatMoney } from "../../utils/formatMoney.js";
 
 export default function RetainerCreditAdjustedAlertCard({
   alert,
   isAdmin = false,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
   onViewInvoiceDetails = null,
 }) {
   const m = alert?.metadata || {};
+  const effSym = m.currencySymbol || alert?.currencySymbol || currencySymbol;
+  const effSep = m.thousandsSeparator || alert?.thousandsSeparator || thousandsSeparator;
+  const fmt = (n) => formatMoney(n, 2, effSym, effSep);
   const endClientName = m.endClientName || alert?.endClientName || "";
   const jobName = m.jobName || alert?.jobName || "";
   const periodLabel = m.periodLabel || alert?.periodLabel || "";
@@ -27,16 +33,16 @@ export default function RetainerCreditAdjustedAlertCard({
       {endClientName && <div><strong>End client:</strong> {endClientName}</div>}
       {jobName && <div><strong>Job:</strong> {jobName}</div>}
       {periodLabel && <div><strong>Billing period:</strong> {periodLabel}</div>}
-      {standardFee > 0 && <div><strong>Standard retainer fee:</strong> £{standardFee.toFixed(2)}</div>}
+      {standardFee > 0 && <div><strong>Standard retainer fee:</strong> {fmt(standardFee)}</div>}
       {Math.abs(creditAmount) > 0.005 && (
         <div>
-          <strong>Credit adjustment:</strong> -£{Math.abs(creditAmount).toFixed(2)}{descSuffix}
+          <strong>Credit adjustment:</strong> -{fmt(Math.abs(creditAmount))}{descSuffix}
         </div>
       )}
       {invoiceRef && (
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "2px" }}>
           <span>
-            <strong>Invoice matched:</strong> #{invoiceRef} for £{netInvoiceAmount.toFixed(2)}
+            <strong>Invoice matched:</strong> #{invoiceRef} for {fmt(netInvoiceAmount)}
             {sentDate ? `, sent ${sentDate}` : ""}
           </span>
           {typeof onViewInvoiceDetails === "function" && (
@@ -79,8 +85,8 @@ export default function RetainerCreditAdjustedAlertCard({
         {periodRevenueAdjusted ? (
           <>
             Automatically matched to {periodLabel || "this billing period"}. That period&apos;s expected revenue was set to{" "}
-            <strong>£{netFeeAmount.toFixed(2)}</strong> while ongoing billing periods remain at{" "}
-            <strong>£{standardFee.toFixed(2)}/month</strong>.
+            <strong>{fmt(netFeeAmount)}</strong> while ongoing billing periods remain at{" "}
+            <strong>{fmt(standardFee)}/month</strong>.
           </>
         ) : (
           <>

@@ -52,7 +52,7 @@ export function buildMissingInvRechargedMatchDetails({
   feeOnlyAmt = null,
 }) {
   const curJobRech = round2_(job?.rechargedExpensesNum || 0);
-  const targetInvRech = !isCn && missingInvRecharged > 0.005 ? round2_(missingInvRecharged) : 0;
+  const targetInvRech = Math.abs(missingInvRecharged) > 0.005 ? round2_(isCn ? -Math.abs(missingInvRecharged) : missingInvRecharged) : 0;
   const otherNonAutoRechgd = round2_(
     (job?.slots || []).reduce((sum, s) => {
       if (!s) return sum;
@@ -62,7 +62,7 @@ export function buildMissingInvRechargedMatchDetails({
         Number(s.slotNum) === Number(targetSlot.slotNum);
       if (isSameSlot || s.isAuto) return sum;
       const rVal = Number(s.ofWhichRechgd) || 0;
-      return rVal > 0 ? sum + rVal : sum;
+      return Math.abs(rVal) > 0.005 ? sum + rVal : sum;
     }, 0)
   );
   const newJobRech = round2_(otherNonAutoRechgd + targetInvRech);
@@ -108,7 +108,7 @@ export function buildMissingInvRechargedMatchDetails({
   const invTotalExclVat = round2_(invoiceAmtForMatch);
   const invFeeAmt = feeOnlyAmt !== null
     ? round2_(feeOnlyAmt)
-    : round2_(Math.max(0, invTotalExclVat - targetInvRech));
+    : round2_(isCn ? invTotalExclVat - targetInvRech : Math.max(0, invTotalExclVat - targetInvRech));
   const replacesPlaceholder = Boolean(
     targetSlot && (targetSlot.isManual || targetSlot.isAuto || targetSlot.isManualPlaceholder)
   );
@@ -129,7 +129,12 @@ export function buildMissingInvRechargedMatchDetails({
     toClientName: String(effectiveInvClient || "").trim(),
     replacesPlaceholder,
     missingInvoiceExcluded: Boolean(isMissingInvoiceExcluded),
-    daysToPay: daysToPayValue || 30,
+    daysToPay:
+      typeof daysToPayValue === "number" && Number.isFinite(daysToPayValue)
+        ? daysToPayValue
+        : String(daysToPayValue ?? "").trim() !== "" && Number.isFinite(Number(daysToPayValue))
+          ? Number(daysToPayValue)
+          : 30,
     rechargedLines,
     feeLines,
   };
@@ -161,7 +166,8 @@ export function buildQuickPlaceInvoicePayload({
   const existingJobClient = String(jobRow?.client || "").trim();
   const clientDiffers = Boolean(invoiceClient && existingJobClient.toLowerCase() !== invoiceClient.toLowerCase());
 
-  let computedDaysToPay = Number(option?.rechargedMatchDetails?.daysToPay) || 30;
+  const rawDaysToPayOpt = option?.rechargedMatchDetails?.daysToPay;
+  let computedDaysToPay = (rawDaysToPayOpt !== "" && rawDaysToPayOpt !== null && rawDaysToPayOpt !== undefined && Number.isFinite(Number(rawDaysToPayOpt))) ? Number(rawDaysToPayOpt) : 30;
   if (String(status).toLowerCase() === "paid" && sentDate && datePaid) {
     const sDt = parseSheetDate(sentDate);
     const pDt = parseSheetDate(datePaid);

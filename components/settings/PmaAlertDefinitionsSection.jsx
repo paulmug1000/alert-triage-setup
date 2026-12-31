@@ -17,6 +17,7 @@ const KIND_BADGE_STYLES = {
 export default function PmaAlertDefinitionsSection({
   effectiveIsAdmin = false,
   isLoading = false,
+  isReadOnly = false,
   refreshTriage,
 }) {
   const [kindFilter, setKindFilter] = useState("all");
@@ -85,8 +86,9 @@ export default function PmaAlertDefinitionsSection({
         <button
           type="button"
           className="triage-btn"
-          disabled={isLoading}
+          disabled={isLoading || isReadOnly}
           onClick={async () => {
+            if (isReadOnly) return;
             dismissToast("settings-proactive");
             try {
               await refreshTriage(true);
@@ -97,12 +99,12 @@ export default function PmaAlertDefinitionsSection({
           }}
           style={{
             background: "#f0f0f0",
-            color: "#1a1a1a",
+            color: isReadOnly ? "#94a3b8" : "#1a1a1a",
             border: "1px solid #ddd",
             padding: "6px 12px",
             borderRadius: "6px",
             fontSize: "var(--pma-text-sm, 12px)",
-            cursor: isLoading ? "default" : "pointer",
+            cursor: isLoading || isReadOnly ? "not-allowed" : "pointer",
             whiteSpace: "nowrap",
             display: "inline-flex",
             alignItems: "center",
@@ -160,7 +162,7 @@ export default function PmaAlertDefinitionsSection({
           })}
         </div>
 
-        <div style={{ minWidth: "220px", flex: "1 1 220px", maxWidth: "320px" }}>
+        <div style={{ minWidth: 0, flex: "1 1 220px", maxWidth: "320px" }}>
           <DeferredSearchInput
             type="text"
             value={searchQuery}

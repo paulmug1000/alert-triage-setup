@@ -14,6 +14,8 @@
 
 import { markClientRelationalInputsDirty } from "./calcEngine/pureRelationalCalcEngine.js";
 import { initializeConfirmedJobBookingsBaseline } from "./bookingAdjustmentsService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
+import { classifyInvoiceEntityTier, classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
 import { parseJobDateToYmdParts } from "../utils/jobRecognitionScheduleEngine.js";
 import { isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE } from "../utils/helpers.js";
 
@@ -42,6 +44,7 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
   materializeCompiledSchedule_,
 }) {
   const { supabase, sbCtx } = await resolveContext_(clientId, clientSheetId, clientName);
+  return await withDeferredClientCommit(sbCtx, async () => {
   const state = await loadRetainerState_(supabase, sbCtx, { jobId, retainerSeriesId });
   const { jobRow, seriesRow, siblingVarJobs = [] } = state;
 
@@ -120,28 +123,53 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
       return rows;
     };
     const [preInvs, preExps] = await Promise.all([
-      loadPagedChildren_("pulse_job_invoices", "id, job_id, is_placeholder, send_date"),
-      loadPagedChildren_("pulse_job_expenses", "id, job_id, is_placeholder, received_date"),
+      loadPagedChildren_("pulse_job_invoices", "id, job_id, is_placeholder, invoice_ref, status, send_date"),
+      loadPagedChildren_("pulse_job_expenses", "id, job_id, is_placeholder, external_app_id, description, status, received_date"),
     ]);
+    const autoInvIds = [];
+    const autoExpIds = [];
     for (const r of preInvs || []) {
+      const invCls = classifyInvoiceEntityTier(r, true);
+      const isAutoPh = Boolean(invCls.isAuto || /^PLACE-INV/i.test(String(r?.invoice_ref || "").trim()));
+      if (isAutoPh) {
+        if (r?.id) autoInvIds.push(r.id);
+        continue;
+      }
       const ym = sibYmById.get(r.job_id) || parseJobDateToYmdParts(r.send_date)?.ym || "";
       if (r?.id && ym) preMigInvYmById.set(r.id, ym);
     }
     for (const r of preExps || []) {
+      const expCls = classifyExpenseEntityTier(r);
+      const isAutoPh = Boolean(expCls.isAuto || /^PLACE-EXP/i.test(String(r?.external_app_id || "").trim()));
+      if (isAutoPh) {
+        if (r?.id) autoExpIds.push(r.id);
+        continue;
+      }
       const ym = sibYmById.get(r.job_id) || parseJobDateToYmdParts(r.received_date)?.ym || "";
       if (r?.id && ym) preMigExpYmById.set(r.id, ym);
     }
-    // Remove legacy unlinked placeholders before migrating real children onto anchorJob
-    const [{ error: delPreInvErr }, { error: delPreExpErr }] = await Promise.all([
-      supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).eq("is_placeholder", true).in("job_id", allSibIds),
-      supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).eq("is_placeholder", true).in("job_id", allSibIds),
-    ]);
-    if (delPreInvErr) throw new Error(`Failed removing placeholder invoices: ${delPreInvErr.message}`);
-    if (delPreExpErr) throw new Error(`Failed removing placeholder expenses: ${delPreExpErr.message}`);
+    // Remove ONLY auto-generated placeholders; preserve user-created manual placeholders
+    for (let i = 0; i < autoInvIds.length; i += 200) {
+      const { error: delPreInvErr } = await supabase
+        .from("pulse_job_invoices")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", autoInvIds.slice(i, i + 200));
+      if (delPreInvErr) throw new Error(`Failed removing auto placeholder invoices: ${delPreInvErr.message}`);
+    }
+    for (let i = 0; i < autoExpIds.length; i += 200) {
+      const { error: delPreExpErr } = await supabase
+        .from("pulse_job_expenses")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", autoExpIds.slice(i, i + 200));
+      if (delPreExpErr) throw new Error(`Failed removing auto placeholder expenses: ${delPreExpErr.message}`);
+    }
     for (const [tableName, fkCol] of [
       ["pulse_job_invoices", "job_id"],
       ["pulse_job_expenses", "job_id"],
       ["pulse_job_commissions", "job_id"],
+      ["pulse_job_commission_instalments", "job_id"],
       ["pulse_notes", "job_id"],
       ["crm_deals_raw", "matched_job_id"],
       ["pulse_crm_overrides", "job_id"],
@@ -154,6 +182,83 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
         .in(fkCol, redundantIds);
       if (migErr && migErr.code !== "42P01" && migErr.code !== "PGRST205") {
         throw new Error(`Failed migrating ${tableName}: ${migErr.message}`);
+      }
+    }
+    // Repoint pulse_job_recognition_schedules skipping (client_id, anchorJob.id, period_ym) conflicts
+    let recScheduleTableAvailable = true;
+    const loadPagedRecognition_ = async (jobIdsList, selectCols) => {
+      const rows = [];
+      const PAGE = 1000;
+      for (let from = 0; ; from += PAGE) {
+        const { data, error } = await supabase
+          .from("pulse_job_recognition_schedules")
+          .select(selectCols)
+          .eq("client_id", sbCtx.clientId)
+          .in("job_id", jobIdsList)
+          .order("id", { ascending: true })
+          .range(from, from + PAGE - 1);
+        if (error) {
+          if (error.code === "42P01" || error.code === "PGRST205") {
+            recScheduleTableAvailable = false;
+            return [];
+          }
+          console.warn("[unifiedRetainerConsolidationHelper] recognition schedule lookup warning:", error.message);
+          recScheduleTableAvailable = false;
+          return [];
+        }
+        if (Array.isArray(data) && data.length > 0) rows.push(...data);
+        if (!Array.isArray(data) || data.length < PAGE) break;
+      }
+      return rows;
+    };
+    const anchorRecRows = await loadPagedRecognition_([anchorJob.id], "id, period_ym");
+    if (recScheduleTableAvailable) {
+      const usedYms = new Set((anchorRecRows || []).map((r) => String(r?.period_ym || "").trim()).filter(Boolean));
+      const redRecRows = await loadPagedRecognition_(redundantIds, "id, period_ym");
+      if (recScheduleTableAvailable && Array.isArray(redRecRows) && redRecRows.length > 0) {
+        const recDeleteIds = [];
+        const recMoveIds = [];
+        for (const rr of redRecRows) {
+          const ymKey = String(rr?.period_ym || "").trim();
+          if (!rr?.id) continue;
+          if (!ymKey || usedYms.has(ymKey)) {
+            recDeleteIds.push(rr.id);
+          } else {
+            usedYms.add(ymKey);
+            recMoveIds.push(rr.id);
+          }
+        }
+        for (let i = 0; i < recDeleteIds.length; i += 200) {
+          const { error: dErr } = await supabase
+            .from("pulse_job_recognition_schedules")
+            .delete()
+            .eq("client_id", sbCtx.clientId)
+            .in("id", recDeleteIds.slice(i, i + 200));
+          if (dErr && dErr.code !== "42P01" && dErr.code !== "PGRST205") {
+            console.warn("[unifiedRetainerConsolidationHelper] recognition schedule conflict cleanup warning:", dErr.message);
+          }
+        }
+        for (let i = 0; i < recMoveIds.length; i += 200) {
+          const { error: mErr } = await supabase
+            .from("pulse_job_recognition_schedules")
+            .update({ job_id: anchorJob.id })
+            .eq("client_id", sbCtx.clientId)
+            .in("id", recMoveIds.slice(i, i + 200));
+          if (mErr && mErr.code !== "42P01" && mErr.code !== "PGRST205") {
+            console.warn("[unifiedRetainerConsolidationHelper] recognition schedule migration warning:", mErr.message);
+          }
+        }
+      }
+    }
+    // Repoint pulse_alerts (job_id / secondary_job_id) tolerating missing table/columns
+    for (const alertCol of ["job_id", "secondary_job_id"]) {
+      const { error: alErr } = await supabase
+        .from("pulse_alerts")
+        .update({ [alertCol]: anchorJob.id })
+        .eq("client_id", sbCtx.clientId)
+        .in(alertCol, redundantIds);
+      if (alErr && !["42P01", "42703", "PGRST205", "PGRST204"].includes(String(alErr.code || ""))) {
+        console.warn(`[unifiedRetainerConsolidationHelper] pulse_alerts.${alertCol} migration warning:`, alErr.message);
       }
     }
     const { error: delErr } = await supabase
@@ -208,29 +313,41 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
   for (const [invId, ym] of preMigInvYmById.entries()) {
     const p = pByYm.get(ym);
     if (!p) continue;
-    const slotIdx = invSlotCounts.get(ym) || 0;
-    invSlotCounts.set(ym, slotIdx + 1);
+    const rawOrder = invSlotCounts.get(ym) || 0;
+    invSlotCounts.set(ym, rawOrder + 1);
+    const slotIdx = rawOrder % 3;
+    const rowOff = Number(p.period_index) + 1 + Math.floor(rawOrder / 3);
     const { error: bindErr } = await supabase
       .from("pulse_job_invoices")
-      .update({ retainer_period_id: p.id, row_offset: Number(p.period_index) + 1, slot_index: slotIdx, slot_order: slotIdx })
+      .update({ retainer_period_id: p.id, row_offset: rowOff, slot_index: slotIdx, slot_order: rawOrder })
       .eq("client_id", sbCtx.clientId)
       .eq("job_id", anchorJob.id)
       .eq("id", invId);
-    if (!bindErr) reboundAny = true;
+    if (bindErr) {
+      console.warn(`[unifiedRetainerConsolidationHelper] Failed rebinding invoice ${invId} to period ${ym}:`, bindErr.message);
+    } else {
+      reboundAny = true;
+    }
   }
   const expSlotCounts = new Map();
   for (const [expId, ym] of preMigExpYmById.entries()) {
     const p = pByYm.get(ym);
     if (!p) continue;
-    const slotIdx = expSlotCounts.get(ym) || 0;
-    expSlotCounts.set(ym, slotIdx + 1);
+    const rawOrder = expSlotCounts.get(ym) || 0;
+    expSlotCounts.set(ym, rawOrder + 1);
+    const slotIdx = rawOrder % 3;
+    const rowOff = Number(p.period_index) + 1 + Math.floor(rawOrder / 3);
     const { error: bindErr } = await supabase
       .from("pulse_job_expenses")
-      .update({ retainer_period_id: p.id, row_offset: Number(p.period_index) + 1, slot_index: slotIdx, slot_order: slotIdx })
+      .update({ retainer_period_id: p.id, row_offset: rowOff, slot_index: slotIdx, slot_order: rawOrder })
       .eq("client_id", sbCtx.clientId)
       .eq("job_id", anchorJob.id)
       .eq("id", expId);
-    if (!bindErr) reboundAny = true;
+    if (bindErr) {
+      console.warn(`[unifiedRetainerConsolidationHelper] Failed rebinding expense ${expId} to period ${ym}:`, bindErr.message);
+    } else {
+      reboundAny = true;
+    }
   }
   if (reboundAny) {
     const reboundState = await loadRetainerState_(supabase, sbCtx, { jobId: anchorJob.id, retainerSeriesId: seriesRow.id });
@@ -268,4 +385,5 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
       ? `Consolidated ${redundantIds.length + 1} monthly rows into a unified retainer schedule.`
       : "Upgraded retainer to unified schedule.",
   };
+  });
 }

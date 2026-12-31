@@ -89,8 +89,8 @@ export function computeDualBucketExpenseSummary({
 
   for (const ex of Array.isArray(expenses) ? expenses : []) {
     if (!ex) continue;
-    const amt = Math.max(0, Number(parseMoney(ex.amount ?? ex.net_amount ?? 0)) || 0);
-    if (amt <= 0) continue;
+    const amt = Number(parseMoney(ex.amount ?? ex.net_amount ?? 0)) || 0;
+    if (amt === 0) continue;
     const cat = getExpenseCostCategoryFromItem(ex, defaultCategory);
     const isPh =
       Boolean(ex.is_placeholder || ex.isPlaceholder) ||

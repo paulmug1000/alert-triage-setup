@@ -9,6 +9,7 @@
  */
 
 import { parseMoney } from "../../utils/formatMoney.js";
+import { parseInvoiceDateToYmd } from "../../utils/portalInvoicesHelpers.js";
 import {
   collectKnownProjectCodes_,
   computeTieredJobHintBonus_,
@@ -35,6 +36,12 @@ function round2_(n) {
 function parseDateSafe_(raw) {
   if (!raw && raw !== 0) return null;
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  const ymd = parseInvoiceDateToYmd(raw);
+  if (ymd) {
+    const [y, m, d] = ymd.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
   const s = String(raw).trim();
   if (!s) return null;
   const d = new Date(s);

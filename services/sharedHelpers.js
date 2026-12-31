@@ -669,12 +669,17 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "", optio
       }
     }
     const isCreditNote = Boolean(isCreditNoteType || creditNoteMeta?.isCreditNote);
-    const rechargedAmountGbp = reconcileInvoiceRechargedFromLines(scaledRech, lineItems, { isCreditNote });
+    const rechargedAmountGbp = reconcileInvoiceRechargedFromLines(scaledRech, lineItems, {
+      isCreditNote,
+      fxRate: rate,
+      isQbRow,
+    });
 
     if (Math.abs(rechargedAmountGbp) <= 0 && lineItems.length === 0 && !isCreditNote) continue;
 
     const entry = {
       rechargedAmountGbp,
+      fxRate: rate,
       lineItems,
       invoiceType: invType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
       isCreditNote,
@@ -744,20 +749,33 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "", optio
 export function reconcileInvoiceRechargedFromLines(
   storedRecharged,
   lineItems,
-  { isCreditNote = false, maxLinesCap = 500 } = {}
+  { isCreditNote = false, maxLinesCap = 500, fxRate = 1, isQbRow = false, preferHomeCurrency = true } = {}
 ) {
   const stored = Math.round((Number(storedRecharged) || 0) * 100) / 100;
   const base = isCreditNote ? stored : Math.max(0, stored);
   if (!Array.isArray(lineItems) || lineItems.length === 0 || lineItems.length >= maxLinesCap) {
     return base;
   }
+  const fx = Number(fxRate);
+  const hasFxScale = Number.isFinite(fx) && fx > 0 && Math.abs(fx - 1) > 1e-9;
   const rechargedAmts = [];
   let hasNegativeRecharged = false;
   for (const li of lineItems) {
     if (!li || typeof li !== "object") continue;
     const isRech = Boolean(li.isRecharged ?? (li.r === 1 || li.r === true || li.r === "1"));
     if (!isRech) continue;
-    const amt = Number(li.amount ?? li.a ?? li.amountGbp ?? 0) || 0;
+    let amt;
+    if (preferHomeCurrency) {
+      const hasHomeAmt =
+        (li.amountGbp !== undefined && li.amountGbp !== null && li.amountGbp !== "") ||
+        (li.amountHome !== undefined && li.amountHome !== null && li.amountHome !== "");
+      const rawAmt = Number(li.amountGbp ?? li.amountHome ?? li.amount ?? li.a ?? 0) || 0;
+      amt = !hasHomeAmt && hasFxScale
+        ? Math.round((isQbRow ? rawAmt * fx : rawAmt / fx) * 100) / 100
+        : rawAmt;
+    } else {
+      amt = Number(li.amount ?? li.a ?? li.amountGbp ?? li.amountHome ?? 0) || 0;
+    }
     rechargedAmts.push(amt);
     if (amt < -0.004) hasNegativeRecharged = true;
   }
@@ -998,7 +1016,10 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
       lineItems = [];
     }
   }
-  const rechargedAmount = reconcileInvoiceRechargedFromLines(rawRech, lineItems, { isCreditNote });
+  const rechargedAmount = reconcileInvoiceRechargedFromLines(rawRech, lineItems, {
+    isCreditNote,
+    preferHomeCurrency: false,
+  });
 
   return {
     invoiceId: String(row[cId] ?? "").replace(/^'/, "").trim(),
@@ -1363,7 +1384,10 @@ export function normalizeAccountingInvoiceDbRow(row, { accountingTool = "", base
       };
     })
     : [];
-  const rechargedAmount = reconcileInvoiceRechargedFromLines(rawRech, lineItems, { isCreditNote });
+  const rechargedAmount = reconcileInvoiceRechargedFromLines(rawRech, lineItems, {
+    isCreditNote,
+    preferHomeCurrency: false,
+  });
 
   return {
     invoiceId: String(row.external_id ?? "").replace(/^'/, "").trim(),

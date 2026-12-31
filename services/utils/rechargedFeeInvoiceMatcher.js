@@ -389,12 +389,12 @@ export function applyRechargedExpensesUpdateOnRepo_(
     return "";
   }
   const curJobRech = round2_(parseMoneyLocal_(job.recharged_expenses));
-  const totalCommittedRech = round2_(
+    const totalCommittedRech = round2_(
     (repo.getInvoicesForJob(job.id) || []).reduce((sum, ji) => {
       const r = String(ji?.invoice_ref || "").trim().toUpperCase();
       if (r.startsWith("PLACE-INV-")) return sum;
       const v = parseMoneyLocal_(ji?.of_which_recharged);
-      return v > 0 ? sum + v : sum;
+      return Math.abs(v) > 0.005 ? sum + v : sum;
     }, 0)
   );
   if (totalCommittedRech <= curJobRech + 0.01) return "";

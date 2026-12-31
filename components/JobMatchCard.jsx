@@ -8,12 +8,7 @@ import {
 } from "./jobsViewHelpers";
 import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isVariableRetainerRow, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood, formatJobEndDateDisplay, evaluateInvoicePlacementDateMismatch, resolveEffectiveAlertRechargedAmount } from "../utils/helpers";
 import { resolveJobMatchCardPlacementTarget, shouldExcludeInvoiceSlotFromProjectedTotal } from "../utils/jobItemsHelpers";
-import { parseMoney } from "../utils/formatMoney";
-
-const fmtGBP = (val) => {
-  const num = typeof val === "number" ? val : (parseFloat(String(val || "0").replace(/[£$€,\s]/g, "")) || 0);
-  return "£" + num.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-};
+import { formatMoney, parseMoney } from "../utils/formatMoney";
 
 /**
  * Normalizes either raw rows from fetchJobRowsForDisplay (which have isParent: true on row 0)
@@ -280,9 +275,12 @@ export default function JobMatchCard({
   recommendationReason = undefined,
   candidateIndex = undefined,
   alertSummary = undefined,
-  infoOnly = false
+  infoOnly = false,
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
 }) {
   const [showHistory, setShowHistory] = useState(false);
+  const fmtGBP = (val) => formatMoney(parseMoney(val, thousandsSeparator), 2, currencySymbol, thousandsSeparator);
 
   // Normalize input to unified job
   const rawTarget = job || jobRow;
@@ -684,7 +682,7 @@ export default function JobMatchCard({
             {isRetainer ? "Monthly revenue: " : "Revenue: "}
           </span>
           <strong style={{ color: "#111827" }}>
-            {formatCurrency(isRetainer ? (parentRow.revenue || normalizedJob.revenue || metrics.revenue) : (normalizedJob.revenue || metrics.revenue)) || "£0.00"}
+            {formatCurrency(isRetainer ? (parentRow.revenue || normalizedJob.revenue || metrics.revenue) : (normalizedJob.revenue || metrics.revenue)) || fmtGBP(0)}
             {isRetainer && <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
           </strong>
         </div>
@@ -694,7 +692,7 @@ export default function JobMatchCard({
             {isRetainer ? "Monthly direct costs: " : "Direct costs: "}
           </span>
           <strong style={{ color: "#111827" }}>
-            {formatCurrency(isRetainer ? (parentRow.directCosts || normalizedJob.directCosts || metrics.directCosts) : (normalizedJob.directCosts || metrics.directCosts)) || "£0.00"}
+            {formatCurrency(isRetainer ? (parentRow.directCosts || normalizedJob.directCosts || metrics.directCosts) : (normalizedJob.directCosts || metrics.directCosts)) || fmtGBP(0)}
             {isRetainer && <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
           </strong>
         </div>
@@ -744,7 +742,7 @@ export default function JobMatchCard({
                   <span style={{ color: pipeLeft > 0 ? "#92400e" : "#15803d", fontWeight: "600" }}>
                     {pipeLeft > 0
                       ? `${fmtGBP(pipeLeft)} left to invoice (${fmtGBP(metrics.realInvoiced)} invoiced so far - ${metrics.revenue > 0 ? Math.round((metrics.realInvoiced / metrics.revenue) * 100) : 0}%)`
-                      : `Fully invoiced (${metrics.revenue > 0 ? fmtGBP(metrics.revenue) : "£0"} invoiced so far - 100%)`}
+                      : `Fully invoiced (${metrics.revenue > 0 ? fmtGBP(metrics.revenue) : formatMoney(0, 0, currencySymbol, thousandsSeparator)} invoiced so far - 100%)`}
                   </span>
                 );
               })() : (
@@ -755,8 +753,8 @@ export default function JobMatchCard({
             ) : (
               <span style={{ color: metrics.leftToInvoice > 0 ? "#92400e" : "#15803d", fontWeight: "600" }}>
                 {metrics.leftToInvoice > 0
-                  ? `${fmtGBP(metrics.leftToInvoice)} left to invoice (${metrics.realInvoiced > 0 ? fmtGBP(metrics.realInvoiced) : "£0"} invoiced so far - ${metrics.revenue > 0 ? Math.round((metrics.realInvoiced / metrics.revenue) * 100) : 0}%)`
-                  : `Fully invoiced (${metrics.revenue > 0 ? fmtGBP(metrics.revenue) : "£0"} invoiced so far - 100%)`}
+                  ? `${fmtGBP(metrics.leftToInvoice)} left to invoice (${metrics.realInvoiced > 0 ? fmtGBP(metrics.realInvoiced) : formatMoney(0, 0, currencySymbol, thousandsSeparator)} invoiced so far - ${metrics.revenue > 0 ? Math.round((metrics.realInvoiced / metrics.revenue) * 100) : 0}%)`
+                  : `Fully invoiced (${metrics.revenue > 0 ? fmtGBP(metrics.revenue) : formatMoney(0, 0, currencySymbol, thousandsSeparator)} invoiced so far - 100%)`}
               </span>
             )
           ) : (
@@ -767,7 +765,7 @@ export default function JobMatchCard({
                   <span style={{ color: pipeCostsLeft > 0 ? "#92400e" : "#15803d", fontWeight: "600" }}>
                     {pipeCostsLeft > 0
                       ? `${fmtGBP(pipeCostsLeft)} left to receive (${fmtGBP(metrics.realCostsReceived)} received so far - ${metrics.directCosts > 0 ? Math.round((metrics.realCostsReceived / metrics.directCosts) * 100) : 0}%)`
-                      : `Fully received (${metrics.directCosts > 0 ? fmtGBP(metrics.directCosts) : "£0"} received so far - 100%)`}
+                      : `Fully received (${metrics.directCosts > 0 ? fmtGBP(metrics.directCosts) : formatMoney(0, 0, currencySymbol, thousandsSeparator)} received so far - 100%)`}
                   </span>
                 );
               })() : (
@@ -778,8 +776,8 @@ export default function JobMatchCard({
             ) : (
               <span style={{ color: metrics.costsLeftToReceive > 0 ? "#92400e" : "#15803d", fontWeight: "600" }}>
                 {metrics.costsLeftToReceive > 0
-                  ? `${fmtGBP(metrics.costsLeftToReceive)} left to receive (${metrics.realCostsReceived > 0 ? fmtGBP(metrics.realCostsReceived) : "£0"} received so far - ${metrics.directCosts > 0 ? Math.round((metrics.realCostsReceived / metrics.directCosts) * 100) : 0}%)`
-                  : `Fully received (${metrics.directCosts > 0 ? fmtGBP(metrics.directCosts) : "£0"} received so far - 100%)`}
+                  ? `${fmtGBP(metrics.costsLeftToReceive)} left to receive (${metrics.realCostsReceived > 0 ? fmtGBP(metrics.realCostsReceived) : formatMoney(0, 0, currencySymbol, thousandsSeparator)} received so far - ${metrics.directCosts > 0 ? Math.round((metrics.realCostsReceived / metrics.directCosts) * 100) : 0}%)`
+                  : `Fully received (${metrics.directCosts > 0 ? fmtGBP(metrics.directCosts) : formatMoney(0, 0, currencySymbol, thousandsSeparator)} received so far - 100%)`}
               </span>
             )
           )}
@@ -1002,7 +1000,7 @@ export default function JobMatchCard({
               <button
                 type="button"
                 className="triage-btn"
-                disabled={isSavingDirect}
+                disabled={isReadOnly || isSavingDirect}
                 onClick={() => onQuickPlace(
                   normalizedJob,
                   activeTarget.slotNum,
@@ -1039,7 +1037,7 @@ export default function JobMatchCard({
               <button
                 type="button"
                 className="triage-btn"
-                disabled={isSavingDirect}
+                disabled={isReadOnly || isSavingDirect}
                 onClick={() => onPlaceSlot && onPlaceSlot(
                   normalizedJob,
                   activeTarget.slotNum,
@@ -1067,6 +1065,7 @@ export default function JobMatchCard({
             <button
               type="button"
               className="triage-btn"
+              disabled={isReadOnly}
               onClick={() => onPlaceSlot && onPlaceSlot(
                 normalizedJob,
                 activeTarget.slotNum,

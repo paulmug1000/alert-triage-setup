@@ -31,11 +31,7 @@ import {
 } from "./utils/retainerMatchingAndOriginalDateHelpers.js";
 import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
 import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
-import {
-  applyWave10ExpenseWriteCategory,
-  buildPureJobSqlPayload_,
-  computeWave10LockedContractorFromExpenses,
-} from "./directCostsV2JobReadWriteHelpers.js";
+import { applyWave10ExpenseWriteCategory, buildPureJobSqlPayload_, computeWave10LockedContractorFromExpenses, preserveWave10MappedExpenseFields_ } from "./directCostsV2JobReadWriteHelpers.js";
 import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import {
   buildJobInvoiceLineIdsDbPatch,
@@ -538,7 +534,8 @@ export async function loadPureJobWriteContext_(supabase, sbCtx, { tabName = "Con
     String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
     Boolean(sbCtx?.metadata?.jobCosting);
 
-  const headerRow = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting });
+  const isWave10V2 = isWave10DirectCostsV2Active(tenantKeyInfo);
+  const headerRow = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: isJobCosting || isWave10V2, isWave10V2 });
 
   return {
     existingInvs: invRes.data || [],
@@ -568,9 +565,7 @@ export function syncAndEvaluatePureJobFormulas_({
   priorValuesForErrorGuard = null,
 } = {}) {
   const cloned = cloneJobItemsDomainState_({ job, invoices, expenses, retainerPeriods });
-  const isJc = Boolean(
-    cloned.job?.is_job_costing || String(/** @type {any} */ (tenantKeyInfo)?.job_costing_style || "").trim().toLowerCase() === "jobcosting"
-  );
+  const isJc = Boolean(cloned.job?.is_job_costing || String(/** @type {any} */ (tenantKeyInfo)?.job_costing_style || "").trim().toLowerCase() === "jobcosting" || isWave10DirectCostsV2Active(tenantKeyInfo));
   const jobColToField = getCompilerJobColToFieldMap(isJc);
   const jobFieldToCol = getCompilerJobFieldToColMap(isJc);
 
@@ -2871,12 +2866,14 @@ export async function persistIsolatedJobPureEntityAdapter_({
             _receiveTiming: safeJsonClone_(match.field_notes._receiveTiming),
           }
         : rec.field_notes;
+    const v10ExpPres = preserveWave10MappedExpenseFields_(rec, match, nextExpFieldNotes);
     return {
       ...rec,
       id: match?.id || `tmp-exp-${idx}`,
       retainer_period_id: pRec?.id || match?.retainer_period_id || null,
       accounting_direct_cost_id: match?.accounting_direct_cost_id ?? null,
-      ...(nextExpFieldNotes && typeof nextExpFieldNotes === "object" ? { field_notes: nextExpFieldNotes } : {}),
+      ...(v10ExpPres.costCategory ? { cost_category: v10ExpPres.costCategory } : {}),
+      ...(v10ExpPres.fieldNotes && typeof v10ExpPres.fieldNotes === "object" ? { field_notes: v10ExpPres.fieldNotes } : {}),
       semantic_formulas: match?.semantic_formulas ? safeJsonClone_(match.semantic_formulas) : {},
     };
   });

@@ -69,6 +69,7 @@ import {
   loadClientJobRecognitionSchedulesBundle,
 } from "../jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaStatus.js";
+import { checkDirectCostsV2SchemaStatus } from "../directCostsV2SchemaStatus.js";
 import { handleAutomationClosedMonthDateMutation } from "../jobRecognitionScheduleService.js";
 import { normalizePaymentTranches } from "../../utils/paymentTranchesEngine.js";
 import {
@@ -351,7 +352,7 @@ function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false, l
   return base;
 }
 
-function cleanExpRowPayload_(exp, clientId, clientName, { timingReady = false, lineAllocReady = false, originalRecReady = false } = {}) {
+function cleanExpRowPayload_(exp, clientId, clientName, { timingReady = false, lineAllocReady = false, originalRecReady = false, jobExpensesReady = false } = {}) {
   const base = {
     id: exp.id,
     client_id: clientId,
@@ -388,6 +389,10 @@ function cleanExpRowPayload_(exp, clientId, clientName, { timingReady = false, l
   }
   if (lineAllocReady) {
     base.accounting_line_ids = Array.isArray(exp.accounting_line_ids) ? exp.accounting_line_ids : [];
+  }
+  if (jobExpensesReady) {
+    const rawCat = String(exp.cost_category ?? "").trim().toLowerCase();
+    base.cost_category = rawCat === "passthrough" ? "passthrough" : "contractor";
   }
   return base;
 }
@@ -862,7 +867,7 @@ export async function loadPureAutomatorRepo(
       cashflowHorizonReady: false,
       nonOpSectionsReady: false,
     })));
-  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus, apPhase1SchemaStatus, paymentTranchesSchemaStatus, jobRecSchedSchemaStatus] = await Promise.all([
+  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus, apPhase1SchemaStatus, paymentTranchesSchemaStatus, jobRecSchedSchemaStatus, directCostsV2Status] = await Promise.all([
     checkInvoiceTimingSchemaStatus({ supabase }).catch(() => ({
       jobInvoicesTimingReady: false,
       accountingInvoicesTimingReady: false,
@@ -887,6 +892,11 @@ export async function loadPureAutomatorRepo(
       schemaReady: false,
       schedulesTableReady: false,
       jobsModeColsReady: false,
+    })),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({
+      schemaReady: false,
+      jobsReady: false,
+      jobExpensesReady: false,
     })),
   ]);
   const jobRecSchedulesBundle = jobRecSchedSchemaStatus?.schedulesTableReady
@@ -935,6 +945,7 @@ export async function loadPureAutomatorRepo(
     timingReady: Boolean(apPhase1SchemaStatus?.jobExpensesTimingReady),
     lineAllocReady: Boolean(apPhase1SchemaStatus?.jobExpensesLineAllocReady),
     originalRecReady: Boolean(apPhase1SchemaStatus?.jobExpensesOriginalRecReady),
+    jobExpensesReady: Boolean(directCostsV2Status?.jobExpensesReady),
   };
   const ceApOpts = {
     timingReady: Boolean(apPhase1SchemaStatus?.contractorEntriesTimingReady),
@@ -1019,6 +1030,7 @@ export async function loadPureAutomatorRepo(
     vatPeriodActuals,
     outgoingPeriodTransactions,
     stage3SchemaStatus,
+    directCostsV2Status,
     masterBundle,
     inputsBundle,
     scheduleFlags,

@@ -88,6 +88,19 @@ function findActiveFrame_(idKey = "", nameKey = "") {
   return null;
 }
 
+function registerFrameAliases_(frame, idKey = "", nameKey = "") {
+  if (!frame) return;
+  const store = _deferredCommitAls.getStore();
+  if (idKey && !frame.idKey) {
+    frame.idKey = idKey;
+    if (store) store.set(idKey, frame);
+  }
+  if (nameKey && !frame.nameKey) {
+    frame.nameKey = nameKey;
+    if (store) store.set(nameKey, frame);
+  }
+}
+
 /**
  * Wraps a compound client mutation so all nested calls to
  * `commitDirectRelationalProjectionToEngine_` and
@@ -114,6 +127,7 @@ export async function withDeferredClientCommit(ctxOrClientInfo, fn) {
 
   const existing = findActiveFrame_(idKey, nameKey);
   if (existing) {
+    registerFrameAliases_(existing, idKey, nameKey);
     if (ctx?.clientName && !existing.latestCtx?.clientName) {
       existing.latestCtx = ctx;
     } else if (ctx?.clientName && ctx?.clientId) {
@@ -195,7 +209,7 @@ export async function withDeferredClientCommit(ctxOrClientInfo, fn) {
       }
     }
   } else if (frame.hasPendingDirectRecalc && (frame.idKey || frame.latestCtx?.clientId)) {
-    await scheduleOrRunInteractivePureRecalc({
+    const directFlushRes = await scheduleOrRunInteractivePureRecalc({
       clientId: frame.latestCtx?.clientId || frame.idKey,
       clientName: frame.latestCtx?.clientName || "",
       dirtyDomains: frame.forceFullDirtyDomains
@@ -206,6 +220,16 @@ export async function withDeferredClientCommit(ctxOrClientInfo, fn) {
       awaitRecalc: frame.awaitPureRelationalRecalc,
       forceBackgroundInTests: frame.forceBackgroundRecalcInTests,
     });
+    for (const cb of frame.postFlushCallbacks) {
+      try {
+        await cb(directFlushRes);
+      } catch (err) {
+        console.warn(
+          `[deferredCommitCoordinator] Post-flush callback warning (${frame.latestCtx?.clientName || frame.idKey}):`,
+          err?.message || err
+        );
+      }
+    }
   }
 
   return result;
@@ -231,8 +255,11 @@ export function tryCaptureDeferredProjectionCommit_(ctx, tabs, options = {}) {
     return { captured: false, placeholderResult: null };
   }
 
+  registerFrameAliases_(frame, idKey, nameKey);
   if (ctx?.clientName) {
     frame.latestCtx = { ...frame.latestCtx, ...ctx };
+  } else if (ctx?.clientId && !frame.latestCtx?.clientId) {
+    frame.latestCtx = { ...frame.latestCtx, clientId: ctx.clientId };
   }
   if (!ctx?._suppressBridgeOutbound) {
     frame.anyUnsuppressedBridgeOutbound = true;
@@ -364,6 +391,7 @@ export function tryCaptureDeferredPureRecalc_({
   if (!frame) {
     return { captured: false, placeholderResult: null };
   }
+  registerFrameAliases_(frame, idKey, nameKey);
   frame.hasPendingDirectRecalc = true;
   frame.skipPureRelationalRecalc = false;
   if (Array.isArray(dirtyDomains) && dirtyDomains.length > 0) {
@@ -475,9 +503,10 @@ export async function ensureClientPureRelationalFreshForRead(clientId, clientNam
   const cid = String(clientId || "").trim();
   if (!cid) return false;
 
+  let waitedForInFlight = false;
   if (_bgInteractiveRecalcByClient.has(cid)) {
     await _bgInteractiveRecalcByClient.get(cid).catch(() => {});
-    return true;
+    waitedForInFlight = true;
   }
 
   const {
@@ -489,7 +518,7 @@ export async function ensureClientPureRelationalFreshForRead(clientId, clientNam
 
   if (hasInFlightPersistRecalc(cid)) {
     await _inFlightPersistRecalcByClient.get(cid)?.catch?.(() => {});
-    return true;
+    waitedForInFlight = true;
   }
 
   const seqs = await readCurrentRecalcSeqs_(cid).catch(() => ({ dirtySeq: 0, cleanSeq: 0 }));
@@ -504,5 +533,5 @@ export async function ensureClientPureRelationalFreshForRead(clientId, clientNam
     }).catch(() => null);
     return true;
   }
-  return false;
+  return waitedForInFlight;
 }

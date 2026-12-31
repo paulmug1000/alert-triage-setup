@@ -3349,6 +3349,9 @@ async function saveClientSettingsRelational_({
   const jobs = settings.jobs || {};
   const hasJobsNonMappings =
     jobs.jobCostingStyle !== undefined ||
+    jobs.jobCostingPct !== undefined ||
+    jobs.useDirectContractorCosts !== undefined ||
+    jobs.useDirectPassthroughCosts !== undefined ||
     jobs.standardChargeOutRate !== undefined ||
     jobs.contractorDayRate !== undefined ||
     jobs.dateAdjustment !== undefined ||

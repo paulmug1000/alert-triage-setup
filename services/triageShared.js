@@ -72,14 +72,17 @@ import {
   computeInclusiveRetainerMonths,
   sanitizeTriageAlertCollectionForNonAdmin_,
   sanitizeNoActionResultsMapForNonAdmin_,
+  sanitizeNonAdminServerErrorMessage,
   formatSignedGbp,
 } from "../utils/helpers.js";
-import { getSessionUser } from "./authService.js";
+import { resolveLiveSessionUser } from "./authService.js";
 import {
   matchesClientName,
   getClientManagerClientMap,
   getCanonicalAcSheetId,
   canViewSalariesAndDividends,
+  canAccessPma,
+  isReadOnlySession,
 } from "./userPermissions.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseControlPlaneActive } from "./supabaseClient.js";
@@ -377,9 +380,17 @@ export async function syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, 
       if (!a) return false;
       if (fingerprintHash && a.fingerprintHash && a.fingerprintHash === fingerprintHash) return true;
       if (alert.id && a.id && alert.id === a.id) return true;
+      const alertRow = Number(alert.rowNumber);
+      const aRow = Number(a.rowNumber);
+      const alertEntityId = String(alert.jobUuid || alert.entityId || alert.entityMeta?.entityId || alert.entityMeta?.entityKey || "").trim();
+      const aEntityId = String(a.jobUuid || a.entityId || a.entityMeta?.entityId || a.entityMeta?.entityKey || "").trim();
+      const sameRowOrEntity =
+        alertRow > 0 && aRow > 0
+          ? aRow === alertRow
+          : Boolean(alertEntityId && aEntityId && alertEntityId === aEntityId);
       return (
+        sameRowOrEntity &&
         a.sheetName === alert.sheetName &&
-        Number(a.rowNumber) === Number(alert.rowNumber) &&
         (!alert.clientName || !a.clientName || matchesClientName(alert.clientName, a.clientName))
       );
     };
@@ -1101,7 +1112,13 @@ export async function readRecentAutoLogEntries_(sheets, masterSheetId, limit = 3
 export async function handleGetPrecomputed(req, res, sheets) {
   const { automationCommanderSheetId, bustCache, includeSystemHealth } = req.body || {};
   try {
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
+    if (!sessionUser) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
+    if (!canAccessPma(sessionUser) || isReadOnlySession(sessionUser)) {
+      return res.status(403).json({ success: false, error: "Forbidden" });
+    }
     const isAdminSession = Boolean(
       sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
     );
@@ -1156,7 +1173,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
     }
 
     const systemHealth = wantSystemHealth ? await getSystemHealthSummary().catch(() => null) : null;
-    const t = payload._timing || {};
+    const t = /** @type {Record<string, any>} */ (payload._timing || {});
     console.log(`⏱️ [handleGetPrecomputed]: total=${t.totalMs || 0}ms (redisGet=${t.tRedis || 0}ms, mem=${t.tMem || 0}ms, filt=${t.tFilt || 0}ms, cm=${t.tCm || 0}ms)`);
 
     return res.status(200).json({
@@ -1165,7 +1182,12 @@ export async function handleGetPrecomputed(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ Error retrieving precomputed data:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    const safeUser = req._liveSessionUser || null;
+    const isAdminErr = Boolean(safeUser && !safeUser.isReadOnly && (safeUser.isAdmin || safeUser.role === "Admin"));
+    return res.status(500).json({
+      success: false,
+      error: isAdminErr ? err.message : sanitizeNonAdminServerErrorMessage(err?.message, "Failed to load alerts."),
+    });
   }
 }
 

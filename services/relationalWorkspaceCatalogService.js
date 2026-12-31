@@ -776,6 +776,7 @@ export async function moveInvoiceToJobDirect({
   targetJobClient = "",
   targetJobName = "",
   targetRowNum,
+  targetRowOffset = null,
   targetSlotNum,
   createNewRow = false,
   updateTargetRevenue = false,
@@ -839,11 +840,27 @@ export async function moveInvoiceToJobDirect({
   const srcParentRow = parseValidSheetRow_(srcResolved.job.sheet_row_num);
   const srcOffset = srcResolved.existingSlot ? Number(srcResolved.existingSlot.row_offset || 0) : (srcParentRow !== null && srcResolved.parsedRow >= srcParentRow ? srcResolved.parsedRow - srcParentRow : 0);
   const tgtParentRow = parseValidSheetRow_(tgtResolved.job.sheet_row_num);
-  const tgtOffset = tgtResolved.existingSlot ? Number(tgtResolved.existingSlot.row_offset || 0) : (tgtParentRow !== null && tgtResolved.parsedRow >= tgtParentRow ? tgtResolved.parsedRow - tgtParentRow : 0);
+  const parsedExplicitTgtOffset =
+    targetRowOffset !== null && targetRowOffset !== undefined && targetRowOffset !== ""
+      ? parseInt(String(targetRowOffset), 10)
+      : NaN;
+  const tgtOffset = Number.isInteger(parsedExplicitTgtOffset) && parsedExplicitTgtOffset >= 0
+    ? parsedExplicitTgtOffset
+    : (tgtResolved.existingSlot
+      ? Number(tgtResolved.existingSlot.row_offset || 0)
+      : (tgtParentRow !== null && tgtResolved.parsedRow >= tgtParentRow ? tgtResolved.parsedRow - tgtParentRow : 0));
   const srcSlotNum = srcResolved.parsedSlot >= 1 && srcResolved.parsedSlot <= 3 ? srcResolved.parsedSlot : 1;
   const sBaseCol = srcSlotNum === 1 ? 41 : srcSlotNum === 2 ? 48 : 55;
 
-  const daysToPay = parseInt(invoice.daysToPay, 10) || 30;
+  const rawDaysToPay = parseInt(String(invoice.daysToPay ?? ""), 10);
+  const daysToPay =
+    invoice.daysToPay !== "" &&
+    invoice.daysToPay !== null &&
+    invoice.daysToPay !== undefined &&
+    Number.isFinite(rawDaysToPay) &&
+    rawDaysToPay >= 0
+      ? rawDaysToPay
+      : 30;
   const invAmt = parseFloat(invoice.amount) || 0;
   const invRef = stripSheetTextEscape(invoice.invoiceNo || invoice.ref || "");
   const invStatus = sanitizeFormulaInput(invoice.status ? canonicalizeInvoiceStatus(invoice.status) : "Sent");

@@ -415,7 +415,7 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
     : Boolean(tenantKeyInfo && isWave10DirectCostsV2Active(tenantKeyInfo));
 
   const { invByCoord, expByCoord } = buildPlacementIndex_(Number(parentRow1 || 0), invPlacements, expPlacements);
-  const jobColMap = isJobCosting ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
+  const jobColMap = isJobCosting || effWave10V2 ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
 
   let forceExternal = false;
   let forceUnresolvedSheetRef = false;
@@ -521,7 +521,7 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
       if (peerByRow1 instanceof Map && peerByRow1.has(row1)) {
         const peer = peerByRow1.get(row1);
         if (peer?.entityType === "job" && peer.jobId) {
-          const pColMap = peer.isJobCosting ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
+          const pColMap = peer.isJobCosting || effWave10V2 ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
           const jField = pColMap[col0];
           if (jField && !PROTOTYPE_KEYS.has(jField)) {
             const semRef = `job_ref.${peer.jobId}.${jField}`;
@@ -547,7 +547,7 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
           }
         }
         if (peer?.entityType === "retainer_period" && peer.periodId) {
-          const pColMap = peer.isJobCosting ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
+          const pColMap = peer.isJobCosting || effWave10V2 ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
           const pField = pColMap[col0];
           if (pField && !PROTOTYPE_KEYS.has(pField)) {
             const semRef = `period_ref.${peer.periodId}.${pField}`;
@@ -613,10 +613,15 @@ export function renderJobSemanticFormulaToSheetA1(semanticFormula, placementCtx 
     invPlacements = [],
     expPlacements = [],
     peerPlacementByEntityKey = null,
+    isWave10V2 = undefined,
+    tenantKeyInfo = null,
   } = placementCtx || {};
+  const effWave10V2 = isWave10V2 !== undefined
+    ? Boolean(isWave10V2)
+    : Boolean(tenantKeyInfo && isWave10DirectCostsV2Active(tenantKeyInfo));
 
   const isConfTab = String(tabName || "").toLowerCase() !== "pipeline";
-  const jobFieldToCol = isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL;
+  const jobFieldToCol = isJobCosting || effWave10V2 ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL;
   const { invByOrder, expByOrder } = buildPlacementIndex_(Number(parentRow1 || 0), invPlacements, expPlacements);
 
   let failed = false;
@@ -639,7 +644,7 @@ export function renderJobSemanticFormulaToSheetA1(semanticFormula, placementCtx 
     }
 
     if (segments[0] === "job" && segments.length === 2) {
-      const col0 = jobFieldToCol[segments[1]];
+      const col0 = jobFieldToCol[segments[1]] ?? JC_JOB_FIELD_TO_COL[segments[1]];
       const r1 = Number(parentRow1);
       if (!Number.isInteger(col0) || !Number.isInteger(r1) || r1 < 1) {
         failed = true;
@@ -709,8 +714,8 @@ export function renderJobSemanticFormulaToSheetA1(semanticFormula, placementCtx 
 
     if (segments[0] === "job_ref" && segments.length === 3 && peerPlacementByEntityKey instanceof Map) {
       const pInfo = peerPlacementByEntityKey.get(`job:${segments[1]}`);
-      const pFieldToCol = (pInfo?.isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL) || {};
-      const col0 = pFieldToCol[segments[2]];
+      const pFieldToCol = (pInfo?.isJobCosting || effWave10V2 ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL) || {};
+      const col0 = pFieldToCol[segments[2]] ?? JC_JOB_FIELD_TO_COL[segments[2]];
       if (!pInfo || !Number.isInteger(col0) || !Number.isInteger(pInfo.row1) || pInfo.row1 < 1) {
         failed = true;
         return _full;
@@ -720,8 +725,8 @@ export function renderJobSemanticFormulaToSheetA1(semanticFormula, placementCtx 
 
     if (segments[0] === "period_ref" && segments.length === 3 && peerPlacementByEntityKey instanceof Map) {
       const pInfo = peerPlacementByEntityKey.get(`retainer_period:${segments[1]}`);
-      const pFieldToCol = (pInfo?.isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL) || {};
-      const col0 = pFieldToCol[segments[2]];
+      const pFieldToCol = (pInfo?.isJobCosting || effWave10V2 ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL) || {};
+      const col0 = pFieldToCol[segments[2]] ?? JC_JOB_FIELD_TO_COL[segments[2]];
       if (!pInfo || !Number.isInteger(col0) || !Number.isInteger(pInfo.row1) || pInfo.row1 < 1) {
         failed = true;
         return _full;

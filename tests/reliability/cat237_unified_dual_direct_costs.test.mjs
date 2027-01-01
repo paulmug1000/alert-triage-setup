@@ -784,7 +784,51 @@ test("Cat237.15 — UI visibility helper, Income lock inversion, net-of-passthro
   const { applyWave10JobWriteFields, extractWave10JobModalFieldsFromRelJob } = await import("../../services/directCostsV2JobReadWriteHelpers.js");
   const { computeJobFeeAndMarginForCommission } = await import("../../services/commissionsScheduleEngine.js");
   const { computePerformance } = await import("../../services/calcEngine/statementsCalc.js");
-  const { buildWave10JobRowFormulas, buildWave10PerformanceR63Formula } = await import("../../services/sheetBridge/wave10SheetFormulas.js");
+  const {
+    buildWave10JobRowFormulas,
+    buildWave10PerformanceR63Formula,
+    enrichWave10JobForSheetBridgeProjection,
+  } = await import("../../services/sheetBridge/wave10SheetFormulas.js");
+  const {
+    compileJobEntityA1FormulaToSemantic,
+    renderJobSemanticFormulaToSheetA1,
+  } = await import("../../services/sheetBridge/sheetBridgeFormulaCompiler.js");
+
+  // 5) Wave 10 v2 net-of-passthrough enrichment & semantic formula compiler support on non-legacy-JC Wave 10 tenants
+  const upgradedAuto = enrichWave10JobForSheetBridgeProjection(
+    { id: "j-old-auto", custom_formulas: { "0:10": '=IF(AG5="","",AG5*KeyInfo!$D$12)' } },
+    5,
+    { useDirectContractorCosts: true, jobCostingPct: 0.5 },
+    { optOut: false }
+  );
+  assert.equal(upgradedAuto.custom_formulas["0:10"], '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)');
+
+  const keptCustom = enrichWave10JobForSheetBridgeProjection(
+    { id: "j-custom-k", custom_formulas: { "0:10": "=BY5" } },
+    5,
+    { useDirectContractorCosts: true, jobCostingPct: 0.5 },
+    { optOut: false }
+  );
+  assert.equal(keptCustom.custom_formulas["0:10"], "=BY5");
+
+  const compiled = compileJobEntityA1FormulaToSemantic(
+    '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)',
+    { tabName: "Confirmed", isJobCosting: false, isWave10V2: true, parentRow1: 5 }
+  );
+  assert.equal(compiled.kind, "semantic");
+  assert.equal(
+    compiled.semanticFormula,
+    '=IF(@{job.revenue}="","",MAX(0,@{job.revenue}-N(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})'
+  );
+  assert.equal(
+    renderJobSemanticFormulaToSheetA1(compiled.semanticFormula, {
+      tabName: "Confirmed",
+      isJobCosting: false,
+      isWave10V2: true,
+      parentRow1: 5,
+    }),
+    '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)'
+  );
 
   // 1) UI visibility state & labels across all 4 combinations
   const noNo = resolveDirectCostsUiState({ isDualDirectCostsV2: true, useDirectContractorCosts: "No", useDirectPassthroughCosts: "No" });

@@ -43,6 +43,8 @@ import {
   buildWave10PerformanceR31Formula,
   buildWave10PerformanceR41Formula,
   buildWave10PerformanceR63Formula,
+  isWave10GrossAutoColKFormula,
+  isWave10GrossEquivColNFormula,
   resolveWave10JobColumnVisibility,
   rewriteCalcsIncomeFormulaToPassthroughColQ,
 } from "../services/sheetBridge/wave10SheetFormulas.js";
@@ -150,6 +152,184 @@ function parseArgs(argv) {
   return opts;
 }
 
+const OLD_SEM_AUTO_K_NORM = '=if(@{job.revenue}="","",@{job.revenue}*@{keyinfo.job_costing_pct})';
+const NEW_SEM_AUTO_K = '=IF(@{job.revenue}="","",MAX(0,@{job.revenue}-N(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})';
+const OLD_SEM_EQUIV_N_NORM = '=if(or(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",@{job.revenue}*@{keyinfo.job_costing_pct})';
+const NEW_SEM_EQUIV_N = '=IF(OR(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",MAX(0,@{job.revenue}-N(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})';
+
+function normSemFormula(s) {
+  return String(s || "").trim().replace(/\s+/g, "").toLowerCase();
+}
+
+async function fetchPagedByClient(sb, table, columns, clientId, extraFilter = null) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    let q = sb.from(table).select(columns).eq("client_id", clientId).order("id").range(from, from + 999);
+    if (extraFilter) q = extraFilter(q);
+    const { data, error } = await q;
+    if (error) throw new Error(`Failed reading ${table}: ${error.message}`);
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return rows;
+}
+
+async function syncClientWave10FormulaMirrors(sb, clientId, { apply = false } = {}) {
+  const [jobs, layouts, periods] = await Promise.all([
+    fetchPagedByClient(sb, "pulse_jobs", "id, sheet_row_num, custom_formulas, field_formulas, semantic_formulas", clientId),
+    fetchPagedByClient(sb, "pulse_sheet_bridge_layout_map", "id, sheet_row_num, sheet_cell_formulas", clientId, (q) => q.not("sheet_cell_formulas", "is", null)),
+    fetchPagedByClient(sb, "pulse_retainer_periods", "id, metadata", clientId),
+  ]);
+
+  const jobUpdates = [];
+  for (const j of jobs) {
+    const baseRow = Number(j.sheet_row_num) || 2;
+    const cf = j.custom_formulas && typeof j.custom_formulas === "object" ? { ...j.custom_formulas } : null;
+    const ff = j.field_formulas && typeof j.field_formulas === "object" ? { ...j.field_formulas } : null;
+    const sf = j.semantic_formulas && typeof j.semantic_formulas === "object" ? { ...j.semantic_formulas } : null;
+    let cfDirty = false;
+    let ffDirty = false;
+    let sfDirty = false;
+
+    if (cf) {
+      for (const [k, v] of Object.entries(cf)) {
+        if (typeof v !== "string") continue;
+        const m = k.match(/^(?:(\d+):)?(10|13)$/);
+        if (!m) continue;
+        const off = Number(m[1] || 0);
+        const col = m[2];
+        const targetF = buildWave10JobRowFormulas(baseRow + off);
+        if (col === "10" && (isLegacyDayRateColKFormula(v) || isWave10GrossAutoColKFormula(v))) {
+          cf[k] = targetF.autoContractorFormula;
+          cfDirty = true;
+        } else if (col === "13" && isWave10GrossEquivColNFormula(v)) {
+          cf[k] = targetF.equivContractorFormula;
+          cfDirty = true;
+        }
+      }
+    }
+
+    if (ff) {
+      const rowF = buildWave10JobRowFormulas(baseRow);
+      if (typeof ff.jc_contractor_costs === "string" && (isLegacyDayRateColKFormula(ff.jc_contractor_costs) || isWave10GrossAutoColKFormula(ff.jc_contractor_costs))) {
+        ff.jc_contractor_costs = rowF.autoContractorFormula;
+        ffDirty = true;
+      }
+      if (typeof ff.jc_equiv_contractor_costs === "string" && isWave10GrossEquivColNFormula(ff.jc_equiv_contractor_costs)) {
+        ff.jc_equiv_contractor_costs = rowF.equivContractorFormula;
+        ffDirty = true;
+      }
+    }
+
+    if (sf) {
+      if (typeof sf.jc_contractor_costs === "string" && normSemFormula(sf.jc_contractor_costs) === OLD_SEM_AUTO_K_NORM) {
+        sf.jc_contractor_costs = NEW_SEM_AUTO_K;
+        sfDirty = true;
+      }
+      if (typeof sf.jc_equiv_contractor_costs === "string" && normSemFormula(sf.jc_equiv_contractor_costs) === OLD_SEM_EQUIV_N_NORM) {
+        sf.jc_equiv_contractor_costs = NEW_SEM_EQUIV_N;
+        sfDirty = true;
+      }
+      if (sf._child && typeof sf._child === "object") {
+        const nextChild = { ...sf._child };
+        let childDirty = false;
+        for (const [ck, cv] of Object.entries(nextChild)) {
+          if (typeof cv !== "string") continue;
+          const m = ck.match(/^\d+:(10|13)$/);
+          if (!m) continue;
+          const col = m[1];
+          const nVal = normSemFormula(cv);
+          if (col === "10" && nVal === OLD_SEM_AUTO_K_NORM) {
+            nextChild[ck] = NEW_SEM_AUTO_K;
+            childDirty = true;
+          } else if (col === "13" && nVal === OLD_SEM_EQUIV_N_NORM) {
+            nextChild[ck] = NEW_SEM_EQUIV_N;
+            childDirty = true;
+          }
+        }
+        if (childDirty) {
+          sf._child = nextChild;
+          sfDirty = true;
+        }
+      }
+    }
+
+    if (cfDirty || ffDirty || sfDirty) {
+      const patch = {};
+      if (cfDirty) patch.custom_formulas = cf;
+      if (ffDirty) patch.field_formulas = ff;
+      if (sfDirty) patch.semantic_formulas = sf;
+      jobUpdates.push({ id: j.id, patch });
+    }
+  }
+
+  const layoutUpdates = [];
+  for (const lm of layouts) {
+    const scf = lm.sheet_cell_formulas && typeof lm.sheet_cell_formulas === "object" ? { ...lm.sheet_cell_formulas } : null;
+    if (!scf) continue;
+    const baseRow = Number(lm.sheet_row_num) || 2;
+    let dirty = false;
+    for (const [k, v] of Object.entries(scf)) {
+      if (typeof v !== "string") continue;
+      const m = k.match(/^(?:(\d+):)?(10|13)$/);
+      if (!m) continue;
+      const off = Number(m[1] || 0);
+      const col = m[2];
+      const targetF = buildWave10JobRowFormulas(baseRow + off);
+      if (col === "10" && (isLegacyDayRateColKFormula(v) || isWave10GrossAutoColKFormula(v))) {
+        scf[k] = targetF.autoContractorFormula;
+        dirty = true;
+      } else if (col === "13" && isWave10GrossEquivColNFormula(v)) {
+        scf[k] = targetF.equivContractorFormula;
+        dirty = true;
+      }
+    }
+    if (dirty) layoutUpdates.push({ id: lm.id, patch: { sheet_cell_formulas: scf } });
+  }
+
+  const periodUpdates = [];
+  for (const p of periods) {
+    const meta = p.metadata && typeof p.metadata === "object" ? { ...p.metadata } : null;
+    const scf = meta?.sheetCellFormulas && typeof meta.sheetCellFormulas === "object" ? { ...meta.sheetCellFormulas } : null;
+    if (!scf) continue;
+    let dirty = false;
+    for (const key of ["13", "0:13"]) {
+      if (typeof scf[key] === "string" && isWave10GrossEquivColNFormula(scf[key])) {
+        delete scf[key];
+        dirty = true;
+      }
+    }
+    for (const key of ["10", "0:10"]) {
+      if (typeof scf[key] === "string" && isWave10GrossAutoColKFormula(scf[key])) {
+        delete scf[key];
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      meta.sheetCellFormulas = scf;
+      periodUpdates.push({ id: p.id, patch: { metadata: meta } });
+    }
+  }
+
+  if (apply) {
+    const applyTableBatch = async (table, rows) => {
+      for (const batch of chunkArray(rows, 50)) {
+        await Promise.all(
+          batch.map(async (item) => {
+            const { error } = await sb.from(table).update(item.patch).eq("id", item.id);
+            if (error) throw new Error(`Failed updating ${table} (${item.id}): ${error.message}`);
+          })
+        );
+      }
+    };
+    if (jobUpdates.length > 0) await applyTableBatch("pulse_jobs", jobUpdates);
+    if (layoutUpdates.length > 0) await applyTableBatch("pulse_sheet_bridge_layout_map", layoutUpdates);
+    if (periodUpdates.length > 0) await applyTableBatch("pulse_retainer_periods", periodUpdates);
+  }
+
+  return { jobs: jobUpdates.length, layouts: layoutUpdates.length, periods: periodUpdates.length };
+}
+
 function chunkArray(arr, size) {
   const out = [];
   for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
@@ -214,18 +394,15 @@ async function main() {
     const { data: clients, error } = await q.order("client_name", { ascending: true });
     if (error) throw new Error(`Failed loading clients: ${error.message}`);
     for (const c of clients || []) {
-      if (!c.client_sheet_id || isVirtualSheetId(c.client_sheet_id)) {
-        if (c.client_sheet_id && isVirtualSheetId(c.client_sheet_id)) {
-          console.log(`  [SKIP virtual sheet] ${c.client_name} (${c.client_sheet_id})`);
-        }
-        continue;
-      }
+      const isVirtual = Boolean(c.client_sheet_id && isVirtualSheetId(c.client_sheet_id));
+      if (!c.client_sheet_id && !isVirtual) continue;
       const tki = await loadTenantKeyInfo(c.id, { supabase: sb, bypassCache: true }).catch(() => null);
       targets.push({
         label: c.client_name,
         clientId: c.id,
         sheetId: c.client_sheet_id,
-        bridgeMode: String(c.metadata?.sheet_bridge_mode || "off").toLowerCase(),
+        isVirtual,
+        bridgeMode: isVirtual ? "virtual" : String(c.metadata?.sheet_bridge_mode || "off").toLowerCase(),
         isLegacyJc: String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",
         dcCfg: resolveDirectCostsSettings(tki || {}),
       });
@@ -237,6 +414,17 @@ async function main() {
   console.log(`\nWave 10 Sheet Formula Migration (${opts.apply ? "APPLY" : "DRY-RUN"}) — ${targets.length} target(s)\n`);
 
   for (const t of targets) {
+    const dbPatch = t.clientId
+      ? await syncClientWave10FormulaMirrors(sb, t.clientId, { apply: opts.apply })
+      : { jobs: 0, layouts: 0, periods: 0 };
+
+    if (t.isVirtual) {
+      console.log(
+        `  [${t.label}] VIRTUAL (${t.sheetId}) | dbPatch={jobs:${dbPatch.jobs}, layouts:${dbPatch.layouts}, periods:${dbPatch.periods}}`
+      );
+      continue;
+    }
+
     const meta = await withRetry(() =>
       sheets.spreadsheets.get({
         spreadsheetId: t.sheetId,
@@ -351,6 +539,18 @@ async function main() {
         flush();
       };
 
+      // Always upgrade legacy day-rate or Wave 10 v1 gross AG*D$12 auto-contractor Col K formulas
+      const kRuns = [];
+      for (let i = 0; i < kVals.length; i++) {
+        const curK = kVals[i]?.[0];
+        if (isLegacyDayRateColKFormula(curK) || isWave10GrossAutoColKFormula(curK)) {
+          const r1 = i + 2;
+          kRuns.push({ r1, val: buildWave10JobRowFormulas(r1).autoContractorFormula });
+          rewrittenKCells++;
+        }
+      }
+      pushColRuns("K", kRuns);
+
       if (!t.isLegacyJc && !isV10Already) {
         const destColLetter = !t.dcCfg.useDirectContractorCosts && t.dcCfg.useDirectPassthroughCosts ? "Q" : "K";
         const runs = [];
@@ -369,16 +569,6 @@ async function main() {
         }
         pushColRuns(destColLetter, runs);
       } else if (t.isLegacyJc) {
-        const kRuns = [];
-        for (let i = 0; i < kVals.length; i++) {
-          const curK = kVals[i]?.[0];
-          if (isLegacyDayRateColKFormula(curK)) {
-            const r1 = i + 2;
-            kRuns.push({ r1, val: buildWave10JobRowFormulas(r1).autoContractorFormula });
-            rewrittenKCells++;
-          }
-        }
-        pushColRuns("K", kRuns);
         const mClearRows = [];
         let anyM = false;
         for (let i = 0; i < mVals.length; i++) {
@@ -576,7 +766,7 @@ async function main() {
     }
 
     console.log(
-      `  [${t.label}] ver=${currentTplVer || "?"} bridge=${t.bridgeMode} contr=${t.dcCfg.useDirectContractorCosts} pt=${t.dcCfg.useDirectPassthroughCosts} jcPct=${t.dcCfg.jobCostingPct} | confMax=${jobMaxRowsByTab.Confirmed} pipeMax=${jobMaxRowsByTab.Pipeline} expandCalcsCols=+${calcsColExpandLen} ahMigrated=${migratedAhCells} kRewritten=${rewrittenKCells} mCleared=${clearedMCells} plRewrites=${calcsPlRewrites} | ${updates.length} range update(s), ${dimRequests.length} vis req(s)`
+      `  [${t.label}] ver=${currentTplVer || "?"} bridge=${t.bridgeMode} contr=${t.dcCfg.useDirectContractorCosts} pt=${t.dcCfg.useDirectPassthroughCosts} jcPct=${t.dcCfg.jobCostingPct} | confMax=${jobMaxRowsByTab.Confirmed} pipeMax=${jobMaxRowsByTab.Pipeline} expandCalcsCols=+${calcsColExpandLen} ahMigrated=${migratedAhCells} kRewritten=${rewrittenKCells} mCleared=${clearedMCells} plRewrites=${calcsPlRewrites} | dbPatch={jobs:${dbPatch.jobs}, layouts:${dbPatch.layouts}, periods:${dbPatch.periods}} | ${updates.length} range update(s), ${dimRequests.length} vis req(s)`
     );
 
     if (opts.apply) {

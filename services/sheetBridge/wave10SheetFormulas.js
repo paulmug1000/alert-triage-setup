@@ -12,7 +12,7 @@
  *   - `Confirmed` / `Pipeline`:
  *       Col K (idx 10): Direct contractor costs
  *       Col M (idx 12): Retired (`""`, always hidden)
- *       Col N (idx 13): Equiv. contractor costs (`=IF(OR(AG{r}="",KeyInfo!$D$12=0),"",AG{r}*KeyInfo!$D$12)`)
+ *       Col N (idx 13): Equiv. contractor costs (`=IF(OR(AG{r}="",KeyInfo!$D$12=0),"",MAX(0,AG{r}-N(Q{r}))*KeyInfo!$D$12)`)
  *       Col O (idx 14): Contractor costs check (`=IF(AND(N{r}="",K{r}=""),"",N(N{r})-N(K{r}))`)
  *       Col Q (idx 16): Direct pass-through costs
  *       Col AG (idx 32): Revenue
@@ -28,6 +28,18 @@ export const WAVE10_JOB_COL_HEADERS = Object.freeze({
   16: "Direct pass-through costs",
   33: "Total direct costs",
 });
+
+export function isWave10GrossAutoColKFormula(formulaStr) {
+  if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) return false;
+  const s = formulaStr.trim().replace(/\s+/g, "").toLowerCase();
+  return /^=if\(\$?ag\$?\d+="",\s*"",\s*\$?ag\$?\d+\*keyinfo!\$?d\$?12\)$/.test(s);
+}
+
+export function isWave10GrossEquivColNFormula(formulaStr) {
+  if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) return false;
+  const s = formulaStr.trim().replace(/\s+/g, "").toLowerCase();
+  return /^=if\(or\(\$?ag\$?\d+="",keyinfo!\$?d\$?12=0\),"",\$?ag\$?\d+\*keyinfo!\$?d\$?12\)$/.test(s);
+}
 
 export function buildWave10JobRowFormulas(row1) {
   const r = Math.max(2, Math.trunc(Number(row1) || 2));
@@ -174,9 +186,10 @@ export const WAVE10_PERFORMANCE_LABEL_FORMULAS = Object.freeze({
 /**
  * Enriches a Wave 10 job object before `projectRelationalModelToTabGrid`:
  * - Leaves `Col M` (`12`) blank/retired
- * - Applies `Col K` auto-formula `=IF(AG{r}="","",AG{r}*KeyInfo!$D$12)` when
+ * - Applies `Col K` auto-formula `=IF(AG{r}="","",MAX(0,AG{r}-N(Q{r}))*KeyInfo!$D$12)` when
  *   `useDirectContractorCosts && jobCostingPct > 0 && !job_costing_opt_out`
  *   and no explicit override is present
+ * - Upgrades stale gross `AG{r}*KeyInfo!$D$12` auto-formulas while keeping custom formulas intact
  * - Projects `Col N`, `Col O`, `Col AH` Wave 10 formulas cleanly
  */
 export function enrichWave10JobForSheetBridgeProjection(job, baseRow, dcCfg = {}, { optOut = false } = {}) {
@@ -188,6 +201,15 @@ export function enrichWave10JobForSheetBridgeProjection(job, baseRow, dcCfg = {}
   nextCustom["0:13"] = f.equivContractorFormula;
   nextCustom["0:14"] = f.contractorCheckFormula;
   nextCustom["0:33"] = f.totalDirectCostsFormula;
+
+  const isStaleGrossK = typeof nextCustom["0:10"] === "string" && isWave10GrossAutoColKFormula(nextCustom["0:10"]);
+  if (isStaleGrossK) {
+    if (dcCfg.useDirectContractorCosts && Number(dcCfg.jobCostingPct) > 0 && !optOut) {
+      nextCustom["0:10"] = f.autoContractorFormula;
+    } else {
+      delete nextCustom["0:10"];
+    }
+  }
 
   const hasExplicitK =
     (job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined && String(job.jc_contractor_costs).trim() !== "") ||

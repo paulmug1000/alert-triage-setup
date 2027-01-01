@@ -903,18 +903,18 @@ export const INVOICE_SYNC_RULE_CATALOG = Object.freeze([
   { key: "duplicateInvNo", displayLabel: "Duplicate invoice number", kind: "duplicate", defaultAction: "Ignore", cell: "DataChgAlert!B43", noteKey: "automation.inv.duplicateInvNo" },
   { key: "clientMismatch", displayLabel: "Client name", kind: "labelField", defaultAction: "Include", cell: "DataChgAlert!B40", noteKey: "automation.inv.clientMismatch" },
   { key: "invAmtMismatch", displayLabel: "Invoice amount", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B41", noteKey: "automation.inv.invAmtMismatch", badge: "5p safety check" },
-  { key: "sentDateMismatch", displayLabel: "Sent date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B42", noteKey: "" },
-  { key: "fullyPaidMismatch", displayLabel: "Fully paid date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B44", noteKey: "" },
-  { key: "statusMismatch", displayLabel: "Payment status", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B45", noteKey: "" },
+  { key: "sentDateMismatch", displayLabel: "Sent date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B42", noteKey: "automation.inv.sentDateMismatch" },
+  { key: "fullyPaidMismatch", displayLabel: "Fully paid date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B44", noteKey: "automation.inv.fullyPaidMismatch" },
+  { key: "statusMismatch", displayLabel: "Payment status", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B45", noteKey: "automation.inv.statusMismatch" },
 ]);
 
 export const EXPENSE_SYNC_RULE_CATALOG = Object.freeze([
   { key: "missingCost", displayLabel: "Unmatched cost in accounting", kind: "unmatched", defaultAction: "Include", cell: "DataChgAlert!B111", noteKey: "automation.exp.missingCost" },
   { key: "duplicateAppId", displayLabel: "Duplicate accounting ID", kind: "duplicate", defaultAction: "Ignore", cell: "DataChgAlert!B112", noteKey: "automation.exp.duplicateAppId" },
   { key: "descrMismatch", displayLabel: "Description", kind: "labelField", defaultAction: "Include", cell: "DataChgAlert!B113", noteKey: "automation.exp.descrMismatch" },
-  { key: "amountMismatch", displayLabel: "Net amount", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B114", noteKey: "automation.exp.amountAndVatMismatch" },
-  { key: "vatMismatch", displayLabel: "VAT", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B115", noteKey: "automation.exp.amountAndVatMismatch" },
-  { key: "recDateMismatch", displayLabel: "Received date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B116", noteKey: "" },
-  { key: "payDateMismatch", displayLabel: "Paid date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B117", noteKey: "" },
-  { key: "statusMismatch", displayLabel: "Payment status", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B118", noteKey: "" },
+  { key: "amountMismatch", displayLabel: "Net amount", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B114", noteKey: "automation.exp.amountMismatch" },
+  { key: "vatMismatch", displayLabel: "VAT", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B115", noteKey: "automation.exp.vatMismatch" },
+  { key: "recDateMismatch", displayLabel: "Received date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B116", noteKey: "automation.exp.recDateMismatch" },
+  { key: "payDateMismatch", displayLabel: "Paid date", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B117", noteKey: "automation.exp.payDateMismatch" },
+  { key: "statusMismatch", displayLabel: "Payment status", kind: "accountingField", defaultAction: "Include", cell: "DataChgAlert!B118", noteKey: "automation.exp.statusMismatch" },
 ]);

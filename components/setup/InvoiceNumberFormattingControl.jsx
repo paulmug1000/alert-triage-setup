@@ -21,7 +21,7 @@ export default function InvoiceNumberFormattingControl({
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "20px", alignItems: "start" }}>
       <div>
         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "6px" }}>
-          Display format{isAdmin && !showCellRef ? " (InvAppList!F1)" : ""}
+          Display format
         </label>
         <select
           value={effectiveSetting}

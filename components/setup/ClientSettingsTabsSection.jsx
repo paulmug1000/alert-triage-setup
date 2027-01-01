@@ -71,7 +71,6 @@ export function ClientSettingsTabsSection({ ctx }) {
     pullingPl,
     remainingPlCategories,
     renderAdminNote,
-    renderCellRef,
     renderProgressiveDropdowns,
     renderProgressiveInputs,
     renderToggle,
@@ -88,7 +87,6 @@ export function ClientSettingsTabsSection({ ctx }) {
     setShowClientSecret,
     settingHighlightStyle,
     settings,
-    showCellRefs,
     showClientSecret,
     testingCrm,
     updateSettingsField,
@@ -160,7 +158,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             </button>
                           )}
                         </div>
-                        {renderCellRef("KeyInfo!B2")}
                       </div>
 
                       <div data-setting-id="setting-main-primaryCurrency" style={settingHighlightStyle("setting-main-primaryCurrency")}>
@@ -177,7 +174,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B17")}
                       </div>
 
                       <div data-setting-id="setting-main-vatQuarters" style={settingHighlightStyle("setting-main-vatQuarters")}>
@@ -194,7 +190,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B6")}
                       </div>
 
                       <div data-setting-id="setting-main-vatPaymentScheme" style={settingHighlightStyle("setting-main-vatPaymentScheme")}>
@@ -211,7 +206,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B8")}
                       </div>
 
                       <div data-setting-id="setting-main-vatRate" style={settingHighlightStyle("setting-main-vatRate")}>
@@ -225,7 +219,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, vatRate: e.target.value } }))}
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         />
-                        {renderCellRef("KeyInfo!B9")}
                       </div>
 
                       <div data-setting-id="setting-main-payeCycle" style={settingHighlightStyle("setting-main-payeCycle")}>
@@ -242,7 +235,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B12")}
                       </div>
 
                       <div data-setting-id="setting-main-employmentAllowanceEligible" style={settingHighlightStyle("setting-main-employmentAllowanceEligible")}>
@@ -259,7 +251,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B18")}
                       </div>
 
                       <div data-setting-id="setting-main-employmentAllowanceAmount" style={settingHighlightStyle("setting-main-employmentAllowanceAmount")}>
@@ -273,7 +264,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, employmentAllowanceAmount: e.target.value } }))}
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         />
-                        {renderCellRef("KeyInfo!B19")}
                       </div>
 
                       <div data-setting-id="setting-main-employmentAllowanceOpeningBalance" style={settingHighlightStyle("setting-main-employmentAllowanceOpeningBalance")}>
@@ -469,7 +459,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt.value} value={opt.value}>{opt.label}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B20")}
                       </div>
 
                       <div data-setting-id="setting-main-useGrossProfitMethod" style={settingHighlightStyle("setting-main-useGrossProfitMethod")}>
@@ -486,7 +475,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B16")}
                       </div>
 
                       <div data-setting-id="setting-main-revenueSpreadMethod" style={settingHighlightStyle("setting-main-revenueSpreadMethod")}>
@@ -503,7 +491,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!D15")}
                       </div>
 
                       <div data-setting-id="setting-main-unevenSplit" style={settingHighlightStyle("setting-main-unevenSplit")}>
@@ -520,7 +507,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!D16")}
                       </div>
 
                       <div data-setting-id="setting-main-hoursPerWorkday" style={settingHighlightStyle("setting-main-hoursPerWorkday")}>
@@ -540,7 +526,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option value={String(settings.main.hoursPerWorkday)}>{String(settings.main.hoursPerWorkday)}</option>
                           )}
                         </select>
-                        {renderCellRef("KeyInfo!B22")}
                       </div>
 
                       <div data-setting-id="setting-main-externalSheetLinking" style={settingHighlightStyle("setting-main-externalSheetLinking")}>
@@ -557,7 +542,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!I3")}
                       </div>
                     </div>
                   </div>
@@ -593,7 +577,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B15")}
                       </div>
 
                       <div
@@ -610,7 +593,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                             useDirectPassthroughCosts={settings.customisation?.useDirectPassthroughCosts || "No"}
                             jobCostingPct={settings.customisation?.jobCostingPct ?? settings.jobs?.jobCostingPct ?? 0}
                             isSysAdmin={isSysAdmin}
-                            renderCellRef={renderCellRef}
+                            renderAdminNote={renderAdminNote}
                             hasStalePassthroughCats={Array.isArray(settings.accounting?.passThroughManual) && settings.accounting.passThroughManual.length > 0}
                             onChange={(patch) => updateSettingsField(prev => ({
                               ...prev,
@@ -650,7 +633,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             Clients in income mode must use pass-through.
                           </div>
                         )}
-                        {renderCellRef("KeyInfo!D8")}
                         </>
                         )}
                       </div>
@@ -669,7 +651,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!B10")}
                       </div>
 
                       <div data-setting-id="setting-main-currencySymbol" style={settingHighlightStyle("setting-main-currencySymbol")}>
@@ -686,7 +667,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!D4")}
                       </div>
 
                       <div data-setting-id="setting-main-thousandsSeparator" style={settingHighlightStyle("setting-main-thousandsSeparator")}>
@@ -703,7 +683,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt === "," ? "Comma ( , )" : "Dot ( . )"}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!D5")}
                       </div>
 
                       <div data-setting-id="setting-main-profitSharePercent" style={settingHighlightStyle("setting-main-profitSharePercent")}>
@@ -717,7 +696,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           onChange={(e) => updateSettingsField(prev => ({ ...prev, customisation: { ...prev.customisation, profitSharePercent: e.target.value } }))}
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         />
-                        {renderCellRef("KeyInfo!F11")}
                       </div>
 
                       <div data-setting-id="setting-main-profitShareAccrual" style={settingHighlightStyle("setting-main-profitShareAccrual")}>
@@ -734,7 +712,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!F12")}
                       </div>
 
                       <div data-setting-id="setting-main-profitSharePayment" style={settingHighlightStyle("setting-main-profitSharePayment")}>
@@ -751,7 +728,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!F13")}
                       </div>
 
                       {!settings.customisation?.wave10DirectCostsActive && (
@@ -772,7 +748,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           <option value="Standard">Standard</option>
                           <option value="JobCosting">Job costing (day rates & success fees)</option>
                         </select>
-                        {renderCellRef("KeyInfo!D11")}
                       </div>
 
                       {settings.jobs?.jobCostingStyle === "JobCosting" && (
@@ -792,7 +767,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                               }))}
                               style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                             />
-                            {renderCellRef("KeyInfo!D12")}
                           </div>
 
                           <div data-setting-id="setting-main-contractorDayRate" style={settingHighlightStyle("setting-main-contractorDayRate")}>
@@ -810,7 +784,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                               }))}
                               style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                             />
-                            {renderCellRef("KeyInfo!D13")}
                           </div>
                         </>
                       )}
@@ -837,7 +810,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{formatAccountingToolDisplay(opt, opt)}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!Q4")}
                       </div>
 
                       <div data-setting-id="setting-main-crmTool" style={settingHighlightStyle("setting-main-crmTool")}>
@@ -856,7 +828,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             </option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!Q8")}
                       </div>
 
                       <div data-setting-id="setting-main-crmDrives" style={settingHighlightStyle("setting-main-crmDrives")}>
@@ -875,7 +846,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             </option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!Q9")}
                       </div>
                     </div>
 
@@ -890,8 +860,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {settings.crm.toolInUse === "Google Sheet" && (
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px" }}>
                             <div>
-                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
-                                Google Sheet CRM URL
+                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                                <span>Google Sheet CRM URL</span>
+                                {renderAdminNote("main.googleSheetUrl")}
                               </label>
                               <input
                                 type="text"
@@ -900,11 +871,11 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 placeholder="https://docs.google.com/spreadsheets/d/..."
                                 style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                               />
-                              {renderCellRef("KeyInfo!X11")}
                             </div>
                             <div>
-                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
-                                CRM tab name
+                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                                <span>CRM tab name</span>
+                                {renderAdminNote("main.googleSheetTab")}
                               </label>
                               <input
                                 type="text"
@@ -913,11 +884,11 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 placeholder="e.g. Leads or Pipeline"
                                 style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                               />
-                              {renderCellRef("KeyInfo!X12")}
                             </div>
                             <div>
-                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
-                                Header column row
+                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                                <span>Header column row</span>
+                                {renderAdminNote("main.googleSheetHeaderRow")}
                               </label>
                               <input
                                 type="text"
@@ -926,12 +897,11 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 placeholder="1"
                                 style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                               />
-                              {renderCellRef("KeyInfo!X14")}
                             </div>
                             <div>
                               <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                                 <span>Key headers</span>
-                                {renderAdminNote("main.keyHeaders")}
+                                {renderAdminNote("main.googleSheetKeyHeaders")}
                               </label>
                               <input
                                 type="text"
@@ -940,7 +910,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 placeholder="Client, Job Name, Value, Start, End, Likelihood"
                                 style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                               />
-                              {renderCellRef("KeyInfo!X13")}
                             </div>
                           </div>
                         )}
@@ -949,8 +918,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {settings.crm.toolInUse === "ClickUp" && (
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px" }}>
                             <div>
-                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
-                                ClickUp list ID
+                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                                <span>ClickUp list ID</span>
+                                {renderAdminNote("main.clickUpListId")}
                               </label>
                               <input
                                 type="text"
@@ -959,11 +929,11 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 placeholder="e.g. 9012345678"
                                 style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                               />
-                              {renderCellRef("KeyInfo!X16")}
                             </div>
                             <div>
-                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
-                                ClickUp view ID
+                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                                <span>ClickUp view ID</span>
+                                {renderAdminNote("main.clickUpViewId")}
                               </label>
                               <input
                                 type="text"
@@ -972,7 +942,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 placeholder="e.g. 9012345678-v"
                                 style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                               />
-                              {renderCellRef("KeyInfo!X17")}
                             </div>
                           </div>
                         )}
@@ -980,8 +949,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {/* Monday */}
                         {settings.crm.toolInUse === "Monday" && (
                           <div>
-                            <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
-                              Monday board ID
+                            <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                              <span>Monday board ID</span>
+                              {renderAdminNote("main.mondayBoardId")}
                             </label>
                             <input
                               type="text"
@@ -990,7 +960,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                               placeholder="e.g. 1234567890"
                               style={{ width: "100%", maxWidth: "320px", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                             />
-                            {renderCellRef("KeyInfo!X24")}
                           </div>
                         )}
 
@@ -1000,14 +969,14 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {settings.crm.toolInUse === "Excel" && (
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "12px" }}>
                             {[
-                              { key: "azureTenantId", label: "Azure tenant ID", cell: "KeyInfo!X33", noteKey: "main.excelAzureAuth" },
-                              { key: "azureClientId", label: "Azure client ID", cell: "KeyInfo!X34", noteKey: "main.excelAzureAuth" },
-                              { key: "driveId", label: "Drive ID", cell: "KeyInfo!X36", noteKey: "main.excelDriveAndFileId" },
-                              { key: "fileId", label: "File ID", cell: "KeyInfo!X37", noteKey: "main.excelDriveAndFileId" },
-                              { key: "worksheetName", label: "Worksheet name", cell: "KeyInfo!X38" },
-                              { key: "range", label: "Excel range", cell: "KeyInfo!X39" },
-                              { key: "columnRow", label: "Column row", cell: "KeyInfo!X40" },
-                              { key: "keyHeaders", label: "Key headers", cell: "KeyInfo!X41", noteKey: "main.keyHeaders" }
+                              { key: "azureTenantId", label: "Azure tenant ID", noteKey: "main.excelAzureAuth" },
+                              { key: "azureClientId", label: "Azure client ID", noteKey: "main.excelAzureAuth" },
+                              { key: "driveId", label: "Drive ID", noteKey: "main.excelDriveAndFileId" },
+                              { key: "fileId", label: "File ID", noteKey: "main.excelDriveAndFileId" },
+                              { key: "worksheetName", label: "Worksheet name", noteKey: "main.excelWorksheetName" },
+                              { key: "range", label: "Excel range", noteKey: "main.excelRange" },
+                              { key: "columnRow", label: "Column row", noteKey: "main.excelColumnRow" },
+                              { key: "keyHeaders", label: "Key headers", noteKey: "main.keyHeaders" }
                             ].map(f => (
                               <div key={f.key}>
                                 <label style={{ fontSize: "11px", fontWeight: "600", color: "#475569", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
@@ -1029,7 +998,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                                   }}
                                   style={{ width: "100%", padding: "6px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "12px", boxSizing: "border-box" }}
                                 />
-                                {renderCellRef(f.cell)}
                               </div>
                             ))}
 
@@ -1063,7 +1031,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 }}
                                 style={{ width: "100%", padding: "6px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "12px", boxSizing: "border-box" }}
                               />
-                              {renderCellRef("KeyInfo!X35")}
                             </div>
                           </div>
                         )}
@@ -1088,9 +1055,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Automation frequencies</h4>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "16px" }}>
                       {[
-                        { key: "invoices", label: "Invoices frequency", cell: "DataChgAlert!Y2", noteKey: "main.invFrequency" },
-                        { key: "crm", label: "CRM frequency", cell: "DataChgAlert!Y3", noteKey: "main.crmFrequency" },
-                        { key: "expenses", label: "Expenses frequency", cell: "DataChgAlert!Y4", noteKey: "main.expensesFrequency" }
+                        { key: "invoices", label: "Invoices frequency", noteKey: "main.invFrequency" },
+                        { key: "crm", label: "CRM frequency", noteKey: "main.crmFrequency" },
+                        { key: "expenses", label: "Expenses frequency", noteKey: "main.expensesFrequency" }
                       ].map(f => (
                         <div key={f.key} style={{ background: "#F8FAFC", padding: "14px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
                           <label style={{ fontSize: "12px", fontWeight: "600", color: "#1E293B", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
@@ -1116,7 +1083,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                               <option key={opt} value={opt}>{opt}</option>
                             ))}
                           </select>
-                          {renderCellRef(f.cell)}
                         </div>
                       ))}
                     </div>
@@ -1179,7 +1145,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         }))}
                         style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
-                      {renderCellRef("Outgoings!A112 (Client sheet)")}
                     </div>
                   </div>
 
@@ -1194,7 +1159,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
                           Thresholds determining green, orange, and red indicators across the dashboard.
                         </p>
-                        {renderCellRef("KeyInfo!A120:B140")}
                       </div>
 
                       {effectiveIsAdmin && (
@@ -1232,7 +1196,10 @@ export function ClientSettingsTabsSection({ ctx }) {
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "14px" }}>
                       {/* Gross Profit */}
                       <div style={{ background: "#FFFFFF", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Gross profit</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px", display: "flex", alignItems: "center", gap: "5px" }}>
+                          <span>Gross profit</span>
+                          {renderAdminNote("customisation.kpi.grossProfit")}
+                        </div>
                         <div style={{ marginBottom: "6px" }}>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Green is above:</label>
                           <input
@@ -1250,7 +1217,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B123")}
                         </div>
                         <div>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange is above / red below:</label>
@@ -1269,13 +1235,15 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B124")}
                         </div>
                       </div>
 
                       {/* Overheads */}
                       <div style={{ background: "#FFFFFF", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Overheads</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px", display: "flex", alignItems: "center", gap: "5px" }}>
+                          <span>Overheads</span>
+                          {renderAdminNote("customisation.kpi.overheads")}
+                        </div>
                         <div style={{ marginBottom: "6px" }}>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Red is above:</label>
                           <input
@@ -1293,7 +1261,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B128")}
                         </div>
                         <div>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange below, green above:</label>
@@ -1312,13 +1279,15 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B129")}
                         </div>
                       </div>
 
                       {/* Operating Profit */}
                       <div style={{ background: "#FFFFFF", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Operating profit</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px", display: "flex", alignItems: "center", gap: "5px" }}>
+                          <span>Operating profit</span>
+                          {renderAdminNote("customisation.kpi.operatingProfit")}
+                        </div>
                         <div style={{ marginBottom: "6px" }}>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Green is above:</label>
                           <input
@@ -1336,7 +1305,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B133")}
                         </div>
                         <div>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange above, red below:</label>
@@ -1355,13 +1323,15 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B134")}
                         </div>
                       </div>
 
                       {/* Staff Costs Ratio */}
                       <div style={{ background: "#FFFFFF", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Staff costs ratio</div>
+                        <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px", display: "flex", alignItems: "center", gap: "5px" }}>
+                          <span>Staff costs ratio</span>
+                          {renderAdminNote("customisation.kpi.staffCostsRatio")}
+                        </div>
                         <div style={{ marginBottom: "4px" }}>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Red is above:</label>
                           <input
@@ -1379,7 +1349,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B138")}
                         </div>
                         <div style={{ marginBottom: "4px" }}>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange is above:</label>
@@ -1398,7 +1367,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B139")}
                         </div>
                         <div>
                           <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Green above, orange below:</label>
@@ -1417,7 +1385,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             }))}
                             style={{ width: "100%", padding: "5px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", boxSizing: "border-box" }}
                           />
-                          {renderCellRef("KeyInfo!B140")}
                         </div>
                       </div>
                     </div>
@@ -1465,9 +1432,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                             {renderAdminNote("accounting.cashBankAccounts")}
                           </h5>
                           <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
-                            Select and prioritize the company bank accounts included in cash flow, management reporting, and end-of-month tools.{effectiveIsAdmin ? " Names in KeyInfo!H12:H21, Accounting Tool IDs in KeyInfo!I12:I21." : ""}
+                            Select and prioritize the company bank accounts included in cash flow, management reporting, and end-of-month tools.
                           </p>
-                          {renderCellRef("KeyInfo!H12:I21")}
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -1517,7 +1483,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </div>
                         ) : (
                           (settings.accounting?.bankAccounts || []).map((accountName, idx) => {
-                            const cellRow = 12 + idx;
                             const matchDetail = (settings.accounting?.bankAccountDetails || []).find(d => d.name === accountName);
                             return (
                               <div
@@ -1525,8 +1490,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 className="client-settings-bank-row"
                               >
                                 <div className="client-settings-bank-row-header">
-                                  <span style={{ fontSize: "11px", fontWeight: "700", color: "#64748B", fontFamily: "monospace", minWidth: effectiveIsAdmin ? "52px" : "28px" }}>
-                                    #{idx + 1}{effectiveIsAdmin && <span style={{ fontSize: "10px", color: "#94A3B8" }}> (H{cellRow})</span>}
+                                  <span style={{ fontSize: "11px", fontWeight: "700", color: "#64748B", fontFamily: "monospace", minWidth: "28px" }}>
+                                    #{idx + 1}
                                   </span>
 
                                   {matchDetail?.id && (
@@ -1542,7 +1507,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                         borderRadius: "4px",
                                         whiteSpace: "nowrap"
                                       }}
-                                      title={effectiveIsAdmin ? `Accounting Tool ID stored in KeyInfo!I${cellRow}` : `Accounting tool ID: ${matchDetail.id}`}
+                                      title={`Accounting tool ID: ${matchDetail.id}`}
                                     >
                                       ID: {matchDetail.id}
                                     </span>
@@ -1931,9 +1896,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                             {renderAdminNote("accounting.nonCashBankAccounts")}
                           </h5>
                           <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
-                            Accounts (e.g. corporate credit cards, Capital on Tap, or loan cards) tracked strictly for matching and clearing unreconciled P&amp;L additions. Transactions from these accounts are never added to the main cash flow bank reconciliation.{effectiveIsAdmin ? " Names in KeyInfo!H23:H28, Accounting Tool IDs in KeyInfo!I23:I28." : ""}
+                            Accounts (e.g. corporate credit cards, Capital on Tap, or loan cards) tracked strictly for matching and clearing unreconciled P&amp;L additions. Transactions from these accounts are never added to the main cash flow bank reconciliation.
                           </p>
-                          {renderCellRef("KeyInfo!H23:I28")}
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -1983,7 +1947,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </div>
                         ) : (
                           (settings.accounting?.nonCashBankAccounts || []).map((accountName, idx) => {
-                            const cellRow = 23 + idx;
                             const matchDetail = (settings.accounting?.nonCashBankAccountDetails || []).find(d => d.name === accountName);
                             return (
                               <div
@@ -1991,8 +1954,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 className="client-settings-bank-row"
                               >
                                 <div className="client-settings-bank-row-header">
-                                  <span style={{ fontSize: "11px", fontWeight: "700", color: "#6B7280", minWidth: effectiveIsAdmin ? "55px" : "28px" }}>
-                                    {effectiveIsAdmin ? `H${cellRow}:` : `#${idx + 1}`}
+                                  <span style={{ fontSize: "11px", fontWeight: "700", color: "#6B7280", minWidth: "28px" }}>
+                                    #{idx + 1}
                                   </span>
                                   
                                   {matchDetail?.id && (
@@ -2137,12 +2100,11 @@ export function ClientSettingsTabsSection({ ctx }) {
                     <div style={{ marginBottom: "16px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                       <h4 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                         <span>Recharged expenses treatment</span>
-                        {renderAdminNote("accounting.rechargedExpenses", "KeyInfo!D21")}
+                        {renderAdminNote("accounting.rechargedExpenses")}
                       </h4>
                       <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
                         Choose where pass-through client expense costs sit in your accounts so profit and expense recovery align automatically.
                       </p>
-                      {renderCellRef("KeyInfo!D21")}
                     </div>
 
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "12px" }}>
@@ -2222,7 +2184,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
                         Choose how invoice numbers are displayed across Pulse (for example showing 1034 instead of INV-1034). Pulse always stores and matches the full accounting reference automatically.
                       </p>
-                      {renderCellRef("InvAppList!F1")}
                     </div>
 
                     <InvoiceNumberFormattingControl
@@ -2238,7 +2199,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                       }}
                       sampleInvoiceNumbers={settings.accounting?.sampleInvoiceNumbers || []}
                       isAdmin={effectiveIsAdmin}
-                      showCellRef={effectiveIsAdmin}
+                      showCellRef={false}
                     />
                   </div>
 
@@ -2302,10 +2263,12 @@ export function ClientSettingsTabsSection({ ctx }) {
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "20px", width: "100%", minWidth: 0, boxSizing: "border-box" }}>
                       <div style={{ background: "#FFFFFF", padding: "14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0, width: "100%", boxSizing: "border-box" }}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", minWidth: 0, gap: "6px" }}>
-                          <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            Contractors
-                          </label>
-                          {renderCellRef("KeyInfo!AT4:AT22")}
+                          <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
+                            <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              Contractors
+                            </label>
+                            {renderAdminNote("accounting.manualContractors")}
+                          </div>
                         </div>
                         {renderProgressiveDropdowns({
                           items: settings.accounting?.contractorsManual,
@@ -2319,10 +2282,12 @@ export function ClientSettingsTabsSection({ ctx }) {
                       {((settings.customisation?.wave10DirectCostsActive ? settings.customisation?.useDirectPassthroughCosts === "Yes" : ((settings.customisation?.revenueFocus || "Revenue") === "Income" || settings.customisation?.directCostsMode === "Pass-through")) || (Array.isArray(settings.accounting?.passThroughManual) && settings.accounting.passThroughManual.length > 0)) && (
                         <div style={{ background: "#FFFFFF", padding: "14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0, width: "100%", boxSizing: "border-box" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", minWidth: 0, gap: "6px" }}>
-                            <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              Other pass-through
-                            </label>
-                            {renderCellRef("KeyInfo!AT24:AT40")}
+                            <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
+                              <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                Other pass-through
+                              </label>
+                              {renderAdminNote("accounting.manualPassthrough")}
+                            </div>
                           </div>
                           {renderProgressiveDropdowns({
                             items: settings.accounting?.passThroughManual,
@@ -2385,15 +2350,15 @@ export function ClientSettingsTabsSection({ ctx }) {
 
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "14px", width: "100%", minWidth: 0, boxSizing: "border-box" }}>
                       {[
-                        { key: "revenue", label: "Revenue", max: 500, cell: "KeyInfo!BA2:BA17" },
-                        { key: "cosStaffCosts", label: "CoS staff costs", max: 500, cell: "KeyInfo!BA19:BA28", noteKey: "accounting.cosStaffCosts" },
-                        { key: "nonCosStaffCosts", label: "Non-CoS staff costs", max: 500, cell: "KeyInfo!BA35:BA43" },
-                        { key: "corporationTax", label: "Corporation tax", max: 500, cell: "KeyInfo!BA50:BA52" },
-                        { key: "depreciation", label: "Depreciation", max: 500, cell: "KeyInfo!BA54:BA56", noteKey: "accounting.depreciation" },
-                        { key: "otherCostOfSale", label: "Other costs of sale", max: 500, cell: "KeyInfo!BA59:BA78" },
-                        { key: "nonOperatingIncome", label: "Non-operating income", max: 500, cell: "KeyInfo!BA81:BA93" },
-                        { key: "nonOperatingExpenses", label: "Non-operating expenses", max: 500, cell: "KeyInfo!BA101:BA110" },
-                        { key: "ignore", label: "Ignore / exclude", max: 500, cell: "KeyInfo!BA128:BA180" }
+                        { key: "revenue", label: "Revenue", max: 500, noteKey: "accounting.plRevenue" },
+                        { key: "cosStaffCosts", label: "CoS staff costs", max: 500, noteKey: "accounting.cosStaffCosts" },
+                        { key: "nonCosStaffCosts", label: "Non-CoS staff costs", max: 500, noteKey: "accounting.nonCosStaffCosts" },
+                        { key: "corporationTax", label: "Corporation tax", max: 500, noteKey: "accounting.corporationTax" },
+                        { key: "depreciation", label: "Depreciation", max: 500, noteKey: "accounting.depreciation" },
+                        { key: "otherCostOfSale", label: "Other costs of sale", max: 500, noteKey: "accounting.otherCostOfSale" },
+                        { key: "nonOperatingIncome", label: "Non-operating income", max: 500, noteKey: "accounting.nonOperatingIncome" },
+                        { key: "nonOperatingExpenses", label: "Non-operating expenses", max: 500, noteKey: "accounting.nonOperatingExpenses" },
+                        { key: "ignore", label: "Ignore / exclude", max: 500, noteKey: "accounting.ignoreCategories" }
                       ].map(group => {
                         return (
                           <div key={group.key} style={{ background: "#F8FAFC", padding: "12px 14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0, width: "100%", boxSizing: "border-box" }}>
@@ -2402,7 +2367,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{group.label}</label>
                                 {group.noteKey && renderAdminNote(group.noteKey)}
                               </div>
-                              {renderCellRef(group.cell)}
                             </div>
                             {renderProgressiveDropdowns({
                               items: settings.accounting?.mappings?.[group.key],
@@ -2448,6 +2412,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <div>
                           <div style={{ fontSize: "14px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "8px" }}>
                             <span>Categories remaining</span>
+                            {renderAdminNote("accounting.remainingCategories")}
                             <span style={{ fontSize: "11px", fontWeight: "700", padding: "2px 8px", background: remainingPlCategories.length > 0 ? "#FEF3C7" : "#DCFCE7", color: remainingPlCategories.length > 0 ? "#92400E" : "#166534", borderRadius: "12px", border: remainingPlCategories.length > 0 ? "1px solid #FCD34D" : "1px solid #86EFAC" }}>
                               {remainingPlCategories.length} remaining
                             </span>
@@ -2456,7 +2421,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             Categories remaining. Note: These categories will be classed as non-delivery expenses
                           </p>
                         </div>
-                        {renderCellRef("KeyInfo!BG2:BG")}
                       </div>
 
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", maxHeight: "160px", overflowY: "auto", padding: "6px 0" }}>
@@ -2508,8 +2472,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                       <div style={{ marginBottom: "20px", background: "#F8FAFC", borderRadius: "10px", padding: "16px 20px", border: "1px solid #E2E8F0", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
                         <div>
                           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                            <h4 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0F172A" }}>
-                              Pull CRM data
+                            <h4 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                              <span>Pull CRM data</span>
+                              {renderAdminNote("crm.pullCrmData")}
                             </h4>
                             {hasCrmTool ? (
                               <span style={{ fontSize: "11px", fontWeight: "700", color: "#0369A1", background: "#E0F2FE", border: "1px solid #BAE6FD", padding: "2px 8px", borderRadius: "12px" }}>
@@ -2535,7 +2500,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                               ? `Fetch the latest deals and field headers from ${crmTool} so the mapping, job definition, and status options below can be configured.`
                               : "Connect a CRM tool in Integrations before pulling CRM data."}
                           </p>
-                          {renderCellRef("DataFromCRM!A1:ZZ")}
                         </div>
 
                         <button
@@ -2595,10 +2559,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748B" }}>
                           Map fields pulled from your CRM tool to the 13 core Pulse fields and 3 optional commission fields. Dropdown changes horizontally align with each column and update the preview instantly.
                         </p>
-                        <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
-                          {renderCellRef("CRMList!AB2:AN3")}
-                          {renderCellRef("CRMList!A2:M3")}
-                        </div>
                       </div>
 
                       <button
@@ -2686,16 +2646,11 @@ export function ClientSettingsTabsSection({ ctx }) {
                                     background: "#F8FAFC"
                                   }}
                                 >
-                                  {/* Field Title & Ref */}
+                                  {/* Field Title */}
                                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
                                     <span style={{ fontWeight: "700", color: "#0F172A", fontSize: "12.5px" }}>
                                       {displayFieldLabel}
                                     </span>
-                                    {effectiveIsAdmin && showCellRefs && (
-                                      <span style={{ fontSize: "10px", color: "#94A3B8", fontFamily: "monospace" }}>
-                                        {f.colLetter} / {f.crmColLetter}
-                                      </span>
-                                    )}
                                   </div>
 
                                   {/* CRM Data Field Dropdown */}
@@ -3091,9 +3046,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
                           Configure what constitutes a &quot;Confirmed&quot; job, and define additional exclusions for &quot;Pipeline&quot; jobs.
                         </p>
-                        <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
-                          {renderCellRef("CRMList!DD2, DF2, DH2, EE2")}
-                        </div>
                       </div>
 
                       <button
@@ -3138,18 +3090,15 @@ export function ClientSettingsTabsSection({ ctx }) {
                           <span style={{ fontSize: "14px", fontWeight: "700", color: "#166534" }}>
                             Confirmed job definition
                           </span>
-                          {effectiveIsAdmin && showCellRefs && (
-                            <span style={{ fontSize: "11px", background: "#DCFCE7", color: "#166534", padding: "1px 6px", borderRadius: "10px", fontWeight: "600" }}>
-                              CZ4:DL
-                            </span>
-                          )}
+                          {renderAdminNote("crm.def.confirmedCard")}
                         </div>
 
                         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "12px" }}>
                             <div>
-                              <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "block", marginBottom: "4px" }}>
-                                Likelihood criteria{effectiveIsAdmin && showCellRefs ? " (DD2)" : ""}
+                              <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                                <span>Likelihood criteria</span>
+                                {renderAdminNote("crm.def.confirmedLikelihood")}
                               </label>
                               <select
                                 value={settings.crm?.jobDefinitions?.confirmedLikelihood || ""}
@@ -3183,7 +3132,7 @@ export function ClientSettingsTabsSection({ ctx }) {
 
                             <div>
                               <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                                <span>Logic operator{effectiveIsAdmin && showCellRefs ? " (DH2)" : ""}</span>
+                                <span>Logic operator</span>
                                 {renderAdminNote("crm.def.confirmedOperator")}
                               </label>
                               <select
@@ -3219,7 +3168,7 @@ export function ClientSettingsTabsSection({ ctx }) {
 
                           <div>
                             <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                              <span>Status includes{effectiveIsAdmin && showCellRefs ? " (DF2)" : ""}</span>
+                              <span>Status includes</span>
                               {renderAdminNote("crm.def.confirmedStatus")}
                             </label>
                             <ChipInput
@@ -3254,11 +3203,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           <span style={{ fontSize: "14px", fontWeight: "700", color: "#5B21B6" }}>
                             Pipeline job definition
                           </span>
-                          {effectiveIsAdmin && showCellRefs && (
-                            <span style={{ fontSize: "11px", background: "#EDE9FE", color: "#5B21B6", padding: "1px 6px", borderRadius: "10px", fontWeight: "600" }}>
-                              DU4:EG
-                            </span>
-                          )}
                           {renderAdminNote("crm.def.pipelineCard")}
                         </div>
 
@@ -3269,7 +3213,7 @@ export function ClientSettingsTabsSection({ ctx }) {
 
                           <div>
                             <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                              <span>Additional statuses to exclude from pipeline{effectiveIsAdmin && showCellRefs ? " (EE2)" : ""}</span>
+                              <span>Additional statuses to exclude from pipeline</span>
                               {renderAdminNote("crm.def.pipelineExcludedStatuses")}
                             </label>
                             <ChipInput
@@ -3459,9 +3403,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
                         Maps raw CRM deal/opportunity stages to probability likelihood % and start date adjust rules.
                       </p>
-                      <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
-                        {renderCellRef("KeyInfo!L32:N75")}
-                      </div>
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -3692,7 +3633,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!F15")}
                       </div>
 
                       <div>
@@ -3712,7 +3652,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!F16")}
                       </div>
 
                       <div>
@@ -3732,7 +3671,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!F17")}
                       </div>
 
                       <div>
@@ -3752,7 +3690,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!F18")}
                       </div>
 
                       <div>
@@ -3772,7 +3709,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
-                        {renderCellRef("KeyInfo!F19")}
                       </div>
 
                       <div>
@@ -3797,7 +3733,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                           }}
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         />
-                        {renderCellRef("KeyInfo!D18")}
                       </div>
                     </div>
                   </div>
@@ -3812,7 +3747,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <span>Product line names (up to 15)</span>
                         {renderAdminNote("jobs.productLines")}
                       </div>
-                      {renderCellRef("KeyInfo!B23:B37")}
                       {renderProgressiveInputs({
                         items: settings.jobs?.productLines,
                         max: 15,
@@ -3830,7 +3764,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <span>CRM product line mappings</span>
                             {renderAdminNote("jobs.productLineMappings")}
                           </div>
-                          {renderCellRef("KeyInfo!E23:F62")}
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -3986,7 +3919,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <span>Client-specific lead sources</span>
                         {renderAdminNote("jobs.leadSources")}
                       </div>
-                      {renderCellRef("KeyInfo!G63:G72")}
                       {renderProgressiveInputs({
                         items: settings.jobs?.leadSources,
                         max: 500,
@@ -4004,7 +3936,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                             <span>Lead source mappings</span>
                             {renderAdminNote("jobs.leadSourceMappings")}
                           </div>
-                          {renderCellRef("KeyInfo!I32:J75")}
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -4157,7 +4088,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                     }))
                   }
                   isAdmin={isSysAdmin}
-                  showCellRefs={effectiveIsAdmin && showCellRefs}
+                  showCellRefs={false}
                   showHeader
                   highlightedSettingId={highlightedSettingId}
                   settingNotes={adminSettingNotes}
@@ -4191,7 +4122,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showStaffCostsRatio === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showStaffCostsRatio: v ? "Yes" : "No" } })),
                       "Controls visibility of the staff costs efficiency ratio card in the client portal.",
-                      "KeyInfo!B143",
                       "setting-pulse-showStaffCostsRatio",
                       "pulse.showStaffCostsRatio"
                     )}
@@ -4201,7 +4131,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showCashMenu === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showCashMenu: v ? "Yes" : "No" } })),
                       "Enables access to the rolling cash forecast screen in the client navigation.",
-                      "KeyInfo!B144",
                       "setting-pulse-showCashMenu",
                       "pulse.showCashMenu"
                     )}
@@ -4211,7 +4140,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showBudget === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showBudget: v ? "Yes" : "No" } })),
                       "Enables the annual budget and variance reporting view.",
-                      "KeyInfo!B145",
                       "setting-pulse-showBudget",
                       "pulse.showBudget"
                     )}
@@ -4221,7 +4149,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showTaxes === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showTaxes: v ? "Yes" : "No" } })),
                       "Enables the VAT, corporation tax, and HMRC payment schedule screen in Pulse.",
-                      null,
                       "setting-pulse-showTaxes",
                       "pulse.showTaxes"
                     )}
@@ -4231,7 +4158,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showCashflowChart === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showCashflowChart: v ? "Yes" : "No" } })),
                       "Renders the interactive cashflow chart on the Cash screen.",
-                      "KeyInfo!B146",
                       "setting-pulse-showCashflowChart",
                       "pulse.showCashflowChart"
                     )}
@@ -4241,7 +4167,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showLast12MonthsChart === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showLast12MonthsChart: v ? "Yes" : "No" } })),
                       "Displays historical 12-month performance trajectory charts.",
-                      "KeyInfo!B147",
                       "setting-pulse-showLast12MonthsChart",
                       "pulse.showLast12MonthsChart"
                     )}
@@ -4251,7 +4176,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showTrendlines === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showTrendlines: v ? "Yes" : "No" } })),
                       "Plots trendline regressions across monthly performance charts.",
-                      "KeyInfo!B148",
                       "setting-pulse-showTrendlines",
                       "pulse.showTrendlines"
                     )}
@@ -4261,7 +4185,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showLeadSourceAnalysis === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showLeadSourceAnalysis: v ? "Yes" : "No" } })),
                       "Shows the bookings & pipeline analysis screen in Pulse.",
-                      null,
                       "setting-pulse-showLeadSourceAnalysis",
                       "pulse.showLeadSourceAnalysis"
                     )}
@@ -4271,7 +4194,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                       settings.pulse?.showExpansionBreakdowns !== "No",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showExpansionBreakdowns: v ? "Yes" : "No" } })),
                       "Allows users to expand performance, budget, variance, and cashflow table rows into detailed breakdowns.",
-                      null,
                       "setting-pulse-showExpansionBreakdowns",
                       "pulse.showExpansionBreakdowns"
                     )}

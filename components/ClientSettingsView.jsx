@@ -452,8 +452,7 @@ export default function ClientSettingsView({
   const [modalSaving, setModalSaving] = useState(false);
   const [modalSaveError, setModalSaveError] = useState("");
 
-  // Admin Cell Reference visibility toggle
-  const [showCellRefs, setShowCellRefs] = useState(true);
+  // Admin setting notes fetched from server
   const [adminSettingNotes, setAdminSettingNotes] = useState({});
   const [openReanchorSignal, setOpenReanchorSignal] = useState(0);
 
@@ -1231,16 +1230,6 @@ export default function ClientSettingsView({
     await fetchSettings(true);
   };
 
-  // Cell reference badge helper (Only visible to Admins)
-  const renderCellRef = (cell) => {
-    if (!effectiveIsAdmin || !showCellRefs || !cell) return null;
-    return (
-      <div style={{ fontSize: "11px", color: "#94A3B8", marginTop: "3px", fontFamily: "monospace" }}>
-        Cell: {cell}
-      </div>
-    );
-  };
-
   // Role-aware contextual help tooltip helper (admin technical reference gated to system admins)
   const renderAdminNote = (helpKey, legacyNoteKey = "") => {
     if (!helpKey) return null;
@@ -1256,7 +1245,7 @@ export default function ClientSettingsView({
   };
 
   // Switch helper
-  const renderToggle = (label, checked, onChange, subtitle = null, cell = null, settingId = "", helpKey = "") => (
+  const renderToggle = (label, checked, onChange, subtitle = null, settingId = "", helpKey = "") => (
     <div
       data-setting-id={settingId || undefined}
       style={{
@@ -1275,7 +1264,6 @@ export default function ClientSettingsView({
           {helpKey && renderAdminNote(helpKey)}
         </div>
         {subtitle && <div style={{ fontSize: "12px", color: "#64748B", marginTop: "2px" }}>{subtitle}</div>}
-        {renderCellRef(cell)}
       </div>
       <button
         type="button"
@@ -1433,11 +1421,6 @@ export default function ClientSettingsView({
   const handleToggleBankAccount = (name) => {
     if (!name) return;
     const maxLimit = bankModalTarget === "cash" ? 10 : 6;
-    const cellRange = bankModalTarget === "non-cash"
-      ? "KeyInfo!H23:I28"
-      : bankModalTarget === "cash"
-        ? "KeyInfo!H12:I21"
-        : "";
     const label = bankModalTarget === "non-cash"
       ? "non-cash bank accounts"
       : bankModalTarget === "tax-reserve"
@@ -1450,7 +1433,7 @@ export default function ClientSettingsView({
         return prev.filter(n => n !== name);
       } else {
         if (prev.length >= maxLimit) {
-          alert(`Maximum ${maxLimit} ${label} allowed${effectiveIsAdmin && cellRange ? ` (${cellRange})` : ""}. Please uncheck an account before selecting another.`);
+          alert(`Maximum ${maxLimit} ${label} allowed. Please uncheck an account before selecting another.`);
           return prev;
         }
         return [...prev, name];
@@ -1668,7 +1651,7 @@ export default function ClientSettingsView({
     if (!trimmed) return;
     const currentList = settings?.accounting?.bankAccounts || [];
     if (currentList.length >= 10) {
-      alert(`Maximum 10 bank accounts allowed${effectiveIsAdmin ? " (KeyInfo!H12:I21)" : ""}.`);
+      alert("Maximum 10 bank accounts allowed.");
       return;
     }
     const key = normalizeBankKey(trimmed);
@@ -1883,7 +1866,7 @@ export default function ClientSettingsView({
     if (!trimmed) return;
     const currentList = settings?.accounting?.nonCashBankAccounts || [];
     if (currentList.length >= 6) {
-      alert(`Maximum 6 non-cash bank accounts allowed${effectiveIsAdmin ? " (KeyInfo!H23:I28)" : ""}.`);
+      alert("Maximum 6 non-cash bank accounts allowed.");
       return;
     }
     if (currentList.includes(trimmed)) {
@@ -2838,17 +2821,6 @@ export default function ClientSettingsView({
 
           {/* Right: Actions */}
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            {effectiveIsAdmin && (
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#64748B", cursor: "pointer", userSelect: "none" }}>
-                <input
-                  type="checkbox"
-                  checked={showCellRefs}
-                  onChange={(e) => setShowCellRefs(e.target.checked)}
-                />
-                Show cell refs
-              </label>
-            )}
-
             {isDirty && (
               <span style={{ fontSize: "12px", color: "#B45309", background: "#FEF3F2", padding: "4px 10px", borderRadius: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                 ● Unsaved changes
@@ -3161,7 +3133,7 @@ export default function ClientSettingsView({
               }}
               placeholder={
                 effectiveIsAdmin
-                  ? "Filter settings by keyword or cell ref (e.g. VAT, contractors, B20, duplicate)..."
+                  ? "Filter settings by keyword (e.g. VAT, contractors, CRM, duplicate)..."
                   : "Filter settings by keyword (e.g. KPI, bank accounts, CRM, budget)..."
               }
               style={{
@@ -3242,11 +3214,6 @@ export default function ClientSettingsView({
                     <span style={{ color: "#475569", fontSize: "11px" }}>{item.group}</span>
                     <span style={{ color: "#94A3B8" }}>›</span>
                     <span style={{ fontWeight: "600" }}>{item.label}</span>
-                    {effectiveIsAdmin && showCellRefs && item.cellRef && (
-                      <span style={{ fontSize: "10px", fontFamily: "monospace", color: "#64748B", background: "#E2E8F0", padding: "1px 5px", borderRadius: "4px" }}>
-                        {item.cellRef}
-                      </span>
-                    )}
                   </button>
                 ))
               )}
@@ -3444,7 +3411,6 @@ export default function ClientSettingsView({
                 pullingPl,
                 remainingPlCategories,
                 renderAdminNote,
-                renderCellRef,
                 renderProgressiveDropdowns,
                 renderProgressiveInputs,
                 renderToggle,
@@ -3461,7 +3427,6 @@ export default function ClientSettingsView({
                 setShowClientSecret,
                 settingHighlightStyle,
                 settings,
-                showCellRefs,
                 showClientSecret,
                 testingCrm,
                 updateSettingsField,
@@ -3525,7 +3490,6 @@ export default function ClientSettingsView({
                       ? "Check dedicated tax savings accounts to track for tax pot cover and exclude from operating cashflow in Transfers mode. Maximum 6 accounts."
                       : "Check the accounts to include in Pulse. Maximum 10 accounts."}
                 </p>
-                {effectiveIsAdmin && bankModalTarget !== "tax-reserve" && renderCellRef(bankModalTarget === "non-cash" ? "KeyInfo!H23:I28" : "KeyInfo!H12:I21")}
               </div>
               <button
                 type="button"

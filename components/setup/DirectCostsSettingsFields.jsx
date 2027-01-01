@@ -20,7 +20,7 @@ export default function DirectCostsSettingsFields({
   jobCostingPct = 0,
   onChange,
   isSysAdmin = false,
-  renderCellRef = null,
+  renderAdminNote = null,
   hasStalePassthroughCats = false,
   disabled = false,
 }) {
@@ -64,8 +64,9 @@ export default function DirectCostsSettingsFields({
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginTop: "4px" }}>
       <div data-setting-id="setting-main-useDirectContractorCosts">
-        <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
-          Use direct contractor costs?
+        <label style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+          <span>Use direct contractor costs?</span>
+          {typeof renderAdminNote === "function" ? renderAdminNote("main.useDirectContractorCosts") : null}
         </label>
         <select
           key={isContrLocked ? "locked" : "unlocked"}
@@ -82,12 +83,12 @@ export default function DirectCostsSettingsFields({
             Enabled automatically while job costing % is above 0%.
           </div>
         ) : null}
-        {isSysAdmin && typeof renderCellRef === "function" ? renderCellRef("KeyInfo!D8") : null}
       </div>
 
       <div data-setting-id="setting-main-useDirectPassthroughCosts">
-        <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
-          Use direct pass-through costs?
+        <label style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+          <span>Use direct pass-through costs?</span>
+          {typeof renderAdminNote === "function" ? renderAdminNote("main.useDirectPassthroughCosts") : null}
         </label>
         <select
           key={isPtLocked ? "locked" : "unlocked"}
@@ -108,13 +109,13 @@ export default function DirectCostsSettingsFields({
             Saved pass-through accounting categories are still selected. Review them in accounting settings.
           </div>
         ) : null}
-        {isSysAdmin && typeof renderCellRef === "function" ? renderCellRef("KeyInfo!D11") : null}
       </div>
 
       {contrYes && (
         <div data-setting-id="setting-jobs-jobCostingPct">
-          <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
-            Job costing % <span style={{ fontWeight: "400", color: "#64748B" }}>(% of revenue − pass-through costs)</span>
+          <label style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+            <span>Job costing % <span style={{ fontWeight: "400", color: "#64748B" }}>(% of revenue − pass-through costs)</span></span>
+            {typeof renderAdminNote === "function" ? renderAdminNote("jobs.jobCostingPct") : null}
           </label>
           <input
             type="number"
@@ -196,7 +197,6 @@ export default function DirectCostsSettingsFields({
               </button>
             </div>
           )}
-          {isSysAdmin && typeof renderCellRef === "function" ? renderCellRef("KeyInfo!D12") : null}
         </div>
       )}
     </div>

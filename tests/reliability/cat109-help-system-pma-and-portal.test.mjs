@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CLIENT_SETTINGS_SEARCH_INDEX } from "../../config/clientSettingsSearchIndex.js";
+import { MASTER_SHEET_SETTING_NOTES } from "../../config/masterSheetSettingNotes.js";
+import { INVOICE_SYNC_RULE_CATALOG, EXPENSE_SYNC_RULE_CATALOG } from "../../utils/crmSyncPermissions.js";
 import {
   PMA_HELP_CATEGORIES,
   PMA_SETTING_HELP,
@@ -258,4 +260,100 @@ test("Cat109.7: HelpDrawer mobile portrait bottom-sheet, safe-area insets, and u
   assert.ok(src.includes(">\n                Close\n              </button>"), "HelpDrawer must render mobile portrait footer Close button");
   assert.ok(src.includes('WebkitOverflowScrolling: "touch"'), "HelpDrawer body must enable touch momentum scrolling");
   assert.ok(src.includes('overscrollBehavior: "contain"'), "HelpDrawer body must contain overscroll");
+});
+
+test("Cat109.8: Client Settings screen moves all spreadsheet cell refs into admin-only help notes", () => {
+  const stripJsComments = (code) =>
+    code
+      .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+
+  const uiFiles = [
+    "components/ClientSettingsView.jsx",
+    "components/setup/ClientSettingsTabsSection.jsx",
+    "components/setup/DirectCostsSettingsFields.jsx",
+  ];
+  const forbiddenInlineRefRe =
+    /\b(?:showCellRefs(?!=\{false\})|renderCellRef)\b|Show cell refs|KeyInfo!|DataChgAlert!|CRMList!|InvAppList!|Outgoings!A112|DataFromCRM!|CZ4:DL|DU4:EG|\(DD2\)|\(DH2\)|\(DF2\)|\(EE2\)/;
+
+  for (const rel of uiFiles) {
+    const raw = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    const stripped = stripJsComments(raw);
+    const match = stripped.match(forbiddenInlineRefRe);
+    assert.equal(
+      match,
+      null,
+      `Found inline spreadsheet cell reference or toggle "${match?.[0]}" in ${rel}`
+    );
+  }
+
+  const tabsSrc = fs.readFileSync(path.join(ROOT, "components/setup/ClientSettingsTabsSection.jsx"), "utf8");
+  assert.match(tabsSrc, /<AutomationSettingsPanel[\s\S]*?showCellRefs=\{false\}/);
+  assert.match(tabsSrc, /<InvoiceNumberFormattingControl[\s\S]*?showCellRef=\{false\}/);
+
+  const invFmtSrc = fs.readFileSync(path.join(ROOT, "components/setup/InvoiceNumberFormattingControl.jsx"), "utf8");
+  assert.doesNotMatch(invFmtSrc, /!showCellRef\s*\?\s*"\s*\(InvAppList!F1\)"/);
+
+  // Every renderAdminNote/noteKey wired in Client Settings tabs, DirectCostsSettingsFields, and sync catalogs exists in PMA_SETTING_HELP
+  const helpKeys = new Set(Object.keys(PMA_SETTING_HELP));
+  const dcSrc = fs.readFileSync(path.join(ROOT, "components/setup/DirectCostsSettingsFields.jsx"), "utf8");
+  for (const src of [tabsSrc, dcSrc]) {
+    for (const m of src.matchAll(/renderAdminNote\s*\(\s*["']([^"']+)["']/g)) {
+      assert.ok(helpKeys.has(m[1]), `renderAdminNote key "${m[1]}" missing from PMA_SETTING_HELP`);
+    }
+    for (const m of src.matchAll(/noteKey:\s*["']([^"']+)["']/g)) {
+      assert.ok(helpKeys.has(m[1]), `noteKey "${m[1]}" missing from PMA_SETTING_HELP`);
+    }
+  }
+  for (const row of [...INVOICE_SYNC_RULE_CATALOG, ...EXPENSE_SYNC_RULE_CATALOG]) {
+    if (row.noteKey) {
+      assert.ok(helpKeys.has(row.noteKey), `Sync rule catalog noteKey "${row.noteKey}" missing from PMA_SETTING_HELP`);
+    }
+  }
+
+  // All moved spreadsheet cell references exist inside server-only MASTER_SHEET_SETTING_NOTES
+  const allNotesText = JSON.stringify(MASTER_SHEET_SETTING_NOTES);
+  const requiredCellRefs = [
+    "KeyInfo!B2",
+    "KeyInfo!B17",
+    "KeyInfo!B6",
+    "KeyInfo!B8",
+    "KeyInfo!D8",
+    "KeyInfo!D11",
+    "KeyInfo!D12",
+    "KeyInfo!Q4",
+    "KeyInfo!X11",
+    "KeyInfo!X33:X35",
+    "DataChgAlert!Y2",
+    "KeyInfo!A120:B140",
+    "KeyInfo!H12:I21",
+    "KeyInfo!H23:I28",
+    "InvAppList!F1",
+    "KeyInfo!AT4:AT22",
+    "KeyInfo!AT24:AT40",
+    "KeyInfo!BA2:BA17",
+    "KeyInfo!BG2:BG",
+    "DataFromCRM!A1:ZZ",
+    "CRMList!AB2:AN3",
+    "CRMList!CZ4:DL",
+    "CRMList!DD2",
+    "CRMList!DU4:EG",
+    "KeyInfo!L32:N75",
+    "KeyInfo!F15",
+    "DataChgAlert!B32",
+    "DataChgAlert!B39",
+    "DataChgAlert!B42",
+    "DataChgAlert!B111",
+    "DataChgAlert!B116",
+    "DataChgAlert!A59:C79",
+    "KeyInfo!B143",
+    "KeyInfo!B148",
+  ];
+  for (const ref of requiredCellRefs) {
+    assert.ok(
+      allNotesText.includes(ref),
+      `Expected MASTER_SHEET_SETTING_NOTES to contain moved cell reference "${ref}"`
+    );
+  }
 });

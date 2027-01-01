@@ -120,7 +120,7 @@ export default function AutomationSettingsPanel({
   automation = /** @type {any} */ ({}),
   onUpdateAutomation,
   isAdmin = false,
-  showCellRefs = true,
+  showCellRefs = false,
   showHeader = true,
   isSetupMode = false,
   highlightedSettingId = "",

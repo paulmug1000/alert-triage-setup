@@ -39,7 +39,7 @@ export default function HelpTooltip({
   const resolvedOptions = Array.isArray(options) ? options : registryEntry?.options || null;
   const resolvedArticleId = articleId || registryEntry?.articleId || "";
 
-  let resolvedTechNotes = Array.isArray(technicalNotes) ? technicalNotes : null;
+  let resolvedTechNotes = Array.isArray(technicalNotes) && technicalNotes.length > 0 ? technicalNotes : null;
   if (!resolvedTechNotes && scope === "pma" && effectiveIsAdmin) {
     const noteKey = registryEntry?.legacyNoteKey || helpKey;
     if (noteKey) {

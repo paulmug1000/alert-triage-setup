@@ -241,7 +241,9 @@ test("Cat76 Wave5: PMA UI contracts (Budget, Expenses, Retainers, Outgoings), Ru
   assert.match(outModalSrc, /\(sheetRow \|\| outgoingItemUuid\)/);
 
   const csViewSrc = readModuleFamilySource(REPO_ROOT, "components/ClientSettingsView.jsx");
-  assert.match(csViewSrc, /effectiveIsAdmin && showCellRefs && \(\s*<span[\s\S]*?CZ4:DL/);
+  assert.doesNotMatch(csViewSrc, /CZ4:DL/);
+  const notesSrc = fs.readFileSync(path.join(REPO_ROOT, "config/masterSheetSettingNotes.js"), "utf8");
+  assert.match(notesSrc, /CZ4:DL/);
   assert.match(csViewSrc, /appGlobals\?\.invalidateCachedClientData/);
   assert.match(csViewSrc, /sanitizeSpreadsheetTerms/);
 

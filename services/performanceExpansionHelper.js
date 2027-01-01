@@ -13,6 +13,7 @@ import {
   resolveJobDirectCostBreakdownForMonth_,
 } from "./deepDiveHelper.js";
 import { isEmployeeCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
+import { resolveNbMonthlyDualDirectCosts, resolveScenarioDualFlags } from "../utils/scenarioDualDirectCostsHelper.js";
 import {
   COMMISSION_PHASING_TOOLTIP,
   foldCommissionExpenseScope,
@@ -376,31 +377,23 @@ function getEffectiveClientConfig(keyData, isIncomeMode = false) {
   return { effectiveIncomeMode, directCostsMode, effectiveSplitEnabled, revenueSpreadMethod, ccySep, tenantVatRate };
 }
 
-function getNbDirectCostsForMonth(currDate, fallbackYearIdx, fallbackColIdx, keyData, isIncomeMode, isScenarioView, scenariosConfig) {
-  if (isIncomeMode || !keyData?.nbtofind?.directCosts) return 0;
-  let foundY = fallbackYearIdx;
-  let foundC = fallbackColIdx;
+function getNbDirectCostsForMonth(currDate, fallbackYearIdx, fallbackColIdx, keyData, isIncomeMode, isScenarioView, scenariosConfig, bucket = "all") {
+  if ((isIncomeMode && bucket !== "contractor") || !keyData?.nbtofind?.directCosts) return 0;
+  let foundY = fallbackYearIdx, foundC = fallbackColIdx;
   const hdrSource = keyData.nbtofind?.headers || keyData.outgoings?.headers;
   if (hdrSource) {
     for (const y of getSortedYearNums_(hdrSource)) {
       const hdrs = hdrSource[y] || [];
       for (let c = 0; c < hdrs.length; c++) {
         const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
-        if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) {
-          foundY = y;
-          foundC = c;
-          break;
-        }
+        if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) { foundY = y; foundC = c; break; }
       }
     }
   }
-  if (isScenarioView && scenariosConfig?.adjs?.nbChecked && scenariosConfig.adjs.nbChecked[foundC] === false) {
-    return 0;
-  }
+  if (isScenarioView && scenariosConfig?.adjs?.nbChecked && scenariosConfig.adjs.nbChecked[foundC] === false) return 0;
   const cfg = getEffectiveClientConfig(keyData, isIncomeMode);
-  const ccySep = cfg.ccySep;
-  const dcArr = keyData.nbtofind.directCosts[foundY] || keyData.nbtofind.directCosts[`y${foundY}`] || [];
-  return round2(parseMoney(dcArr[foundC] || 0, ccySep));
+  const d = resolveNbMonthlyDualDirectCosts(keyData.nbtofind, foundY, foundC, resolveScenarioDualFlags(scenariosConfig, keyData, !isIncomeMode), cfg.ccySep);
+  return round2(bucket === "contractor" ? d.contrNbDc : bucket === "passthrough" ? d.ptNbDc : d.totalNbDc);
 }
 
 function appendMonthlyAdjustmentNodes({
@@ -1328,9 +1321,7 @@ function buildExpenseCategoryAndSupplierNodes({
   if (isScenarioView && scenariosConfig?.scenarioMeta) {
     const sm = scenariosConfig.scenarioMeta;
     if (includeAllDelivery) {
-      manualAdjValues = Array.from({ length: monthCount }, (_, m) =>
-        (Number(sm.adjDelExp?.[m]) || 0) + (Number(sm.adjNonDelExp?.[m]) || 0)
-      );
+      manualAdjValues = Array.from({ length: monthCount }, (_, m) => (Number(sm.adjDelExp?.[m]) || 0) + (Number(sm.adjNonDelExp?.[m]) || 0) + (Number(sm.adjPassthrough?.[m]) || 0));
     } else {
       const arr = isDel ? sm.adjDelExp : sm.adjNonDelExp;
       if (Array.isArray(arr)) {
@@ -1339,32 +1330,17 @@ function buildExpenseCategoryAndSupplierNodes({
     }
   }
 
-  // In no-GP mode, Pass-through direct costs may also sit inside Other expenses
-  if (includeAllDelivery && !isIncomeMode && directCostsMode !== "Contractors") {
-    const allJobs = keyData?.jobs?.all || [
-      ...(keyData?.jobs?.confirmed || []),
-      ...(keyData?.jobs?.pipeline || []),
-    ];
+  const dualFlagsEx = resolveScenarioDualFlags(scenariosConfig, keyData, !isIncomeMode);
+  if (includeAllDelivery && !isIncomeMode && dualFlagsEx.usePt) {
+    const allJobs = keyData?.jobs?.all || [...(keyData?.jobs?.confirmed || []), ...(keyData?.jobs?.pipeline || [])];
     const cfgEx = getEffectiveClientConfig(keyData, false);
     const effSpreadEx = scenariosConfig?.revenueSpreadMethod || cfgEx.revenueSpreadMethod;
-    const dcMonthly = new Array(monthCount).fill(0);
-    for (let m = 0; m < monthCount; m++) {
-      const items = DeepDiveEngine.getJobsForMonth(
-        allJobs,
-        monthDates[m],
-        "dirCosts",
-        false,
-        isScenarioView,
-        scenariosConfig,
-        cfgEx.effectiveSplitEnabled,
-        effSpreadEx,
-        cfgEx.ccySep
-      );
-      dcMonthly[m] = round2(
-        items.reduce((s, x) => s + (Number(x.amount) || 0), 0) +
-          getNbDirectCostsForMonth(monthDates[m], yearIdx, m, keyData, false, isScenarioView, scenariosConfig)
-      );
-    }
+    const dcMonthly = monthDates.map((md, m) =>
+      round2(
+        DeepDiveEngine.getJobsForMonth(allJobs, md, dualFlagsEx.isWave10 ? "passthroughCosts" : "dirCosts", false, isScenarioView, scenariosConfig, cfgEx.effectiveSplitEnabled, effSpreadEx, cfgEx.ccySep).reduce((s, x) => s + (Number(x.amount) || 0), 0) +
+          getNbDirectCostsForMonth(md, yearIdx, m, keyData, false, isScenarioView, scenariosConfig, dualFlagsEx.isWave10 ? "passthrough" : "all")
+      )
+    );
     if (hasNonZero(dcMonthly)) {
       nodes.push({
         key: `${prefix}:dirCostsIncluded`,
@@ -1607,28 +1583,16 @@ function buildStaffNodes({
     }
   });
 
-  if ((isDel || includeBoth) && !isIncomeMode && directCostsMode === "Contractors") {
-    const allJobs = keyData?.jobs?.all || [
-      ...(keyData?.jobs?.confirmed || []),
-      ...(keyData?.jobs?.pipeline || []),
-    ];
+  const dualFlagsSt = resolveScenarioDualFlags(scenariosConfig, keyData, !isIncomeMode);
+  if ((isDel || includeBoth) && dualFlagsSt.useContr) {
+    const allJobs = keyData?.jobs?.all || [...(keyData?.jobs?.confirmed || []), ...(keyData?.jobs?.pipeline || [])];
     const cfgDc = getEffectiveClientConfig(keyData, false);
     const effSpreadDc = scenariosConfig?.revenueSpreadMethod || cfgDc.revenueSpreadMethod;
     const dcJobMap = new Map();
     const nbDcMonthly = new Array(monthCount).fill(0);
     for (let m = 0; m < monthCount; m++) {
       const currDate = monthDates[m];
-      const dcItems = DeepDiveEngine.getJobsForMonth(
-        allJobs,
-        currDate,
-        "dirCosts",
-        false,
-        isScenarioView,
-        scenariosConfig,
-        cfgDc.effectiveSplitEnabled,
-        effSpreadDc,
-        cfgDc.ccySep
-      );
+      const dcItems = DeepDiveEngine.getJobsForMonth(allJobs, currDate, "contractorCosts", isIncomeMode, isScenarioView, scenariosConfig, cfgDc.effectiveSplitEnabled, effSpreadDc, cfgDc.ccySep);
       for (const j of dcItems) {
         const jobLabel = j.client ? `${j.client} – ${j.name}` : j.name;
         const breakdown = resolveJobDirectCostBreakdownForMonth_(j, currDate, Number(j.amount) || 0, false);
@@ -1649,7 +1613,7 @@ function buildStaffNodes({
           rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(b.amount) || 0));
         }
       }
-      nbDcMonthly[m] = getNbDirectCostsForMonth(currDate, yearIdx, m, keyData, false, isScenarioView, scenariosConfig);
+      nbDcMonthly[m] = getNbDirectCostsForMonth(currDate, yearIdx, m, keyData, isIncomeMode, isScenarioView, scenariosConfig, "contractor");
     }
     let dcIdx = 0;
     dcJobMap.forEach((rec) => {
@@ -2100,49 +2064,17 @@ export function buildPerformanceExpansionNodes({
   }
 
   if (expType === "dirCosts") {
+    const dualFlagsDc = resolveScenarioDualFlags(scenariosConfig, keyData, !cfg.effectiveIncomeMode);
     const monthlyJobLists = monthDates.map((d) =>
-      DeepDiveEngine.getJobsForMonth(
-        allJobs,
-        d,
-        "dirCosts",
-        cfg.effectiveIncomeMode,
-        isScenarioView,
-        scenariosConfig,
-        cfg.effectiveSplitEnabled,
-        effectiveSpreadMethod,
-        ccySep
-      )
+      DeepDiveEngine.getJobsForMonth(allJobs, d, dualFlagsDc.isWave10 ? "passthroughCosts" : "dirCosts", cfg.effectiveIncomeMode, isScenarioView, scenariosConfig, cfg.effectiveSplitEnabled, effectiveSpreadMethod, ccySep)
     );
     const nbDcArr = monthDates.map((d, m) =>
-      getNbDirectCostsForMonth(d, yearIdx, m, keyData, cfg.effectiveIncomeMode, isScenarioView, scenariosConfig)
+      getNbDirectCostsForMonth(d, yearIdx, m, keyData, cfg.effectiveIncomeMode, isScenarioView, scenariosConfig, dualFlagsDc.isWave10 ? "passthrough" : "all")
     );
-    const extraJobSeries = hasNonZero(nbDcArr)
-      ? [{
-          key: `${prefix}:nbDirCosts`,
-          label: "New business to find",
-          subLabel: effectiveDcMode === "Pass-through" ? "Pass-through costs" : "Direct costs",
-          monthlyValues: nbDcArr,
-          totalValue: round2(sumArr(nbDcArr)),
-        }]
-      : [];
-    const nodes = buildGroupedJobNodes({
-      prefix: `${prefix}:${resolvedGroupBy}`,
-      monthCount,
-      monthlyJobLists,
-      groupBy: resolvedGroupBy,
-      configuredProductLines: configuredPls,
-      extraJobSeries,
-      isPipelineMixed: true,
-    });
-    appendMonthlyAdjustmentNodes({
-      nodes,
-      prefix,
-      monthCount,
-      parentMonthlyValues,
-      parentTotalValue,
-      isScenarioView,
-      hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta),
-    });
+    const extraJobSeries = hasNonZero(nbDcArr) ? [{ key: `${prefix}:nbDirCosts`, label: "New business to find", subLabel: (dualFlagsDc.isWave10 || effectiveDcMode === "Pass-through") ? "Pass-through costs" : "Direct costs", monthlyValues: nbDcArr, totalValue: round2(sumArr(nbDcArr)) }] : [];
+    const nodes = buildGroupedJobNodes({ prefix: `${prefix}:${resolvedGroupBy}`, monthCount, monthlyJobLists, groupBy: resolvedGroupBy, configuredProductLines: configuredPls, extraJobSeries, isPipelineMixed: true });
+    const manualPtAdj = isScenarioView && Array.isArray(scenariosConfig?.scenarioMeta?.adjPassthrough) ? scenariosConfig.scenarioMeta.adjPassthrough.slice(0, monthCount).map((v) => Number(v) || 0) : null;
+    appendMonthlyAdjustmentNodes({ nodes, prefix, monthCount, parentMonthlyValues, parentTotalValue, manualAdjValues: manualPtAdj, isScenarioView, hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta) });
     return nodes;
   }
 

@@ -32,13 +32,13 @@ export const WAVE10_JOB_COL_HEADERS = Object.freeze({
 export function isWave10GrossAutoColKFormula(formulaStr) {
   if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) return false;
   const s = formulaStr.trim().replace(/\s+/g, "").toLowerCase();
-  return /^=if\(\$?ag\$?\d+="",\s*"",\s*\$?ag\$?\d+\*keyinfo!\$?d\$?12\)$/.test(s);
+  return /^=if\(\$?ag\$?\d+="",\s*"",\s*(?:max\(0,\$?ag\$?\d+-n\(\$?q\$?\d+\)\)|\$?ag\$?\d+)\*keyinfo!\$?d\$?12\)$/.test(s);
 }
 
 export function isWave10GrossEquivColNFormula(formulaStr) {
   if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) return false;
   const s = formulaStr.trim().replace(/\s+/g, "").toLowerCase();
-  return /^=if\(or\(\$?ag\$?\d+="",keyinfo!\$?d\$?12=0\),"",\$?ag\$?\d+\*keyinfo!\$?d\$?12\)$/.test(s);
+  return /^=if\(or\(\$?ag\$?\d+="",keyinfo!\$?d\$?12=0\),"",(?:max\(0,\$?ag\$?\d+-n\(\$?q\$?\d+\)\)|\$?ag\$?\d+)\*keyinfo!\$?d\$?12\)$/.test(s);
 }
 
 export function buildWave10JobRowFormulas(row1) {

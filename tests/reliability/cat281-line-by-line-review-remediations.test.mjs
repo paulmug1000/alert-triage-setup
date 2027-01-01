@@ -7,6 +7,10 @@ import {
   isOverridableJobCostingDefaultFormula_,
   isJobCostingFormulaColumnFormula_,
 } from "../../services/formulaOverrideHelper.js";
+import {
+  isWave10GrossAutoColKFormula,
+  isWave10GrossEquivColNFormula,
+} from "../../services/sheetBridge/wave10SheetFormulas.js";
 import { valuesAreDifferent_ } from "../../services/nativeCrmAutomatorService.js";
 import { consolidateSingletonAlertCandidates } from "../../services/relationalAlertsIdentityService.js";
 import {
@@ -102,6 +106,16 @@ test("Cat281.2 — formulaOverrideHelper accepts both N(Q) and clamped MAX(0,N(Q
   assert.equal(isJobCostingFormulaColumnFormula_("N", nLegacy, "Confirmed"), true);
   assert.equal(isJobCostingFormulaColumnFormula_("N", nClamped, "Confirmed"), true);
   assert.equal(isOverridableJobCostingDefaultFormula_("Confirmed", 10, "=BY5+10", true), false);
+
+  assert.equal(isWave10GrossAutoColKFormula('=IF(AG5="","",AG5*KeyInfo!$D$12)'), true);
+  assert.equal(isWave10GrossAutoColKFormula(kLegacy), true);
+  assert.equal(isWave10GrossAutoColKFormula(kClamped), false);
+  assert.equal(isWave10GrossAutoColKFormula("=BY5"), false);
+
+  assert.equal(isWave10GrossEquivColNFormula('=IF(OR(AG5="",KeyInfo!$D$12=0),"",AG5*KeyInfo!$D$12)'), true);
+  assert.equal(isWave10GrossEquivColNFormula(nLegacy), true);
+  assert.equal(isWave10GrossEquivColNFormula(nClamped), false);
+  assert.equal(isWave10GrossEquivColNFormula("=BY5"), false);
 });
 
 test("Cat281.3 — valuesAreDifferent_ distinguishes serial-date mode vs numericOnly mode", () => {

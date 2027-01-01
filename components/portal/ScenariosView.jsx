@@ -14,6 +14,7 @@ import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
+import { resolveScenarioDualFlags, buildScenarioManualAdjRows, formatScenarioJobDualTooltip } from "../../utils/scenarioDualDirectCostsHelper";
 import { isNoEndDateSentinel, downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { toast } from "../../utils/toastManager";
@@ -136,6 +137,7 @@ export default function ScenariosView({
     nbChecked: new Array(12).fill(true),
     rev: new Array(12).fill(0),
     delStaff: new Array(12).fill(0),
+    passthrough: new Array(12).fill(0),
     delExp: new Array(12).fill(0),
     nonDelStaff: new Array(12).fill(0),
     nonDelExp: new Array(12).fill(0),
@@ -144,6 +146,7 @@ export default function ScenariosView({
   const createEmptyRawInputs = () => ({
     rev: new Array(12).fill(undefined),
     delStaff: new Array(12).fill(undefined),
+    passthrough: new Array(12).fill(undefined),
     delExp: new Array(12).fill(undefined),
     nonDelStaff: new Array(12).fill(undefined),
     nonDelExp: new Array(12).fill(undefined),
@@ -893,6 +896,10 @@ export default function ScenariosView({
         nbtofind: keyData?.nbtofind,
         mode: performanceData?.mode || keyData?.outgoingsMeta?.mode,
         directCostsMode,
+        isDualDirectCostsV2: Boolean(keyData?.isDualDirectCostsV2 ?? keyData?.formOptions?.isDualDirectCostsV2 ?? keyData?.customisation?.wave10DirectCostsActive),
+        useDirectContractorCosts: keyData?.useDirectContractorCosts ?? keyData?.formOptions?.useDirectContractorCosts ?? keyData?.customisation?.useDirectContractorCosts,
+        useDirectPassthroughCosts: keyData?.useDirectPassthroughCosts ?? keyData?.formOptions?.useDirectPassthroughCosts ?? keyData?.customisation?.useDirectPassthroughCosts,
+        jobCostingPct: keyData?.jobCostingPct ?? keyData?.formOptions?.jobCostingPct ?? keyData?.customisation?.jobCostingPct,
         profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
         profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
         splitEnabled: keyData?.splitEnabled,
@@ -911,7 +918,7 @@ export default function ScenariosView({
       }
     });
     return out;
-  }, [years, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
+  }, [years, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, keyData?.isDualDirectCostsV2, keyData?.useDirectContractorCosts, keyData?.useDirectPassthroughCosts, keyData?.jobCostingPct, keyData?.formOptions?.isDualDirectCostsV2, keyData?.formOptions?.useDirectContractorCosts, keyData?.formOptions?.useDirectPassthroughCosts, keyData?.formOptions?.jobCostingPct, keyData?.customisation?.useDirectContractorCosts, keyData?.customisation?.useDirectPassthroughCosts, keyData?.customisation?.wave10DirectCostsActive, keyData?.customisation?.jobCostingPct, revenueSpreadMethod, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
 
   const mutatedYearData = useMemo(() => {
     if (!activeYear?.rows) return null;
@@ -990,6 +997,7 @@ export default function ScenariosView({
     const adjSum = [
       ...(adjs?.rev || []),
       ...(adjs?.delStaff || []),
+      ...(adjs?.passthrough || []),
       ...(adjs?.delExp || []),
       ...(adjs?.nonDelStaff || []),
       ...(adjs?.nonDelExp || []),
@@ -1505,6 +1513,7 @@ export default function ScenariosView({
     revenueOrIncomeMode: isIncomeMode ? "Income" : "Revenue",
     hasLegacyNonZeroJobDc: sortedPipelineJobs.some((j) => Math.abs(parseMoney(j?.directCosts ?? j?.dcNum, thousandsSeparator) || 0) > 0.005),
   });
+  const scenDualFlags = resolveScenarioDualFlags({ ...scenariosConfig, adjs: manualAdjs, recurringAdjustments }, keyData, !isIncomeMode);
   return (
     <div
       data-show-kpis={showKpis ? undefined : "false"}
@@ -2779,25 +2788,7 @@ export default function ScenariosView({
                     )}
 
                     {/* Monthly Scenario Adjustment Inputs */}
-                    {(() => {
-                      const hasDelManual =
-                        manualAdjs.delStaff.some((v) => Math.abs(Number(v) || 0) >= 0.001) ||
-                        manualAdjs.delExp.some((v) => Math.abs(Number(v) || 0) >= 0.001);
-                      const useCompactNoGpRows = isNoGrossProfitMode && !hasDelManual;
-                      const manualAdjRows = useCompactNoGpRows
-                        ? [
-                            { key: "rev", label: isIncomeMode ? "Addl. income" : "Addl. revenue", hasBottomBorder: true },
-                            ...(!isSenior ? [{ key: "nonDelStaff", label: "Addl. staff costs", hasBottomBorder: true }] : []),
-                            { key: "nonDelExp", label: "Addl. other expenses", hasBottomBorder: false },
-                          ]
-                        : [
-                            { key: "rev", label: isIncomeMode ? "Addl. income" : "Addl. revenue", hasBottomBorder: true },
-                            ...(!isSenior ? [{ key: "delStaff", label: "Addl. delivery staff costs", hasBottomBorder: true }] : []),
-                            { key: "delExp", label: "Addl. delivery expenses", hasBottomBorder: true },
-                            ...(!isSenior ? [{ key: "nonDelStaff", label: "Addl. non-delivery staff costs", hasBottomBorder: true }] : []),
-                            { key: "nonDelExp", label: "Addl. non-delivery expenses", hasBottomBorder: false },
-                          ];
-                      return manualAdjRows.map((adjRow) => (
+                    {buildScenarioManualAdjRows({ isIncomeMode, isNoGrossProfitMode, isSenior, showAddlPassthroughRow: scenDualFlags.showAddlPassthroughRow, manualAdjs }).map((adjRow) => (
                       <tr
                         key={adjRow.key}
                         style={{
@@ -2867,8 +2858,7 @@ export default function ScenariosView({
                           {formatMoney(manualAdjs[adjRow.key].reduce((a, b) => a + b, 0))}
                         </td>
                       </tr>
-                    ));
-                    })()}
+                    ))}
                   </>
                 )}
               </tbody>
@@ -3251,7 +3241,7 @@ export default function ScenariosView({
 
                       {/* Direct Costs */}
                       {scenDcUi.showJobDirectCosts && (
-                        <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#0f172a" }}>
+                        <td title={formatScenarioJobDualTooltip(job, formatMoney, thousandsSeparator, scenDcUi.hasBoth, scenDualFlags)} style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#0f172a" }}>
                           {formatMoney(job.directCosts || job.dcNum, 2)}
                         </td>
                       )}
@@ -3362,7 +3352,7 @@ export default function ScenariosView({
                         {formatDateDisplay(job.startDate)} – {formatDateDisplay(job.endDate)}
                       </span>
                       {dcNum > 0.005 && (
-                        <span>· Costs {formatMoney(dcNum, 0)}</span>
+                        <span title={formatScenarioJobDualTooltip(job, formatMoney, thousandsSeparator, scenDcUi.hasBoth, scenDualFlags)}>· Costs {formatMoney(dcNum, 0)}</span>
                       )}
                     </div>
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
@@ -3410,6 +3400,8 @@ export default function ScenariosView({
           isScenarioDataReady={isScenarioDataReady}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
+          showAddlPassthroughRow={scenDualFlags.showAddlPassthroughRow}
+          isIncomeMode={isIncomeMode}
         />
       )}
 

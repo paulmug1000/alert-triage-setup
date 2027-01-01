@@ -1036,3 +1036,77 @@ test("Cat237.14 — Proactive checks prefer typed SQL direct_costs over stale Wa
   const { confirmedJobs: preciseJobs } = getProactiveEntitiesFromBundle(preciseBundle);
   assert.equal(preciseJobs[0].directCostsRaw, 2545.454555, "Matching raw_scalars float precision at 2dp must be preserved");
 });
+
+test("Cat237.16 — Scenario Planner dual direct costs flags, Addl. pass-through row, Row 12 unhide & Senior persistence", async () => {
+  const {
+    resolveScenarioDualFlags,
+    buildScenarioManualAdjRows,
+    formatScenarioJobDualTooltip,
+  } = await import("../../utils/scenarioDualDirectCostsHelper.js");
+  const { mutateFYDataForScenarios } = await import("../../services/deepDiveBuilderAndScenariosHelper.js");
+  const { sanitizeScenarioConfigInput } = await import("../../services/portalScenariosService.js");
+  const { buildScenarioSnapshot } = await import("../../utils/pulseNotesKeys.js");
+
+  const mkFlags = (mode, contr, pt, adjs = undefined, recurringAdjustments = undefined) =>
+    resolveScenarioDualFlags({ mode, isDualDirectCostsV2: true, useDirectContractorCosts: contr, useDirectPassthroughCosts: pt, adjs, recurringAdjustments });
+
+  assert.equal(mkFlags("Revenue", "No", "No").showAddlPassthroughRow, false);
+  assert.equal(mkFlags("Revenue", "Yes", "No").showAddlPassthroughRow, false);
+  assert.equal(mkFlags("Revenue", "No", "Yes").showAddlPassthroughRow, true);
+  assert.equal(mkFlags("Revenue", "Yes", "Yes").showAddlPassthroughRow, true);
+  assert.equal(mkFlags("Income", "No", "Yes").showAddlPassthroughRow, false);
+  assert.equal(mkFlags("Income", "Yes", "Yes").showAddlPassthroughRow, false);
+  assert.equal(mkFlags("Revenue", "No", "No", { passthrough: [100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }).showAddlPassthroughRow, true);
+
+  const gpRows = buildScenarioManualAdjRows({ isIncomeMode: false, isNoGrossProfitMode: false, isSenior: false, showAddlPassthroughRow: true, manualAdjs: { delStaff: [], delExp: [], passthrough: [] } });
+  assert.deepEqual(gpRows.map((r) => r.key), ["rev", "delStaff", "passthrough", "delExp", "nonDelStaff", "nonDelExp"]);
+
+  const hiddenPtYear = {
+    fyLabel: "FY27",
+    headerMonths: ["Jan 27", "Feb 27", "Mar 27", "Apr 27", "May 27", "Jun 27", "Jul 27", "Aug 27", "Sep 27", "Oct 27", "Nov 27", "Dec 27"],
+    statusValues: Array(12).fill("Forecast"),
+    rows: Array.from({ length: 35 }, (_, i) => ({
+      label: i === 3 ? "Confirmed revenue" : i === 4 ? "Pipeline revenue" : i === 5 ? "New business to find" : i === 8 ? "Total revenue" : i === 11 ? "Staff costs - delivery" : i === 12 ? "Hide" : i === 13 ? "Other expenses - delivery" : i === 15 ? "Total costs of sale" : i === 17 ? "Gross profit" : i === 22 ? "Staff costs - non-delivery" : i === 23 ? "Other expenses - non-delivery" : i === 25 ? "Total overheads" : i === 29 ? "Operating profit" : "Hide",
+      monthlyValues: Array(12).fill(i === 3 || i === 8 || i === 17 || i === 29 ? "£10,000" : "£0"),
+      monthlyMath: Array(12).fill(i === 3 || i === 8 || i === 17 || i === 29 ? 10000 : 0),
+      totalVal: i === 3 || i === 8 || i === 17 || i === 29 ? "£120,000" : "£0",
+      totalMath: i === 3 || i === 8 || i === 17 || i === 29 ? 120000 : 0,
+    })),
+  };
+  const mut = mutateFYDataForScenarios(hiddenPtYear, {
+    yearIndex: 1,
+    mode: "Revenue",
+    isDualDirectCostsV2: true,
+    useDirectContractorCosts: "Yes",
+    useDirectPassthroughCosts: "Yes",
+    adjs: { nbChecked: Array(12).fill(true), rev: Array(12).fill(0), delStaff: Array(12).fill(0), passthrough: [1500, ...Array(11).fill(0)], delExp: Array(12).fill(0), nonDelStaff: Array(12).fill(0), nonDelExp: Array(12).fill(0) },
+    jobs: [],
+    outgoingsMeta: { mode: "Revenue", salariesDel: [Array(12).fill(0)], salariesNonDel: [Array(12).fill(0)], directCostsAsContractors: [Array(12).fill(0)] },
+  });
+  assert.equal(mut.rows[12].label, "Direct pass-through costs");
+  assert.equal(mut.rows[12].monthlyMath[0], 1500);
+  assert.equal(mut.rows[15].monthlyMath[0], 1500);
+  assert.equal(mut.rows[17].monthlyMath[0], 8500);
+  assert.equal(mut.rows[29].monthlyMath[0], 8500);
+
+  const sanitized = sanitizeScenarioConfigInput({
+    adjsByYear: { 1: { nbChecked: Array(12).fill(true), passthrough: [250, ...Array(11).fill(0)] } },
+    recurringAdjustments: [{ id: "r1", label: "Extra media", category: "passthrough", monthlyAmount: 500, startYm: "2027-01", endYm: "2027-03" }],
+  });
+  assert.equal(sanitized.adjsByYear["1"].passthrough[0], 250);
+  assert.equal(sanitized.recurringAdjustments[0].category, "passthrough");
+
+  const snap = buildScenarioSnapshot({
+    adjs: { passthrough: [250, ...Array(11).fill(0)], nbChecked: Array(12).fill(true) },
+    headerMonths: hiddenPtYear.headerMonths,
+  });
+  assert.ok(snap.adjustments.some((a) => a.category === "Pass-through costs" && a.amount === 250));
+
+  const tip = formatScenarioJobDualTooltip(
+    { isDualDirectCostsV2: true, useDirectContractorCosts: true, useDirectPassthroughCosts: true, contractorCosts: "4000", externalCosts: "2000", directCosts: "6000" },
+    (n) => `£${n}`,
+    ",",
+    true
+  );
+  assert.equal(tip, "Contractor costs: £4000 · Pass-through costs: £2000");
+});

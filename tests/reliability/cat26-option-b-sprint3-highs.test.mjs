@@ -187,8 +187,14 @@ test("FE-P-H1 & FE-P-H3 (Budget & Variance views): pass isSenior, display '—' 
   assert.ok(!budVar.includes("r.varPounds") && !budVar.includes("r.varPct") && !budVar.includes("r.actSum") && !budVar.includes("r.budSum"), "Broken CSV row property reads removed");
 
   const scenarios = readRel("components/portal/ScenariosView.jsx");
+  const scenDualHelper = readRel("utils/scenarioDualDirectCostsHelper.js");
   assert.ok(scenarios.includes("isSenior: Boolean(isSenior)"), "ScenariosView forwards isSenior to mutateFYDataForScenarios");
-  assert.ok(scenarios.includes("!isSenior ? [{ key: \"delStaff\"") && scenarios.includes("!isSenior ? [{ key: \"nonDelStaff\""), "ScenariosView hides staff adjustment inputs for Senior");
+  assert.ok(
+    scenarios.includes("buildScenarioManualAdjRows(") &&
+      scenDualHelper.includes('!isSenior ? [{ key: "delStaff"') &&
+      scenDualHelper.includes('!isSenior ? [{ key: "nonDelStaff"'),
+    "ScenariosView hides staff adjustment inputs for Senior"
+  );
 });
 
 test("FE-P-H2, FE-P-H4, FE-P-H5: ContractorExpenseModal locks, PortalJobsView rollback, and EU currency parsing", () => {

@@ -763,6 +763,8 @@ export async function buildPortalKeyDataPayload({
           directCosts: { 1: nbDcY1, 2: nbDcY2, 3: nbDcY3 },
           monthlyDirectCosts: nbCurrentYear === 2 ? nbDcY2 : (nbCurrentYear === 3 ? nbDcY3 : nbDcY1),
           totalDirectCosts: { 1: sumNbArr(nbDcY1), 2: sumNbArr(nbDcY2), 3: sumNbArr(nbDcY3) },
+          directContractorCostsPct: nbInputsBundle?.nbRecord?.direct_contractor_costs_pct ?? nbInputsBundle?.nbRecord?.field_notes?._directContractorCostsPct ?? "0%",
+          directPassthroughCostsPct: nbInputsBundle?.nbRecord?.direct_passthrough_costs_pct ?? nbInputsBundle?.nbRecord?.field_notes?._directPassthroughCostsPct ?? "0%",
         },
         clientInfo: {
           currencySymbol: nbCurrencySym,
@@ -3195,6 +3197,8 @@ export async function buildPortalKeyDataPayload({
         2: sumNB(nbDcY2),
         3: sumNB(nbDcY3),
       },
+      directContractorCostsPct: relInputsBundle?.nbRecord?.direct_contractor_costs_pct ?? relInputsBundle?.nbRecord?.field_notes?._directContractorCostsPct ?? "0%",
+      directPassthroughCostsPct: relInputsBundle?.nbRecord?.direct_passthrough_costs_pct ?? relInputsBundle?.nbRecord?.field_notes?._directPassthroughCostsPct ?? "0%",
     },
     mode,
     directCostsMode,

@@ -408,6 +408,7 @@ export function buildScenarioSnapshot({
   const categoryLabels = {
     rev: isIncomeMode ? "Income adjustment" : "Revenue adjustment",
     delStaff: "Delivery staff",
+    passthrough: "Pass-through costs",
     delExp: "Delivery expenses",
     nonDelStaff: "Non-delivery staff",
     nonDelExp: "Non-delivery expenses",

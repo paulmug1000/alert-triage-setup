@@ -394,6 +394,8 @@ export function ScenariosMultiYearPlanners({
   isScenarioDataReady = false,
   currencySymbol = "£",
   thousandsSeparator = ",",
+  showAddlPassthroughRow = false,
+  isIncomeMode = false,
 }) {
   const [openHires, setOpenHires] = useState(false);
   const [openRec, setOpenRec] = useState(false);
@@ -819,7 +821,8 @@ export function ScenariosMultiYearPlanners({
                                   onChange={(e) => upd({ category: e.target.value })}
                                   style={INPUT_STYLE}
                                 >
-                                  <option value="rev">Confirmed revenue</option>
+                                  <option value="rev">{isIncomeMode ? "Confirmed income" : "Confirmed revenue"}</option>
+                                  {(showAddlPassthroughRow || r.category === "passthrough") && <option value="passthrough">Direct pass-through costs</option>}
                                   <option value="delExp">Other expenses - delivery</option>
                                   <option value="nonDelExp">Other expenses - non-delivery</option>
                                   {!isSenior && <option value="delStaff">Staff costs - delivery</option>}
@@ -915,7 +918,8 @@ export function ScenariosMultiYearPlanners({
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Category</span>
                               <select disabled={plannerDisabled} value={r.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
-                                <option value="rev">Confirmed revenue</option>
+                                <option value="rev">{isIncomeMode ? "Confirmed income" : "Confirmed revenue"}</option>
+                                {(showAddlPassthroughRow || r.category === "passthrough") && <option value="passthrough">Direct pass-through costs</option>}
                                 <option value="delExp">Other expenses - delivery</option>
                                 <option value="nonDelExp">Other expenses - non-delivery</option>
                                 {!isSenior && <option value="delStaff">Staff costs - delivery</option>}

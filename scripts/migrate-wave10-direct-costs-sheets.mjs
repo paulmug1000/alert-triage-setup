@@ -157,10 +157,28 @@ function parseArgs(argv) {
   return opts;
 }
 
-const OLD_SEM_AUTO_K_NORM = '=if(@{job.revenue}="","",@{job.revenue}*@{keyinfo.job_costing_pct})';
+const STALE_SEM_AUTO_K_SET = new Set([
+  '=if(@{job.revenue}="","",@{job.revenue}*@{keyinfo.job_costing_pct})',
+  '=if(@{job.revenue}="","",@{job.revenue}*@{keyinfo.standard_charge_out_rate})',
+  '=if(@{job.revenue}="","",max(0,@{job.revenue}-n(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})',
+  '=if(@{job.revenue}="","",max(0,@{job.revenue}-n(@{job.jc_external_costs}))*@{keyinfo.standard_charge_out_rate})',
+]);
 const NEW_SEM_AUTO_K = '=IF(@{job.revenue}="","",MAX(0,@{job.revenue}-MAX(0,N(@{job.jc_external_costs})))*@{keyinfo.job_costing_pct})';
-const OLD_SEM_EQUIV_N_NORM = '=if(or(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",@{job.revenue}*@{keyinfo.job_costing_pct})';
+const STALE_SEM_EQUIV_N_SET = new Set([
+  '=if(or(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",@{job.revenue}*@{keyinfo.job_costing_pct})',
+  '=if(or(@{job.revenue}="",@{keyinfo.standard_charge_out_rate}=0),"",@{job.revenue}*@{keyinfo.standard_charge_out_rate})',
+  '=if(or(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",max(0,@{job.revenue}-n(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})',
+  '=if(or(@{job.revenue}="",@{keyinfo.standard_charge_out_rate}=0),"",max(0,@{job.revenue}-n(@{job.jc_external_costs}))*@{keyinfo.standard_charge_out_rate})',
+]);
 const NEW_SEM_EQUIV_N = '=IF(OR(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",MAX(0,@{job.revenue}-MAX(0,N(@{job.jc_external_costs})))*@{keyinfo.job_costing_pct})';
+
+function isStaleSemAutoK(s) {
+  return STALE_SEM_AUTO_K_SET.has(normSemFormula(s));
+}
+
+function isStaleSemEquivN(s) {
+  return STALE_SEM_EQUIV_N_SET.has(normSemFormula(s));
+}
 
 function normSemFormula(s) {
   return String(s || "").trim().replace(/\s+/g, "").toLowerCase();
@@ -182,7 +200,7 @@ async function fetchPagedByClient(sb, table, columns, clientId, extraFilter = nu
 async function syncClientWave10FormulaMirrors(sb, clientId, { apply = false } = {}) {
   const [jobs, layouts, periods] = await Promise.all([
     fetchPagedByClient(sb, "pulse_jobs", "id, sheet_row_num, custom_formulas, field_formulas, semantic_formulas", clientId),
-    fetchPagedByClient(sb, "pulse_sheet_bridge_layout_map", "id, sheet_row_num, sheet_cell_formulas", clientId, (q) => q.not("sheet_cell_formulas", "is", null)),
+    fetchPagedByClient(sb, "pulse_sheet_bridge_layout_map", "id, sheet_row_num, sheet_cell_formulas", clientId, (q) => q.in("tab_name", ["Confirmed", "Pipeline"]).not("sheet_cell_formulas", "is", null)),
     fetchPagedByClient(sb, "pulse_retainer_periods", "id, metadata", clientId),
   ]);
 
@@ -227,11 +245,11 @@ async function syncClientWave10FormulaMirrors(sb, clientId, { apply = false } = 
     }
 
     if (sf) {
-      if (typeof sf.jc_contractor_costs === "string" && normSemFormula(sf.jc_contractor_costs) === OLD_SEM_AUTO_K_NORM) {
+      if (typeof sf.jc_contractor_costs === "string" && isStaleSemAutoK(sf.jc_contractor_costs)) {
         sf.jc_contractor_costs = NEW_SEM_AUTO_K;
         sfDirty = true;
       }
-      if (typeof sf.jc_equiv_contractor_costs === "string" && normSemFormula(sf.jc_equiv_contractor_costs) === OLD_SEM_EQUIV_N_NORM) {
+      if (typeof sf.jc_equiv_contractor_costs === "string" && isStaleSemEquivN(sf.jc_equiv_contractor_costs)) {
         sf.jc_equiv_contractor_costs = NEW_SEM_EQUIV_N;
         sfDirty = true;
       }
@@ -243,11 +261,10 @@ async function syncClientWave10FormulaMirrors(sb, clientId, { apply = false } = 
           const m = ck.match(/^\d+:(10|13)$/);
           if (!m) continue;
           const col = m[1];
-          const nVal = normSemFormula(cv);
-          if (col === "10" && nVal === OLD_SEM_AUTO_K_NORM) {
+          if (col === "10" && isStaleSemAutoK(cv)) {
             nextChild[ck] = NEW_SEM_AUTO_K;
             childDirty = true;
-          } else if (col === "13" && nVal === OLD_SEM_EQUIV_N_NORM) {
+          } else if (col === "13" && isStaleSemEquivN(cv)) {
             nextChild[ck] = NEW_SEM_EQUIV_N;
             childDirty = true;
           }
@@ -533,7 +550,7 @@ async function main() {
       const mVals = sampleRes.data.valueRanges?.[4]?.values || [];
 
       const occupiedLastOffset = Math.max(kVals.length, qVals.length, agVals.length, ahVals.length, mVals.length);
-      const maxRow = Math.min(tabRowCount, Math.max(200, occupiedLastOffset + 31, dbMax + 30));
+      const maxRow = Math.min(tabRowCount, Math.max(200, occupiedLastOffset + 1, dbMax + 30));
       jobMaxRowsByTab[tabName] = maxRow;
 
       let hasK = kVals.some((r) => !isBlankCell(r?.[0]) && Math.abs(Number(r?.[0]) || 0) > 0.005);

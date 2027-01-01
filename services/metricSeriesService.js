@@ -1498,6 +1498,14 @@ export function buildPortalHomeAndPerformanceFromSeries({
   for (let i = 0; i < numRows; i++) {
     lineItemLabels.push(String(baseLabels[i] || "").trim());
   }
+  if (isNoGrossProfitMode && lineItemLabels.length > 27) {
+    if (!/hide from here/i.test(lineItemLabels[10])) lineItemLabels[10] = "Hide from here";
+    for (const hIdx of [11, 12, 13, 15, 17, 19, 27]) lineItemLabels[hIdx] = "Hide";
+    if (/^overheads$/i.test(lineItemLabels[21])) lineItemLabels[21] = "Outgoings";
+    if (/non-delivery/i.test(lineItemLabels[22])) lineItemLabels[22] = "Staff costs";
+    if (/non-delivery/i.test(lineItemLabels[23])) lineItemLabels[23] = "Other expenses";
+    if (/total overheads/i.test(lineItemLabels[25])) lineItemLabels[25] = "Total outgoings";
+  }
   if (!isNoGrossProfitMode && mode.toLowerCase() !== "income" && lineItemLabels.length > 13 && lineItemLabels[11]) {
     if (isWave10DirectCostsV2Active(series?.tenantKeyInfo)) {
       const hasAnyPt = (dashScope?.rowsByKey?.R13 || []).some((v) => Math.abs(Number(v) || 0) > 0.005);
@@ -2528,17 +2536,18 @@ export function extendPortalKeyDataFromSeries(
   if (!(Number(nextMeta.makingUpCosPct) > 0) && Number.isFinite(outRes.a112) && outRes.a112 > 0) {
     nextMeta.makingUpCosPct = outRes.a112;
   }
-  const hasMakingUpCos = Number(nextMeta.makingUpCosPct) > 0 || (Number(outRes.a112) || 0) > 0;
-  nextMeta.makingUpCosDeliveryPct = Number.isFinite(outRes.del111) && (outRes.del111 > 0 || hasMakingUpCos)
-    ? (hasMakingUpCos ? outRes.del111 : 1)
+  const outResHasMakingUp = (Number(outRes.a112) || 0) > 0;
+  const hasMakingUpCos = Number(nextMeta.makingUpCosPct) > 0 || outResHasMakingUp;
+  nextMeta.makingUpCosDeliveryPct = outResHasMakingUp && Number.isFinite(outRes.del111)
+    ? outRes.del111
     : (prevMeta.makingUpCosDeliveryPct !== undefined ? Number(prevMeta.makingUpCosDeliveryPct) : 1);
-  nextMeta.makingUpCosVat = typeof outRes.row111VatYes === "boolean" && hasMakingUpCos
+  nextMeta.makingUpCosVat = outResHasMakingUp && typeof outRes.row111VatYes === "boolean"
     ? (outRes.row111VatYes ? "Yes" : "No")
     : (prevMeta.makingUpCosVat || (hasMakingUpCos ? "Yes" : "No"));
-  nextMeta.makingUpCosTiming = hasMakingUpCos && outRes.row111PayTiming
+  nextMeta.makingUpCosTiming = outResHasMakingUp && outRes.row111PayTiming
     ? outRes.row111PayTiming
     : (prevMeta.makingUpCosTiming || (hasMakingUpCos ? "Next" : "Curr"));
-  nextMeta.makingUpCosInvTiming = hasMakingUpCos && outRes.row111InvTiming
+  nextMeta.makingUpCosInvTiming = outResHasMakingUp && outRes.row111InvTiming
     ? outRes.row111InvTiming
     : (prevMeta.makingUpCosInvTiming || "Curr");
   nextMeta.profitShareBaseDel = padFyArr(prevMeta.profitShareBaseDel, outRes.R235 || []);
@@ -2563,10 +2572,14 @@ export function extendPortalKeyDataFromSeries(
   const nextNbTotals = { ...(prevNb.totalTargets || {}) };
   const nextNbDc = { ...(prevNb.directCosts || {}) };
   const nextNbDcTotals = { ...(prevNb.totalDirectCosts || {}) };
+  const nextNbContrDc = { ...(prevNb.contractorDirectCosts || {}) };
+  const nextNbPtDc = { ...(prevNb.passthroughDirectCosts || {}) };
 
   const nbScopeRows = series.scopes?.nb_to_find?.rowsByKey || {};
   const nbR18 = nbRes.R18 || nbScopeRows.R18 || [];
   const nbR23 = nbRes.R23 || nbScopeRows.R23 || [];
+  const nbR23Contr = nbRes.R23_contractor || nbScopeRows.R23_contractor || [];
+  const nbR23Pt = nbRes.R23_passthrough || nbScopeRows.R23_passthrough || [];
 
   for (let y = 1; y <= fyCount; y++) {
     const start = (y - 1) * 12;
@@ -2596,6 +2609,8 @@ export function extendPortalKeyDataFromSeries(
       nextNbDc[y] = dcs;
       nextNbDcTotals[y] = dSum;
     }
+    if (nbR23Contr.length >= start + 12) nextNbContrDc[y] = Array.from({ length: 12 }, (_, m) => fmtMoney0(toNumOrZero(nbR23Contr[start + m])));
+    if (nbR23Pt.length >= start + 12) nextNbPtDc[y] = Array.from({ length: 12 }, (_, m) => fmtMoney0(toNumOrZero(nbR23Pt[start + m])));
   }
 
   let nextSalaries = baseKeyData.salaries;
@@ -2705,6 +2720,10 @@ export function extendPortalKeyDataFromSeries(
       directCosts: nextNbDc,
       monthlyDirectCosts: nextNbDc[currentOutgoingsYear] || prevNb.monthlyDirectCosts || [],
       totalDirectCosts: nextNbDcTotals,
+      ...(Object.keys(nextNbContrDc).length > 0 ? { contractorDirectCosts: nextNbContrDc } : {}),
+      ...(Object.keys(nextNbPtDc).length > 0 ? { passthroughDirectCosts: nextNbPtDc } : {}),
+      directContractorCostsPct: nbRes.directContractorCostsPct ?? prevNb.directContractorCostsPct,
+      directPassthroughCostsPct: nbRes.directPassthroughCostsPct ?? prevNb.directPassthroughCostsPct,
     },
   };
 }

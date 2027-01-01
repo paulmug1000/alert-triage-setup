@@ -1532,7 +1532,7 @@ export function rewriteRowFormulasToTargetRow(
   if (options?.isWave10V2 && targetSheetName) {
     if (isParentRow && Number.isInteger(Number(targetRowNum)) && Number(targetRowNum) >= 2) {
       while (out.length < 34) out.push("");
-      if (typeof out[10] === "string" && out[10].trim().toUpperCase() === `=IF(AG${targetRowNum}="","",AG${targetRowNum}*KEYINFO!$D$12)`) out[10] = `=IF(AG${targetRowNum}="","",MAX(0,AG${targetRowNum}-MAX(0,N(Q${targetRowNum})))*KeyInfo!$D$12)`;
+      if (typeof out[10] === "string" && /^=IF\(AG\d+="","",(?:MAX\(0,AG\d+-N\(Q\d+\)\)|AG\d+)\*KEYINFO!\$D\$12\)$/i.test(out[10].trim().replace(/\s+/g, ""))) out[10] = `=IF(AG${targetRowNum}="","",MAX(0,AG${targetRowNum}-MAX(0,N(Q${targetRowNum})))*KeyInfo!$D$12)`;
       out[12] = "";
       out[13] = `=IF(OR(AG${targetRowNum}="",KeyInfo!$D$12=0),"",MAX(0,AG${targetRowNum}-MAX(0,N(Q${targetRowNum})))*KeyInfo!$D$12)`;
       out[14] = `=IF(AND(N${targetRowNum}="",K${targetRowNum}=""),"",N(N${targetRowNum})-N(K${targetRowNum}))`;

@@ -203,6 +203,7 @@ export function sanitizeScenarioConfigInput(rawConfig = {}) {
         nbChecked: Array.from({ length: 12 }, (_, i) => val.nbChecked?.[i] !== false),
         rev: cleanVec(val.rev),
         delStaff: cleanVec(val.delStaff),
+        passthrough: cleanVec(val.passthrough),
         delExp: cleanVec(val.delExp),
         nonDelStaff: cleanVec(val.nonDelStaff),
         nonDelExp: cleanVec(val.nonDelExp),
@@ -227,7 +228,7 @@ export function sanitizeScenarioConfigInput(rawConfig = {}) {
 
   const recurringAdjustments = Array.isArray(safe.recurringAdjustments)
     ? safe.recurringAdjustments.slice(0, 100).map((r, idx) => {
-        const allowedCats = new Set(["rev", "delStaff", "delExp", "nonDelStaff", "nonDelExp"]);
+        const allowedCats = new Set(["rev", "delStaff", "passthrough", "delExp", "nonDelStaff", "nonDelExp"]);
         const category = allowedCats.has(r?.category) ? r.category : "rev";
         const lag = Number(r?.cashLagMonths);
         return {
@@ -393,6 +394,7 @@ export async function saveClientScenario({
       mergedAdjsByYear[yk] = {
         nbChecked: Array.isArray(yAdj.nbChecked) ? yAdj.nbChecked : Array.isArray(pAdj.nbChecked) ? pAdj.nbChecked : new Array(12).fill(true),
         rev: Array.isArray(yAdj.rev) ? yAdj.rev : new Array(12).fill(0),
+        passthrough: Array.isArray(yAdj.passthrough) ? yAdj.passthrough : new Array(12).fill(0),
         delExp: Array.isArray(yAdj.delExp) ? yAdj.delExp : new Array(12).fill(0),
         nonDelExp: Array.isArray(yAdj.nonDelExp) ? yAdj.nonDelExp : new Array(12).fill(0),
         delStaff: Array.isArray(pAdj.delStaff) ? pAdj.delStaff : new Array(12).fill(0),

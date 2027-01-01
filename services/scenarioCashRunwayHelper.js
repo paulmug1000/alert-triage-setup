@@ -27,7 +27,7 @@ const MONTHS_SHORT_MAP = {
   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
 };
 
-const ADJUSTMENT_CATEGORIES = new Set(["rev", "delStaff", "delExp", "nonDelStaff", "nonDelExp"]);
+const ADJUSTMENT_CATEGORIES = new Set(["rev", "delStaff", "passthrough", "delExp", "nonDelStaff", "nonDelExp"]);
 
 export function isHistoricalYearObj(yearObj, fallbackIdx = -1) {
   if (!yearObj) return false;
@@ -157,6 +157,7 @@ export function compileScenarioEffectiveAdjsByYear({
       nbChecked,
       rev: makeVec("rev"),
       delStaff: makeVec("delStaff"),
+      passthrough: makeVec("passthrough"),
       delExp: makeVec("delExp"),
       nonDelStaff: makeVec("nonDelStaff"),
       nonDelExp: makeVec("nonDelExp"),
@@ -455,7 +456,8 @@ export function computeScenarioCashRunway({
               (Number(sm.disabledJobsWeightedDC?.[m]) || 0)
             : Number(sm.confirmedJobsGrossDC?.[m]) || 0;
           const dcNbPnl = includeNbInCash ? Number(sm.activeNbDC?.[m]) || 0 : 0;
-          const deltaDcPnl = dcPipelineTogglePnl + dcNbPnl;
+          const manualPassthrough = Number(sm.exactAdjPassthrough?.[m] ?? sm.adjPassthrough?.[m] ?? effYrAdj?.passthrough?.[m]) || 0;
+          const deltaDcPnl = dcPipelineTogglePnl + dcNbPnl + manualPassthrough;
 
           const hasCashStreams = Array.isArray(sm.cashConfirmedJobsGrossRev);
           const revPipelineToggleCash = hasCashStreams
@@ -488,7 +490,7 @@ export function computeScenarioCashRunway({
           const dcNbCash = hasCashStreams
             ? (includeNbInCash ? Number(sm.cashActiveNbDC?.[m]) || 0 : 0)
             : dcNbPnl;
-          const deltaDcCash = dcPipelineToggleCash + dcNbCash;
+          const deltaDcCash = dcPipelineToggleCash + dcNbCash + manualPassthrough;
           const dcPipelineToggleVatBase = Array.isArray(sm.cashConfirmedJobsVatDC)
             ? (includePipeline
                 ? (Number(sm.cashConfirmedJobsVatDC?.[m]) || 0) -
@@ -496,7 +498,7 @@ export function computeScenarioCashRunway({
                   (Number(sm.cashDisabledJobsWeightedVatDC?.[m]) || 0)
                 : Number(sm.cashConfirmedJobsVatDC?.[m]) || 0)
             : dcPipelineToggleCash;
-          const deltaDcVatBase = dcPipelineToggleVatBase + dcNbCash;
+          const deltaDcVatBase = dcPipelineToggleVatBase + dcNbCash + manualPassthrough;
 
           const manualDelStaff = Number(sm.adjDelStaff?.[m]) || 0;
           const manualNonDelStaff = Number(sm.adjNonDelStaff?.[m]) || 0;
@@ -512,7 +514,7 @@ export function computeScenarioCashRunway({
           // to solveIncrementalMAndPS_ because Outgoings!R111/R234 solve against P&L values.
           const psSolveRes = solveIncrementalMAndPS_(sm.outgoingsSolveBase?.[m], {
             dRev: revManual + revPipelineTogglePnl + revNbPnl,
-            dDc: dcPipelineTogglePnl + dcNbPnl,
+            dDc: dcPipelineTogglePnl + dcNbPnl + manualPassthrough,
             dDelStaff: manualDelStaff + commDelStaffPnl,
             dNonDelStaff: manualNonDelStaff + commNonDelStaffPnl,
             dDelExp: manualDelExp + commDelExpPnl,
@@ -521,7 +523,7 @@ export function computeScenarioCashRunway({
           deltaPS = psSolveRes.deltaPS;
           if (!includePipeline && sm.outgoingsSolveBaseConf?.[m]?.canSolve) {
             const confRevForM = revManual + (Number(sm.confirmedJobsGrossRev?.[m]) || 0) + (includeNbInCash ? Number(sm.activeNbRev?.[m]) || 0 : 0);
-            const confDcForM = (Number(sm.confirmedJobsGrossDC?.[m]) || 0) + (includeNbInCash ? Number(sm.activeNbDC?.[m]) || 0 : 0);
+            const confDcForM = (Number(sm.confirmedJobsGrossDC?.[m]) || 0) + (includeNbInCash ? Number(sm.activeNbDC?.[m]) || 0 : 0) + manualPassthrough;
             const mSolveRes = solveIncrementalMAndPS_(sm.outgoingsSolveBaseConf[m], {
               dRev: confRevForM,
               dDc: confDcForM,

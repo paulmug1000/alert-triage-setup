@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { PmaBudgetSkeleton, BudgetSkeleton } from "./Skeleton";
@@ -884,9 +885,9 @@ export default function BudgetView({
   });
 
   const filteredClients = useMemo(() => {
-    if (!clientSearch.trim()) return allOutgoingsClients;
-    const q = clientSearch.toLowerCase().trim();
-    return allOutgoingsClients.filter((c) => c.clientName?.toLowerCase().includes(q));
+    const parsedSearch = compileSearchQuery(clientSearch);
+    if (parsedSearch.isEmpty) return allOutgoingsClients;
+    return allOutgoingsClients.filter((c) => matchesCompiledSearchQuery(c.clientName || "", parsedSearch));
   }, [allOutgoingsClients, clientSearch]);
 
   const matrix = useMemo(() => budgetData?.matrix || [], [budgetData?.matrix]);
@@ -2434,10 +2435,11 @@ export default function BudgetView({
   }, []);
 
   const filteredSalaryRows = useMemo(() => {
+    const parsedSearch = compileSearchQuery(salariesSearch);
     const filtered = salaryRows.filter(({ hasContent, name }) => {
       if (!hasContent) return false;
-      if (salariesSearch.trim()) {
-        return name.toLowerCase().includes(salariesSearch.toLowerCase().trim());
+      if (!parsedSearch.isEmpty) {
+        return matchesCompiledSearchQuery(name, parsedSearch);
       }
       return true;
     });
@@ -2584,10 +2586,11 @@ export default function BudgetView({
   }, [matrix, fyCols, activeMetaCols.nameCol]);
 
   const filteredContractorRows = useMemo(() => {
+    const parsedSearch = compileSearchQuery(contractorsSearch);
     return contractorRows.filter(({ hasContent, name }) => {
       if (!hasContent) return false;
-      if (contractorsSearch.trim()) {
-        return name.toLowerCase().includes(contractorsSearch.toLowerCase().trim());
+      if (!parsedSearch.isEmpty) {
+        return matchesCompiledSearchQuery(name, parsedSearch);
       }
       return true;
     });
@@ -2634,6 +2637,7 @@ export default function BudgetView({
   }, [budgetData?.plannedBonuses, activeFyStartYm, activeFyMonthYms]);
 
   const filteredExpenseRows = useMemo(() => {
+    const parsedSearch = compileSearchQuery(expensesSearch);
     return expenseRows.filter(({ hasContent, name, row }) => {
       if (!hasContent) return false;
       if (expensesFilter !== "all") {
@@ -2641,8 +2645,8 @@ export default function BudgetView({
         if (expensesFilter === "delivery" && !isDel) return false;
         if (expensesFilter === "non-delivery" && isDel) return false;
       }
-      if (expensesSearch.trim()) {
-        return name.toLowerCase().includes(expensesSearch.toLowerCase().trim());
+      if (!parsedSearch.isEmpty) {
+        return matchesCompiledSearchQuery(name, parsedSearch);
       }
       return true;
     });

@@ -223,55 +223,28 @@ export function findColumnIndexes_(sectionHeaders, columnHeaders, config) {
   return results;
 }
 
-export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ) {
+export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ, { textOnly = false } = {}) {
   const v1 = val1 === null || val1 === undefined ? "" : val1;
   const v2 = val2 === null || val2 === undefined ? "" : val2;
   if (v1 === v2) return false;
 
-  const toSafeYmd = (v) => {
-    if (v === null || v === undefined || v === "") return null;
-    const res = normalizeDateToYmd_(v, timeZone);
-    if (res) return res;
-    if (v instanceof Date) {
-      return Number.isNaN(v.getTime()) ? null : formatGasDate(v, timeZone, "yyyy-MM-dd");
-    }
-    if (typeof v === "number" && v > 20000 && v < 70000) {
-      const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(v + 1e-7) * 86400000);
-      return d.toISOString().slice(0, 10);
-    }
-    if (typeof v === "string") {
-      const s = v.trim();
-      if (!s) return null;
-      const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
-      if (isoMatch) {
-        return `${isoMatch[1]}-${isoMatch[2].padStart(2, "0")}-${isoMatch[3].padStart(2, "0")}`;
-      }
-      const dmyMatch = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
-      if (dmyMatch) {
-        let y = dmyMatch[3];
-        if (y.length === 2) y = (parseInt(y, 10) > 50 ? "19" : "20") + y;
-        return `${y}-${dmyMatch[2].padStart(2, "0")}-${dmyMatch[1].padStart(2, "0")}`;
-      }
-      if (/^\d/.test(s)) {
-        const d = new Date(s);
-        if (!Number.isNaN(d.getTime())) {
-          return formatGasDate(d, timeZone, "yyyy-MM-dd");
-        }
-      }
-    }
-    return null;
-  };
+  if (!textOnly) {
+    const toSafeYmd = (v) => {
+      if (v === null || v === undefined || v === "") return null;
+      return normalizeDateToYmd_(v, timeZone) || null;
+    };
 
-  const ymd1 = toSafeYmd(v1);
-  const ymd2 = toSafeYmd(v2);
+    const ymd1 = toSafeYmd(v1);
+    const ymd2 = toSafeYmd(v2);
 
-  if (ymd1 && ymd2) return ymd1 !== ymd2;
-  if (ymd1 || ymd2) return true;
+    if (ymd1 && ymd2) return ymd1 !== ymd2;
+    if (ymd1 || ymd2) return true;
 
-  const n1 = typeof v1 === "number" ? v1 : typeof v1 === "string" && v1.trim() !== "" && !Number.isNaN(Number(v1)) ? Number(v1) : NaN;
-  const n2 = typeof v2 === "number" ? v2 : typeof v2 === "string" && v2.trim() !== "" && !Number.isNaN(Number(v2)) ? Number(v2) : NaN;
-  if (!Number.isNaN(n1) && !Number.isNaN(n2)) {
-    return Math.abs(n1 - n2) > 0.005;
+    const n1 = typeof v1 === "number" ? v1 : typeof v1 === "string" && v1.trim() !== "" && !Number.isNaN(Number(v1)) ? Number(v1) : NaN;
+    const n2 = typeof v2 === "number" ? v2 : typeof v2 === "string" && v2.trim() !== "" && !Number.isNaN(Number(v2)) ? Number(v2) : NaN;
+    if (!Number.isNaN(n1) && !Number.isNaN(n2)) {
+      return Math.abs(n1 - n2) > 0.005;
+    }
   }
 
   const s1 = String(v1).replace(/^'(?=[=+\-@])/, "").replace(/[\u00A0\s]+/g, " ").trim();

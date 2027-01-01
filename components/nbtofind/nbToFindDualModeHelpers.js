@@ -59,7 +59,14 @@ export function resolveNbToFindDualBucketState({
         : parsedDirectCostsPct;
   const effectiveTotalDcPctStr = `${effectiveTotalDcPct}%`;
   const isDcManualMode = effectiveTotalDcPct === 0;
-  const showDirectCostsRow = Boolean(isRevenueMode || hasAnyDcBucket || !isDcManualMode);
+  const hasExplicitV10Flags =
+    typeof activeDetail?.useDirectContractorCosts === "boolean" ||
+    typeof activeDetail?.settings?.useDirectContractorCosts === "boolean" ||
+    typeof activeDetail?.useDirectPassthroughCosts === "boolean" ||
+    typeof activeDetail?.settings?.useDirectPassthroughCosts === "boolean";
+  const showDirectCostsRow = hasExplicitV10Flags
+    ? Boolean(hasAnyDcBucket || !isDcManualMode)
+    : Boolean(isRevenueMode || hasAnyDcBucket || !isDcManualMode);
   const rowDPillText = isDcManualMode
     ? "Manual amounts (0%)"
     : hasBothDcBuckets

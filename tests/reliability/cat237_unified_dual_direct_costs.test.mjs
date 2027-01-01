@@ -296,9 +296,9 @@ test("Cat237.8 — Wave 10 Sheet Bridge projection and physical sheet parity for
     baseFormulasGrid: [header],
     tenantKeyInfo: tki,
   });
-  assert.equal(projected.formulasGrid[1][10], "=IF(AG2=\"\",\"\",AG2*KeyInfo!$D$12)");
+  assert.equal(projected.formulasGrid[1][10], '=IF(AG2="","",MAX(0,AG2-N(Q2))*KeyInfo!$D$12)');
   assert.equal(projected.formulasGrid[1][12] ?? "", "");
-  assert.equal(projected.formulasGrid[1][13], '=IF(OR(AG2="",KeyInfo!$D$12=0),"",AG2*KeyInfo!$D$12)');
+  assert.equal(projected.formulasGrid[1][13], '=IF(OR(AG2="",KeyInfo!$D$12=0),"",MAX(0,AG2-N(Q2))*KeyInfo!$D$12)');
   assert.equal(projected.formulasGrid[1][33], '=IF(N(K2)+N(Q2)=0,"",N(K2)+N(Q2))');
   assert.equal(projected.formulasGrid[2][10] ?? "", ""); // Opt-out skips auto Col K formula
 
@@ -761,6 +761,141 @@ test("Cat237.13 — Wave 10 Confirmed never restores legacy Col M formulas or tr
   // 3) Row 2 Col K auto-formula evaluating to 0 with blank Col M must NOT trigger isBrokenJcContractorDependency inbound suppression bypass
   const row2ColKInbound = merge.inboundCellChanges.filter((c) => c.row0 === 1 && c.col0 === 10);
   assert.equal(row2ColKInbound.length, 1, "Wave 10 Row 2 Col K formula stays governed normally (not flagged as broken legacy Col M dependency)");
+});
+
+test("Cat237.15 — UI visibility helper, Income lock inversion, net-of-passthrough jobCostingPct & R63 Corp Tax", async () => {
+  const {
+    resolveDirectCostsUiState,
+    getVisibleJobSearchScopes,
+    getVisibleCommissionBasisOptions,
+    resolveDefaultCommissionBasis,
+  } = await import("../../utils/directCostsUiVisibility.js");
+  const JOB_SEARCH_SCOPES = [
+    { id: "all", label: "All fields", placeholder: "Search jobs by client, job name, project code, invoice, or direct cost..." },
+    { id: "expenses", label: "Direct costs", placeholder: "Search direct costs..." },
+  ];
+  const {
+    INCOME_MODE_COERCIONS,
+    getIncomeModeStageWarning,
+    computeFleetMatrixValidationConflicts,
+  } = await import("../../utils/fleetMatrixStagingHelpers.js");
+  const { resolveDirectCostsSettings } = await import("../../services/calcEngine/wave10DirectCostsVersion.js");
+  const { resolveJobDualDirectCostsV2 } = await import("../../services/calcEngine/directCostsV2Helpers.js");
+  const { applyWave10JobWriteFields, extractWave10JobModalFieldsFromRelJob } = await import("../../services/directCostsV2JobReadWriteHelpers.js");
+  const { computeJobFeeAndMarginForCommission } = await import("../../services/commissionsScheduleEngine.js");
+  const { computePerformance } = await import("../../services/calcEngine/statementsCalc.js");
+  const { buildWave10JobRowFormulas, buildWave10PerformanceR63Formula } = await import("../../services/sheetBridge/wave10SheetFormulas.js");
+
+  // 1) UI visibility state & labels across all 4 combinations
+  const noNo = resolveDirectCostsUiState({ isDualDirectCostsV2: true, useDirectContractorCosts: "No", useDirectPassthroughCosts: "No" });
+  assert.equal(noNo.showJobDirectCosts, false);
+  assert.equal(getVisibleJobSearchScopes(JOB_SEARCH_SCOPES, noNo).some((s) => s.id === "expenses"), false);
+  assert.deepEqual(getVisibleCommissionBasisOptions(noNo).map((o) => o.value), ["pct_fee_revenue", "fixed_amount"]);
+  assert.equal(resolveDefaultCommissionBasis(noNo), "pct_fee_revenue");
+
+  const yesNo = resolveDirectCostsUiState({ isDualDirectCostsV2: true, useDirectContractorCosts: "Yes", useDirectPassthroughCosts: "No" });
+  assert.equal(yesNo.showJobDirectCosts, true);
+  assert.equal(yesNo.jobDirectCostsLabel, "Contractor costs");
+  assert.equal(getVisibleJobSearchScopes(JOB_SEARCH_SCOPES, yesNo).find((s) => s.id === "expenses")?.label, "Contractor costs");
+  const yesNoComm = getVisibleCommissionBasisOptions(yesNo);
+  assert.deepEqual(yesNoComm.map((o) => o.value), ["pct_fee_revenue", "pct_all_direct_margin", "fixed_amount"]);
+  assert.equal(yesNoComm.find((o) => o.value === "pct_all_direct_margin")?.label, "Percentage of revenue minus contractor costs");
+
+  const noYes = resolveDirectCostsUiState({ isDualDirectCostsV2: true, useDirectContractorCosts: "No", useDirectPassthroughCosts: "Yes" });
+  assert.equal(noYes.showJobDirectCosts, true);
+  assert.equal(noYes.jobDirectCostsLabel, "Pass-through costs");
+  assert.deepEqual(getVisibleCommissionBasisOptions(noYes).map((o) => o.value), ["pct_gross_margin", "pct_fee_revenue", "fixed_amount"]);
+  assert.equal(resolveDefaultCommissionBasis(noYes), "pct_gross_margin");
+
+  const yesYes = resolveDirectCostsUiState({ isDualDirectCostsV2: true, useDirectContractorCosts: "Yes", useDirectPassthroughCosts: "Yes" });
+  assert.equal(yesYes.showJobDirectCosts, true);
+  assert.equal(yesYes.jobDirectCostsLabel, "Direct costs");
+  assert.equal(yesYes.hasBoth, true);
+  assert.deepEqual(getVisibleCommissionBasisOptions(yesYes).map((o) => o.value), ["pct_gross_margin", "pct_fee_revenue", "pct_all_direct_margin", "fixed_amount"]);
+
+  // 2) Income mode lock inversion: pass-through locked to Yes; contractor costs & jobCostingPct unlocked
+  const incTki = {
+    revenue_or_income_mode: "Income",
+    use_direct_contractor_costs: "Yes",
+    use_direct_passthrough_costs: "No",
+    job_costing_pct: 0.5,
+    key_info_extra: { wave10DirectCostsMigrated: true, templateVersion: "v10.0" },
+  };
+  const incCfg = resolveDirectCostsSettings(incTki);
+  assert.equal(incCfg.useDirectPassthroughCosts, true);
+  assert.equal(incCfg.useDirectContractorCosts, true);
+  assert.equal(incCfg.jobCostingPct, 0.5);
+  assert.deepEqual(INCOME_MODE_COERCIONS, [
+    ["customisation.directCostsMode", "Pass-through"],
+    ["customisation.useDirectPassthroughCosts", "Yes"],
+  ]);
+  assert.equal(getIncomeModeStageWarning("customisation.useDirectContractorCosts", "Yes", "Income", "TestCo"), "");
+  assert.match(getIncomeModeStageWarning("customisation.useDirectPassthroughCosts", "No", "Income", "TestCo"), /pass-through/i);
+  assert.equal(
+    computeFleetMatrixValidationConflicts(
+      [{ clientId: "c1", clientName: "TestCo" }],
+      { c1: { "customisation.useDirectContractorCosts": "Yes" } },
+      (_c, k) => (k === "customisation.revenueFocus" ? "Income" : k === "customisation.useDirectPassthroughCosts" ? "Yes" : "Yes")
+    ).length,
+    0
+  );
+
+  // 3) job_costing_pct defaults to % of MAX(0, Revenue - Pass-through costs)
+  const dualJob = {
+    id: "j-net-pct",
+    revenue: 10000,
+    jc_contractor_costs: null,
+    jc_external_costs: 2000,
+    job_costing_opt_out: false,
+  };
+  const resolved = resolveJobDualDirectCostsV2({ job: dualJob, revenue: 10000, tenantKeyInfo: incTki });
+  assert.equal(resolved.passthroughCosts, 2000);
+  assert.equal(resolved.contractorCosts, 4000);
+  assert.equal(resolved.totalDirectCosts, 6000);
+  assert.equal(resolved.income, 8000);
+
+  const writePatch = applyWave10JobWriteFields({ jobPayload: {}, nextJob: dualJob, tenantKeyInfo: incTki, jobsReady: true });
+  assert.equal(writePatch.direct_costs, 6000);
+  assert.equal(writePatch.jc_contractor_costs, null);
+  assert.equal(writePatch.jc_external_costs, 2000);
+
+  const readModal = extractWave10JobModalFieldsFromRelJob(dualJob, [], incTki);
+  assert.equal(readModal.dcNum, 6000);
+
+  const commMargins = computeJobFeeAndMarginForCommission(dualJob, [], incTki);
+  assert.equal(commMargins.directCosts, 6000);
+  assert.equal(commMargins.grossMargin, 8000);
+  assert.equal(commMargins.allDirectMargin, 4000);
+
+  assert.equal(
+    buildWave10JobRowFormulas(5).autoContractorFormula,
+    '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)'
+  );
+  assert.equal(
+    buildWave10PerformanceR63Formula("G", 1),
+    '=(G57-IF(KeyInfo!$B$15="Income",G22-IF(KeyInfo!$D$8="Yes",N(Calcs!KA2),0),G6-(G14+IF(KeyInfo!$D$8="Yes",N(Calcs!KA2),0))))*$G$55'
+  );
+
+  // 4) Income mode + Yes/Yes pipeline contractor costs deducted from R63 Corp Tax pipeline profit
+  const fyCalendar = baseFyCalendar();
+  const calcs = Array.from({ length: 36 }, (_, i) => ({
+    ym: fyCalendar.months[i].ym,
+    confirmed_revenue: 0,
+    confirmed_net_income: 0,
+    confirmed_direct_costs: 0,
+    confirmed_contractor_costs: 0,
+    confirmed_passthrough_costs: 0,
+    pipeline_revenue: i === 0 ? 10000 : 0,
+    pipeline_income: i === 0 ? 8000 : 0,
+    pipeline_direct_costs: i === 0 ? 6000 : 0,
+    pipeline_contractor_costs: i === 0 ? 4000 : 0,
+    pipeline_passthrough_costs: i === 0 ? 2000 : 0,
+  }));
+  const nb = computeNbToFind({ calcsRollups: calcs, tenantKeyInfo: incTki, fyCalendar });
+  const outg = computeOutgoingsRollups({ outgoingItems: [], calcsRollups: calcs, nbToFindResult: nb, tenantKeyInfo: incTki, fyCalendar });
+  const perf = computePerformance({ calcsRollups: calcs, outgoingsResult: outg, nbToFindResult: nb, tenantKeyInfo: incTki, fyCalendar });
+  // v57 = 4000 (8000 income - 4000 contr), v22 - pipeContr = 8000 - 4000 = 4000 -> v63 = (4000 - 4000) * 0.2 = 0
+  assert.equal(perf.rows.R63[0], 0);
 });
 
 test("Cat237.14 — Proactive checks prefer typed SQL direct_costs over stale Wave 10 raw_scalars while preserving matching float precision", async () => {

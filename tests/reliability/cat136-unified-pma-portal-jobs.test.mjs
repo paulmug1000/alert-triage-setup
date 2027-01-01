@@ -197,8 +197,8 @@ test("Cat136.3: Pure role-based gating across Pulse & PMA + unified PMA containe
   assert.ok(
     portalJobsSrc.includes("Recharged ({currencySymbol})") &&
       portalJobsSrc.includes("Contractor ({currencySymbol})") &&
-      portalJobsSrc.includes("External ({currencySymbol})"),
-    "PortalJobsView variable retainers must support per-month Recharged expenses and Job Costing overrides"
+      portalJobsSrc.includes("Pass-through ({currencySymbol})"),
+    "PortalJobsView variable retainers must support per-month Recharged expenses and dual Contractor / Pass-through overrides"
   );
   assert.ok(
     portalJobsSrc.includes("data-sum-value={") &&

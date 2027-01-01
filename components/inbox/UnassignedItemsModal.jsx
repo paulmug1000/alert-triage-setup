@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { JobAssignmentWorkspace, findTopOptionAJobMatch } from "./OptionAJobAssignModal";
@@ -374,12 +375,14 @@ export default function UnassignedItemsModal({
       : "Assign pass-through costs";
 
   const filteredItems = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((it) => {
-      const hay = `${it.client || ""} ${it.supplier || ""} ${it.invoiceNo || ""} ${it.reference || ""} ${it.displayDescription || ""} ${it.description || ""}`.toLowerCase();
-      return hay.includes(q);
-    });
+    const parsedSearch = compileSearchQuery(searchTerm);
+    if (parsedSearch.isEmpty) return items;
+    return items.filter((it) =>
+      matchesCompiledSearchQuery(
+        [it.client, it.supplier, it.invoiceNo, it.reference, it.displayDescription, it.description],
+        parsedSearch
+      )
+    );
   }, [items, searchTerm]);
 
   const suggestionsById = useMemo(() => {
@@ -430,7 +433,7 @@ export default function UnassignedItemsModal({
   }, [localContractors, monthlyContractors]);
 
   const rankedContractors = useMemo(() => {
-    const q = contractorSearch.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(contractorSearch);
     return mergedContractors
       .map((c) => ({
         contractor: c,
@@ -443,9 +446,8 @@ export default function UnassignedItemsModal({
           : 0,
       }))
       .filter((entry) => {
-        if (!q) return true;
-        const hay = `${entry.contractor.name || ""} ${entry.contractor.categoryName || ""}`.toLowerCase();
-        return hay.includes(q);
+        if (parsedSearch.isEmpty) return true;
+        return matchesCompiledSearchQuery([entry.contractor.name, entry.contractor.categoryName], parsedSearch);
       })
       .sort((a, b) => {
         if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
@@ -721,12 +723,14 @@ export default function UnassignedItemsModal({
   }, [isReadOnly, restoringKey, clientId, clientName, isSysAdmin, appGlobals, onMutated]);
 
   const filteredIgnoredItems = useMemo(() => {
-    const q = ignoredSearch.trim().toLowerCase();
-    if (!q) return domainIgnoredItems;
-    return domainIgnoredItems.filter((it) => {
-      const hay = `${it.displayRef || ""} ${it.partyName || ""} ${it.description || ""} ${it.ignoreReason || ""} ${it.ignoredByName || ""} ${it.ignoredBy || ""}`.toLowerCase();
-      return hay.includes(q);
-    });
+    const parsedSearch = compileSearchQuery(ignoredSearch);
+    if (parsedSearch.isEmpty) return domainIgnoredItems;
+    return domainIgnoredItems.filter((it) =>
+      matchesCompiledSearchQuery(
+        [it.displayRef, it.partyName, it.description, it.ignoreReason, it.ignoredByName, it.ignoredBy],
+        parsedSearch
+      )
+    );
   }, [domainIgnoredItems, ignoredSearch]);
 
   const showJobDestination = !isContractors || contractorDestMode === "job";

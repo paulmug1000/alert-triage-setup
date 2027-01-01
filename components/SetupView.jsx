@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import dynamic from "next/dynamic";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -427,9 +428,9 @@ export default function SetupView({
     const setupClientsCount = overviewClients.filter((c) => c.setupMode).length;
     const liveClientsCount = totalClientsCount - setupClientsCount;
 
+    const parsedOverviewSearch = compileSearchQuery(overviewSearch);
     const filteredClients = overviewClients.filter((c) => {
-      const matchesSearch = c.clientName.toLowerCase().includes(overviewSearch.toLowerCase().trim());
-      if (!matchesSearch) return false;
+      if (!parsedOverviewSearch.isEmpty && !matchesCompiledSearchQuery(c.clientName || "", parsedOverviewSearch)) return false;
       if (overviewFilter === "setup") return c.setupMode;
       if (overviewFilter === "live") return !c.setupMode;
       return true;

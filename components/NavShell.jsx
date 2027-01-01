@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { SYSTEM_VERSION, getSystemCopyright } from "../config/version";
@@ -661,12 +662,14 @@ export default function NavShell({
     }
   };
 
+  const parsedClientSearch = compileSearchQuery(clientSearch);
   const filteredClients = portalClients.filter((c) =>
-    c.clientName?.toLowerCase().includes(clientSearch.toLowerCase().trim())
+    parsedClientSearch.isEmpty || matchesCompiledSearchQuery(c.clientName || "", parsedClientSearch)
   );
 
+  const parsedManageSearch = compileSearchQuery(manageClientSearch);
   const filteredManageClients = portalClients.filter((c) =>
-    c.clientName?.toLowerCase().includes(manageClientSearch.toLowerCase().trim())
+    parsedManageSearch.isEmpty || matchesCompiledSearchQuery(c.clientName || "", parsedManageSearch)
   );
 
   const Badge = ({ count }) => count > 0 ? (
@@ -755,9 +758,7 @@ export default function NavShell({
     : null;
   const effectiveContextDcMode = matchedContextClient?.directCostsMode || contextClient?.directCostsMode;
   const ctxWave10Active = Boolean(matchedContextClient?.wave10DirectCostsActive || matchedContextClient?.isDualDirectCostsV2);
-  const showContractorsNav = ctxWave10Active
-    ? Boolean(matchedContextClient.useDirectContractorCosts)
-    : !matchedContextClient || effectiveContextDcMode !== "Pass-through";
+  const showContractorsNav = true;
   const showPassThroughNav = ctxWave10Active
     ? Boolean(matchedContextClient.useDirectPassthroughCosts)
     : !matchedContextClient || effectiveContextDcMode === "Pass-through";

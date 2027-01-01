@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
@@ -345,18 +346,15 @@ export default function FormattedVirtualSheetModal({
       values.length - 1,
       getLastActiveRowIdx ? getLastActiveRowIdx(activeTab, values, spec) : values.length - 1
     );
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     const rows = [];
     const totalData = Math.max(0, lastRow - startR + 1);
 
     for (let r = startR; r <= lastRow; r++) {
       if (!showHiddenRows && spec?.hiddenRows?.has(r)) continue;
-      if (q) {
+      if (!parsedSearch.isEmpty) {
         const rowVals = values[r] || [];
-        const match = visibleCols.some((c) =>
-          String(rowVals[c] ?? "").toLowerCase().includes(q)
-        );
-        if (!match) continue;
+        if (!matchesCompiledSearchQuery(visibleCols.map((c) => rowVals[c]), parsedSearch)) continue;
       }
       rows.push(r);
     }

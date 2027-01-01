@@ -13,6 +13,7 @@ import BelowOperatingProfitToggle, {
 import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
+import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
 import { isNoEndDateSentinel, downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { toast } from "../../utils/toastManager";
@@ -957,13 +958,16 @@ export default function ScenariosView({
     nbtofind: keyData?.nbtofind,
     mode: performanceData?.mode || keyData?.outgoingsMeta?.mode,
     directCostsMode,
+    isDualDirectCostsV2: Boolean(keyData?.customisation?.wave10DirectCostsActive),
+    useDirectContractorCosts: keyData?.customisation?.useDirectContractorCosts,
+    useDirectPassthroughCosts: keyData?.customisation?.useDirectPassthroughCosts,
     profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
     profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
     splitEnabled: keyData?.splitEnabled,
     revenueSpreadMethod,
     scenarioCommissions: keyData?.scenarioCommissions || null,
     scenarioMeta: mutatedYearData?.scenarioMeta,
-  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, revenueSpreadMethod, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
+  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, keyData?.customisation?.useDirectContractorCosts, keyData?.customisation?.useDirectPassthroughCosts, keyData?.customisation?.wave10DirectCostsActive, revenueSpreadMethod, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
 
   const scenarioSignature = useMemo(() => {
     const base = activeScenarioId || "unsaved";
@@ -1482,6 +1486,7 @@ export default function ScenariosView({
     return <PerformanceSkeleton />;
   }
 
+  const scenDcUi = resolveDirectCostsUiState({ ...scenariosConfig, revenueOrIncomeMode: isIncomeMode ? "Income" : "Revenue", hasLegacyNonZeroJobDc: sortedPipelineJobs.some((j) => Math.abs(Number(j?.directCosts || j?.dcNum) || 0) > 0.005) });
   return (
     <div
       data-show-kpis={showKpis ? undefined : "false"}
@@ -3011,9 +3016,11 @@ export default function ScenariosView({
                 </th>
 
                 {/* Column 10: Direct / Pass-through costs */}
-                <th style={{ padding: "10px 12px", borderBottom: "1px solid #cbd5e1", textAlign: "right", fontWeight: 600 }}>
-                  {isIncomeMode || scenariosConfig?.directCostsMode === "Pass-through" ? "Pass-through costs" : "Direct costs"}
-                </th>
+                {scenDcUi.showJobDirectCosts && (
+                  <th style={{ padding: "10px 12px", borderBottom: "1px solid #cbd5e1", textAlign: "right", fontWeight: 600 }}>
+                    {scenDcUi.jobDirectCostsLabel}
+                  </th>
+                )}
               </tr>
             </thead>
 
@@ -3055,16 +3062,18 @@ export default function ScenariosView({
                           <Skeleton width="64px" height="13px" borderRadius="3px" />
                         </div>
                       </td>
-                      <td style={{ padding: "10px 12px", textAlign: "right" }}>
-                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                          <Skeleton width="50px" height="13px" borderRadius="3px" />
-                        </div>
-                      </td>
+                      {scenDcUi.showJobDirectCosts && (
+                        <td style={{ padding: "10px 12px", textAlign: "right" }}>
+                          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                            <Skeleton width="50px" height="13px" borderRadius="3px" />
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))
                 ) : !keyData && error ? (
                   <tr>
-                    <td colSpan={10} style={{ padding: "2.5rem", textAlign: "center", color: "#b91c1c" }}>
+                    <td colSpan={scenDcUi.showJobDirectCosts ? 10 : 9} style={{ padding: "2.5rem", textAlign: "center", color: "#b91c1c" }}>
                       <div style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
                         <span>Unable to load pipeline data.</span>
                         {onRefresh && (
@@ -3090,7 +3099,7 @@ export default function ScenariosView({
                   </tr>
                 ) : (
                   <tr>
-                    <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
+                    <td colSpan={scenDcUi.showJobDirectCosts ? 10 : 9} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
                       No pipeline deals found.
                     </td>
                   </tr>
@@ -3223,9 +3232,11 @@ export default function ScenariosView({
                       </td>
 
                       {/* Direct Costs */}
-                      <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#0f172a" }}>
-                        {formatMoney(job.directCosts || job.dcNum, 2)}
-                      </td>
+                      {scenDcUi.showJobDirectCosts && (
+                        <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#0f172a" }}>
+                          {formatMoney(job.directCosts || job.dcNum, 2)}
+                        </td>
+                      )}
                     </tr>
                   );
                 })

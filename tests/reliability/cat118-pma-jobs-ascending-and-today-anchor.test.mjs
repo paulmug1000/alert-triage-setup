@@ -9,6 +9,10 @@ const ROOT = path.resolve(process.cwd());
 function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const {
+  tokenizeJobSearchQuery,
+} = await import("../../utils/jobSearchHelpers.js");
+
+const {
   evaluatePmaJobCompletion,
   filterAndSortPortalInvoices,
   getPortalJobNestedMatchSummary,
@@ -526,5 +530,118 @@ test("Cat118.7: Global search Option A + Scope 2, nextMonth period helper, Paid 
   assert.ok(
     invSrc.includes("isTableScrollEnabled") && invSrc.includes("data-scroll-anchor-key"),
     "PortalInvoicesView must enable conditional vertical scroller with top-row preservation"
+  );
+});
+
+test("Cat118.8: Standalone punctuation separators are filtered from Jobs search tokenization and nested-match pills", () => {
+  // Tokenizer drops standalone punctuation separators when alphanumeric tokens are present
+  assert.deepEqual(
+    tokenizeJobSearchQuery("Gong cha Ltd – GC : S&M : Sep"),
+    ["gong", "cha", "ltd", "gc", "s&m", "sep"]
+  );
+  assert.deepEqual(
+    tokenizeJobSearchQuery("Client - Project / Phase | 2026 — Final : v2"),
+    ["client", "project", "phase", "2026", "final", "v2"]
+  );
+  // Preserves punctuation inside tokens
+  assert.deepEqual(
+    tokenizeJobSearchQuery("PRJ-409 S&M £2,500 100% Retainer (var)"),
+    ["prj-409", "s&m", "£2,500", "100%", "retainer", "(var)"]
+  );
+  // Unicode letters and preserveCase option
+  assert.deepEqual(tokenizeJobSearchQuery("Café - Müller"), ["café", "müller"]);
+  assert.deepEqual(
+    tokenizeJobSearchQuery("Gong cha - Sep", { preserveCase: true }),
+    ["Gong", "cha", "Sep"]
+  );
+  // Fallback for punctuation-only queries
+  assert.deepEqual(tokenizeJobSearchQuery("-"), ["-"]);
+  assert.deepEqual(tokenizeJobSearchQuery(":"), [":"]);
+  assert.deepEqual(tokenizeJobSearchQuery("   "), []);
+
+  // Repro jobs matching the screenshot scenario
+  const sepJob = {
+    id: "gc-sep",
+    type: "Confirmed",
+    client: "Gong cha Ltd",
+    jobName: "GC : S&M : Sep",
+    projectCode: "RSC - 296",
+    productLine: "PL1 - Big & Corporate",
+    leadSource: "LS1 - Inbound",
+    invoices: [{ ref: "INV-1001", amount: "£2,500.00", status: "Paid", sendDate: "2026-09-30" }],
+  };
+  const sepJobNoDashes = {
+    id: "gc-sep-clean",
+    type: "Confirmed",
+    client: "Gong cha Ltd",
+    jobName: "GC : S&M : Sep",
+    projectCode: "RSC296",
+    productLine: "PL1 Big & Corporate",
+    leadSource: "Inbound",
+  };
+  const augJob = {
+    id: "gc-aug",
+    type: "Confirmed",
+    client: "Gong cha Ltd",
+    jobName: "GC : S&M : Aug",
+    projectCode: "RSC - 296",
+    productLine: "PL1 - Big & Corporate",
+    leadSource: "LS1 - Inbound",
+    invoices: [{ ref: "INV-1000", amount: "£2,500.00", status: "Paid", sendDate: "2026-09-05" }],
+  };
+
+  for (const query of ["Gong cha Ltd – GC : S&M : Sep", "Gong cha Ltd - GC : S&M : Sep"]) {
+    assert.equal(matchesPortalJobSearch(sepJob, query), true);
+    assert.equal(getPortalJobSearchScore(sepJob, query), 500);
+    const sepSummary = getPortalJobNestedMatchSummary(sepJob, query, { maxItems: 2 });
+    assert.equal(sepSummary.collapseToSummary, true);
+    assert.equal(sepSummary.items.length, 0);
+
+    // Job with no dashes in any field still matches query containing separator dashes
+    assert.equal(matchesPortalJobSearch(sepJobNoDashes, query), true);
+
+    // Aug job matches via Sep invoice date, ranks strictly lower, and shows no spurious dash pills
+    assert.equal(matchesPortalJobSearch(augJob, query), true);
+    assert.ok(
+      getPortalJobSearchScore(sepJob, query) > getPortalJobSearchScore(augJob, query),
+      "Visible Sep job must rank strictly higher than Aug job"
+    );
+    const augSummary = getPortalJobNestedMatchSummary(augJob, query, { maxItems: 2 });
+    assert.equal(augSummary.items.length, 0);
+  }
+
+  // Explicit hidden-field search still surfaces only the matching hidden pill
+  const codeSummary = getPortalJobNestedMatchSummary(sepJob, "Gong cha Ltd - RSC - 296", { maxItems: 2 });
+  assert.equal(codeSummary.collapseToSummary, false);
+  assert.equal(codeSummary.items.length, 1);
+  assert.equal(codeSummary.items[0].label, "Code");
+
+  // Single meaningful token with trailing separator still matches and scores in clientAndJob tier
+  const acmeJob = {
+    id: "acme-1",
+    type: "Confirmed",
+    client: "Acme Media Ltd",
+    jobName: "Retainer",
+    note: "Acme kickoff",
+    invoices: [{ ref: "INV-500", amount: "£1,000.00", note: "Deposit tranche" }],
+    directExpenses: [{ desc: "Design", amount: "£200.00", note: "PO approved" }],
+  };
+  assert.equal(matchesPortalJobSearch(acmeJob, "Acme -"), true);
+  assert.equal(getPortalJobSearchScore(acmeJob, "Acme -"), 700);
+
+  // Multi-field unmatched fallback does not match redundant already-visible client token ("Acme kickoff")
+  const multiFieldSummary = getPortalJobNestedMatchSummary(acmeJob, "Acme Deposit Approved", { maxItems: 5 });
+  assert.equal(multiFieldSummary.collapseToSummary, false);
+  assert.deepEqual(
+    multiFieldSummary.items.map((i) => i.label).sort(),
+    ["Direct cost note", "Invoice note"]
+  );
+
+  // Source check for PMA shared helper parity
+  const jobsHelpersSrc = readRel("components/jobsViewHelpers.jsx");
+  assert.ok(jobsHelpersSrc.includes("compileSearchQuery") && jobsHelpersSrc.includes("matchesCompiledSearchQuery"), "jobsViewHelpers.jsx must import and use searchHelpers");
+  assert.ok(
+    jobsHelpersSrc.includes("matchesCompiledSearchQuery(c.matchText, effectiveSnippetQuery, { matchAll: false, emptyReturnsFalse: true })"),
+    "getJobNestedMatchSummary fallback must use effectiveSnippetQuery"
   );
 });

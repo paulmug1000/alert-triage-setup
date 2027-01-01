@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { toast, dismissToast } from "../../utils/toastManager";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { getVisibleCommissionBasisOptions } from "../../utils/directCostsUiVisibility";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -158,6 +159,10 @@ export default function CommissionsSettingsPanel({
   );
   const isJobCostingClient = Boolean(data?.isJobCosting);
   const isWave10Active = Boolean(data?.wave10DirectCostsActive);
+  const commUseContr = isWave10Active ? Boolean(data?.useDirectContractorCosts) : true;
+  const commUsePt = isWave10Active ? Boolean(data?.useDirectPassthroughCosts) : true;
+  const settingsBasisOptions = useMemo(() => getVisibleCommissionBasisOptions({ useContr: commUseContr, usePt: commUsePt, isWave10: isWave10Active, isJobCosting: isJobCostingClient, currentBasis: settingsForm.defaultCalcBasis }), [commUseContr, commUsePt, isWave10Active, isJobCostingClient, settingsForm.defaultCalcBasis]);
+  const newRuleBasisOptions = useMemo(() => getVisibleCommissionBasisOptions({ useContr: commUseContr, usePt: commUsePt, isWave10: isWave10Active, isJobCosting: isJobCostingClient, currentBasis: newRuleForm.calcBasis }), [commUseContr, commUsePt, isWave10Active, isJobCostingClient, newRuleForm.calcBasis]);
 
   const primaryBtnStyle = styles?.button || DEFAULT_PRIMARY_BTN_STYLE;
   const fmtErr = (msg) =>
@@ -363,10 +368,7 @@ export default function CommissionsSettingsPanel({
               style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)" }}
             >
               <option value="none">None (require CRM rate or manual entry)</option>
-              <option value="pct_fee_revenue">Percentage of full revenue</option>
-              <option value="pct_gross_margin">Percentage of revenue minus pass-through costs</option>
-              <option value="pct_all_direct_margin">Percentage of revenue minus all direct costs</option>
-              <option value="fixed_amount">Fixed amount</option>
+              {settingsBasisOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
 
@@ -1065,16 +1067,7 @@ export default function CommissionsSettingsPanel({
                   onChange={(e) => setNewRuleForm((p) => ({ ...p, calcBasis: e.target.value }))}
                   style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                 >
-                  <option value="pct_fee_revenue">Percentage of full revenue</option>
-                  <option value="pct_gross_margin">
-                    {isWave10Active
-                      ? "Percentage of revenue minus pass-through costs"
-                      : isJobCostingClient
-                        ? "Percentage of revenue minus external costs"
-                        : "Percentage of revenue minus direct costs"}
-                  </option>
-                  <option value="pct_all_direct_margin">Percentage of revenue minus all direct costs</option>
-                  <option value="fixed_amount">Fixed amount</option>
+                  {newRuleBasisOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>

@@ -80,6 +80,8 @@ export default function RetainerLifecycleSection({
   onOpenExternalFieldLink = null,
   defaultMonthlyRevenue = "",
   defaultMonthlyDirectCosts = "",
+  showDirectCosts = true,
+  directCostsLabel = "Direct costs",
   onSplitRetainer = null,
   splitSaving = false,
   splitError = "",
@@ -861,8 +863,9 @@ export default function RetainerLifecycleSection({
                     style={inputStyle}
                   />
                 </label>
+                {showDirectCosts && (
                 <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569" }}>
-                  <span>New monthly direct costs (excl. VAT)</span>
+                  <span>New monthly {directCostsLabel.toLowerCase()} (excl. VAT)</span>
                   <input
                     type="text"
                     disabled={splitSaving}
@@ -872,6 +875,7 @@ export default function RetainerLifecycleSection({
                     style={inputStyle}
                   />
                 </label>
+                )}
               </div>
               {splitError && (
                 <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#b91c1c", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "4px", padding: "6px 8px" }}>
@@ -947,7 +951,7 @@ export default function RetainerLifecycleSection({
                     <th style={stickyThStyle}>Month</th>
                     <th style={stickyThStyle}>Status</th>
                     <th style={stickyThStyle}>Recognised fee</th>
-                    <th style={stickyThStyle}>Direct costs</th>
+                    {showDirectCosts && <th style={stickyThStyle}>{directCostsLabel}</th>}
                     <th style={stickyThStyle}>Billing</th>
                     <th style={{ ...stickyThStyle, textAlign: "right" }}>Action</th>
                   </tr>
@@ -1090,6 +1094,7 @@ export default function RetainerLifecycleSection({
                             )}
                           </div>
                         </td>
+                        {showDirectCosts && (
                         <td style={{ padding: "7px 8px" }}>
                           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                             {isEditing ? (
@@ -1166,6 +1171,7 @@ export default function RetainerLifecycleSection({
                             )}
                           </div>
                         </td>
+                        )}
                         <td style={{ padding: "7px 8px", color: "#475569", whiteSpace: "nowrap" }}>
                           {renderBillingCell(p)}
                         </td>
@@ -1225,7 +1231,7 @@ export default function RetainerLifecycleSection({
                     <tr style={{ textAlign: "left" }}>
                       <th style={stickyThStyle}>Effective</th>
                       <th style={stickyThStyle}>Monthly fee</th>
-                      <th style={stickyThStyle}>Direct costs</th>
+                      {showDirectCosts && <th style={stickyThStyle}>{directCostsLabel}</th>}
                       <th style={stickyThStyle}>Billing cadence</th>
                       <th style={stickyThStyle}>Send day</th>
                       <th style={stickyThStyle}>Reason</th>
@@ -1240,7 +1246,7 @@ export default function RetainerLifecycleSection({
                           {t.effectiveToYm ? ` – ${formatYmShortLabel(t.effectiveToYm)}` : " onwards"}
                         </td>
                         <td style={{ padding: "7px 8px", fontWeight: 600 }}>{fmtMoney(t.monthlyRevenue, currencySymbol, thousandsSeparator)}</td>
-                        <td style={{ padding: "7px 8px" }}>{fmtMoney(t.monthlyDirectCosts, currencySymbol, thousandsSeparator)}</td>
+                        {showDirectCosts && <td style={{ padding: "7px 8px" }}>{fmtMoney(t.monthlyDirectCosts, currencySymbol, thousandsSeparator)}</td>}
                         <td style={{ padding: "7px 8px" }}>
                           {cadenceLabel(t.billingIntervalMonths)} ({timingLabel(t.billingTiming)})
                         </td>
@@ -1276,10 +1282,12 @@ export default function RetainerLifecycleSection({
                       <span>Monthly fee</span>
                       <input type="number" step="0.01" min="0" value={tierRevenue} onChange={(e) => setTierRevenue(e.target.value)} placeholder="0.00" style={inputStyle} />
                     </label>
+                    {showDirectCosts && (
                     <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
-                      <span>Monthly direct costs</span>
+                      <span>Monthly {directCostsLabel.toLowerCase()}</span>
                       <input type="number" step="0.01" min="0" value={tierDirectCosts} onChange={(e) => setTierDirectCosts(e.target.value)} style={inputStyle} />
                     </label>
+                    )}
                     <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                       <span>Billing cadence</span>
                       <select value={tierInterval} onChange={(e) => setTierInterval(e.target.value)} style={inputStyle}>

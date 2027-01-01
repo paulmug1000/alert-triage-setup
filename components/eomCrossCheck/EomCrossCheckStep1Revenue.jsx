@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -188,29 +189,31 @@ export default function EomCrossCheckStep1Revenue({
     return rows;
   }, [comparison, notesEdits]);
 
-  const q = searchQuery.trim().toLowerCase();
+  const parsedSearch = compileSearchQuery(searchQuery);
   const matchesSearch = (r) => {
-    if (!q) return true;
-    if (String(r.clientName || "").toLowerCase().includes(q)) return true;
-    if (r.accountingItems.some((a) => String(a.invoiceNumber || "").toLowerCase().includes(q) || String(a.description || "").toLowerCase().includes(q))) return true;
-    if (r.pulseItems.some((p) => String(p.jobName || "").toLowerCase().includes(q) || String(p.projectCode || "").toLowerCase().includes(q))) return true;
-    return false;
+    if (parsedSearch.isEmpty) return true;
+    const fields = [
+      r.clientName,
+      ...r.accountingItems.flatMap((a) => [a.invoiceNumber, a.description]),
+      ...r.pulseItems.flatMap((p) => [p.jobName, p.projectCode]),
+    ];
+    return matchesCompiledSearchQuery(fields, parsedSearch);
   };
 
   const discrepancyRows = useMemo(
     () => tableRows.filter((r) => !r.isMatched && r.phasingCategory === "discrepancy" && matchesSearch(r)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tableRows, q]
+    [tableRows, parsedSearch]
   );
   const phasingRows = useMemo(
     () => tableRows.filter((r) => !r.isMatched && r.phasingCategory === "explained_phasing" && matchesSearch(r)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tableRows, q]
+    [tableRows, parsedSearch]
   );
   const matchedRows = useMemo(
     () => tableRows.filter((r) => r.isMatched && matchesSearch(r)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tableRows, q]
+    [tableRows, parsedSearch]
   );
 
   const totalDiscrepancies = tableRows.filter((r) => !r.isMatched && r.phasingCategory === "discrepancy").length;

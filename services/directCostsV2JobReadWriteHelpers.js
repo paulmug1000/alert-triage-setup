@@ -154,7 +154,8 @@ export function extractWave10JobModalFieldsFromRelJob(relJob, cells = [], tenant
     const extNum = dcCfg.useDirectPassthroughCosts
       ? (Number(relJob?.jc_external_costs ?? (externalRaw || 0)) || 0)
       : 0;
-    const autoDirectCosts = ROUND2(Math.max(0, revNum) * dcCfg.jobCostingPct + Math.max(0, extNum));
+    const netBase = Math.max(0, revNum - Math.max(0, extNum));
+    const autoDirectCosts = ROUND2(netBase * dcCfg.jobCostingPct + Math.max(0, extNum));
     const c33 = cells[33] !== undefined ? String(cells[33]).trim() : "";
     const relDc = Number(relJob?.direct_costs) || 0;
     if (autoDirectCosts > 0 && (c33 === "" || c33.startsWith("=") || Math.abs(relDc) < 0.005)) {
@@ -203,6 +204,7 @@ export function applyWave10JobWriteFields({
   const optOut = readJobCostingOptOut(nextJob);
   const revNum = toFiniteOrNull_(nextJob?.revenue) ?? 0;
 
+  const ptNum = toFiniteOrNull_(nextJob?.jc_external_costs) ?? 0;
   const hasExplicitContr =
     nextJob?.jc_contractor_costs !== null &&
     nextJob?.jc_contractor_costs !== undefined &&
@@ -210,9 +212,8 @@ export function applyWave10JobWriteFields({
   const contrNum = hasExplicitContr
     ? (toFiniteOrNull_(nextJob.jc_contractor_costs) ?? 0)
     : dcCfg.useDirectContractorCosts && dcCfg.jobCostingPct > 0 && !optOut
-      ? ROUND2(revNum * dcCfg.jobCostingPct)
+      ? ROUND2(Math.max(0, revNum - Math.max(0, ptNum)) * dcCfg.jobCostingPct)
       : 0;
-  const ptNum = toFiniteOrNull_(nextJob?.jc_external_costs) ?? 0;
 
   const patched = attachJobCostingOptOutPayload(
     {

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import Skeleton from "./Skeleton";
 import AnimatedAlertExitWrapper from "./alerts/AnimatedAlertExitWrapper";
@@ -68,15 +69,14 @@ export default function IgnoredAlertsView({
   );
 
   const filteredAlerts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     return (ignoredAlerts || []).filter((a) => {
       if (clientFilter !== "all" && String(a.clientName || "").trim() !== clientFilter) return false;
       const tKey = String(a?.flagType || a?.alertType || "").trim();
       if (typeFilter !== "all" && tKey !== typeFilter) return false;
       if (onlyReviewDue && !a.isReviewDue) return false;
-      if (q) {
-        const hay = `${a.clientName || ""} ${getReadableType(a)} ${a.alertSummary || ""} ${a.ignoreReason || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (!parsedSearch.isEmpty) {
+        if (!matchesCompiledSearchQuery([a.clientName, getReadableType(a), a.alertSummary, a.ignoreReason], parsedSearch)) return false;
       }
       return true;
     });

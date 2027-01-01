@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel, toInputDateFormat } from "../utils/helpers";
+import { getVisibleCommissionBasisOptions } from "../utils/directCostsUiVisibility";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -123,8 +125,10 @@ export default function JobCommissionsModal({
   thousandsSeparator = ",",
   isReadOnly = false,
   isSysAdmin = false,
+  zIndex = 10060,
   onSaved = null,
 }) {
+  const overlayZIndex = Math.max(10060, Number(zIndex) || 10060);
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const bodyRef = useRef(null);
 
@@ -225,10 +229,10 @@ export default function JobCommissionsModal({
   const availableDeals = useMemo(() => (Array.isArray(activeData.deals) ? activeData.deals : []), [activeData.deals]);
 
   const filteredDeals = useMemo(() => {
-    const q = dealSearch.trim().toLowerCase();
-    if (!q) return availableDeals;
+    const parsedSearch = compileSearchQuery(dealSearch);
+    if (parsedSearch.isEmpty) return availableDeals;
     return availableDeals.filter((d) =>
-      `${d.customerName || ""} ${d.jobName || ""} ${d.projectCode || ""}`.toLowerCase().includes(q)
+      matchesCompiledSearchQuery([d.customerName, d.jobName, d.projectCode], parsedSearch)
     );
   }, [availableDeals, dealSearch]);
 
@@ -641,7 +645,7 @@ export default function JobCommissionsModal({
         right: 0,
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
-        zIndex: 10060,
+        zIndex: overlayZIndex,
         background: "rgba(15, 23, 42, 0.52)",
         backdropFilter: "blur(2px)",
         display: "flex",
@@ -1572,63 +1576,15 @@ export default function JobCommissionsModal({
                     Commission payable on
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px" }}>
-                    <button
-                      type="button"
-                      disabled={isReadOnly}
-                      onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_fee_revenue" }))}
-                      style={{
-                        textAlign: "left",
-                        padding: "7px 10px",
-                        borderRadius: "6px",
-                        border: form.calcBasis === "pct_fee_revenue" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
-                        background: form.calcBasis === "pct_fee_revenue" ? "#eff6ff" : "#ffffff",
-                        color: form.calcBasis === "pct_fee_revenue" ? "#0047AB" : "#334155",
-                        fontSize: "var(--pma-text-sm, 12px)",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        fontFamily: "inherit",
-                      }}
-                    >
-                      Full revenue ({fmtMoney(feeRevenueNum, currencySymbol, thousandsSeparator)})
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isReadOnly}
-                      onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_gross_margin" }))}
-                      style={{
-                        textAlign: "left",
-                        padding: "7px 10px",
-                        borderRadius: "6px",
-                        border: form.calcBasis === "pct_gross_margin" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
-                        background: form.calcBasis === "pct_gross_margin" ? "#eff6ff" : "#ffffff",
-                        color: form.calcBasis === "pct_gross_margin" ? "#0047AB" : "#334155",
-                        fontSize: "var(--pma-text-sm, 12px)",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        fontFamily: "inherit",
-                      }}
-                    >
-                      Revenue minus pass-through costs ({fmtMoney(Math.max(0, netCommissionableRevNum), currencySymbol, thousandsSeparator)})
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isReadOnly}
-                      onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_all_direct_margin" }))}
-                      style={{
-                        textAlign: "left",
-                        padding: "7px 10px",
-                        borderRadius: "6px",
-                        border: form.calcBasis === "pct_all_direct_margin" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
-                        background: form.calcBasis === "pct_all_direct_margin" ? "#eff6ff" : "#ffffff",
-                        color: form.calcBasis === "pct_all_direct_margin" ? "#0047AB" : "#334155",
-                        fontSize: "var(--pma-text-sm, 12px)",
-                        fontWeight: 600,
-                        cursor: isReadOnly ? "not-allowed" : "pointer",
-                        fontFamily: "inherit",
-                      }}
-                    >
-                      Revenue minus all direct costs ({fmtMoney(Math.max(0, allDirectMarginNum), currencySymbol, thousandsSeparator)})
-                    </button>
+                    {getVisibleCommissionBasisOptions({ useContr: Boolean(activeData?.useDirectContractorCosts), usePt: Boolean(activeData?.useDirectPassthroughCosts), isWave10: Boolean(activeData?.wave10DirectCostsActive), isJobCosting: Boolean(isJobCostingDeal), currentBasis: form.calcBasis }).filter((o) => o.value !== "fixed_amount").map((opt) => {
+                      const amt = opt.value === "pct_fee_revenue" ? feeRevenueNum : opt.value === "pct_gross_margin" ? Math.max(0, netCommissionableRevNum) : Math.max(0, allDirectMarginNum);
+                      const active = form.calcBasis === opt.value;
+                      return (
+                        <button key={opt.value} type="button" disabled={isReadOnly} onClick={() => setForm((p) => ({ ...p, calcBasis: opt.value }))} style={{ textAlign: "left", padding: "7px 10px", borderRadius: "6px", border: active ? "1.5px solid #0047AB" : "1px solid #cbd5e1", background: active ? "#eff6ff" : "#ffffff", color: active ? "#0047AB" : "#334155", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: isReadOnly ? "not-allowed" : "pointer", fontFamily: "inherit" }}>
+                          {opt.shortButtonLabel} ({fmtMoney(amt, currencySymbol, thousandsSeparator)})
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}

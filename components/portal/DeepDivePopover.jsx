@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { formatMoney, formatCashPopoverMeta } from "../../services/deepDiveHelper";
 import Spinner from "../Spinner";
 import { DeepDiveSkeleton } from "../Skeleton";
@@ -150,25 +151,18 @@ export default function DeepDivePopover({
 
   const hasSections = Array.isArray(sections) && sections.length > 0;
   const showSearchInput = items.length > 5 || (Array.isArray(sections) && sections.length > 1);
-  const qLower = searchTerm.toLowerCase().trim();
+  const parsedSearch = compileSearchQuery(searchTerm);
 
   const filteredSections = hasSections
     ? (() => {
         const rawFiltered = sections
           .map((sec) => {
             if (sec?.isDivider) return sec;
-            if (!qLower) return sec;
-            const titleHit = String(sec.title || "").toLowerCase().includes(qLower);
+            if (parsedSearch.isEmpty) return sec;
+            const titleHit = matchesCompiledSearchQuery(sec.title || "", parsedSearch, { emptyReturnsFalse: true });
             if (!Array.isArray(sec.items)) return titleHit ? sec : null;
-            const matchingItems = sec.items.filter(
-              (it) =>
-                String(it.name || "").toLowerCase().includes(qLower) ||
-                String(it.vendor || "").toLowerCase().includes(qLower) ||
-                String(it.jobLabel || "").toLowerCase().includes(qLower) ||
-                String(it.jobName || "").toLowerCase().includes(qLower) ||
-                String(it.client || "").toLowerCase().includes(qLower) ||
-                String(it.role || "").toLowerCase().includes(qLower) ||
-                String(it.detail || "").toLowerCase().includes(qLower)
+            const matchingItems = sec.items.filter((it) =>
+              matchesCompiledSearchQuery([it.name, it.vendor, it.jobLabel, it.jobName, it.client, it.role, it.detail], parsedSearch)
             );
             if (matchingItems.length > 0) return { ...sec, items: matchingItems };
             return titleHit ? sec : null;
@@ -186,24 +180,23 @@ export default function DeepDivePopover({
     : [];
 
   const filteredItems = items.filter((item) => {
-    if (!searchTerm.trim()) return true;
-    const q = searchTerm.toLowerCase().trim();
-    return (
-      (item.name && item.name.toLowerCase().includes(q)) ||
-      (item.vendor && item.vendor.toLowerCase().includes(q)) ||
-      (item.jobLabel && item.jobLabel.toLowerCase().includes(q)) ||
-      (item.jobName && item.jobName.toLowerCase().includes(q)) ||
-      (item.client && item.client.toLowerCase().includes(q)) ||
-      (item.desc && item.desc.toLowerCase().includes(q)) ||
-      (item.billDesc && item.billDesc.toLowerCase().includes(q)) ||
-      (item.detail && item.detail.toLowerCase().includes(q)) ||
-      (item.supplier && item.supplier.toLowerCase().includes(q)) ||
-      (item.ref && item.ref.toLowerCase().includes(q)) ||
-      (item.transactions && item.transactions.some((t) =>
-        (t.supplier && t.supplier.toLowerCase().includes(q)) ||
-        (t.ref && t.ref.toLowerCase().includes(q))
-      ))
-    );
+    if (parsedSearch.isEmpty) return true;
+    const fields = [
+      item.name,
+      item.vendor,
+      item.jobLabel,
+      item.jobName,
+      item.client,
+      item.desc,
+      item.billDesc,
+      item.detail,
+      item.supplier,
+      item.ref,
+      ...(Array.isArray(item.transactions)
+        ? item.transactions.flatMap((t) => [t?.supplier, t?.ref])
+        : []),
+    ];
+    return matchesCompiledSearchQuery(fields, parsedSearch);
   });
 
   const popoverMarkup = (

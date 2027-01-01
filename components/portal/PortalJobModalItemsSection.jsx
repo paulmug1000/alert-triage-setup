@@ -209,8 +209,26 @@ export default function PortalJobModalItemsSection({ ctx }) {
                     const modalHasAnyNonEmptyExps = hasAnyNonEmptyExpenses(editingJob?.directExpenses);
                     const showPipelineAutoInvCard = Boolean(isPipelineModalJob && !modalHasAnyNonEmptyInvs && !pipelineCustomInvoicesMode);
                     const showPipelineAutoExpCard = Boolean(isPipelineModalJob && !modalHasAnyNonEmptyExps && !pipelineCustomExpensesMode);
+                    const isModalNoNo = Boolean(
+                      editingJob?.isDualDirectCostsV2 &&
+                      !editingJob?.useDirectContractorCosts &&
+                      !editingJob?.useDirectPassthroughCosts
+                    );
+                    const modalDcHeading = editingJob?.isDualDirectCostsV2
+                      ? (editingJob.useDirectContractorCosts && editingJob.useDirectPassthroughCosts
+                          ? "Direct costs"
+                          : editingJob.useDirectContractorCosts
+                            ? "Contractor costs"
+                            : editingJob.useDirectPassthroughCosts
+                              ? "Pass-through costs"
+                              : "Direct costs")
+                      : "Direct expenses";
+                    const modalRouteToPt = editingJob?.isDualDirectCostsV2
+                      ? Boolean(editingJob.useDirectPassthroughCosts && !editingJob.useDirectContractorCosts)
+                      : Boolean(isPassThroughMode);
                     const hidePipelineDirectCostsSection = Boolean(
-                      isPipelineModalJob && effectiveModalDirectCostsNum <= 0.005 && !modalHasRealOrManualExps
+                      (isModalNoNo && effectiveModalDirectCostsNum <= 0.005 && !modalHasAnyNonEmptyExps) ||
+                      (isPipelineModalJob && effectiveModalDirectCostsNum <= 0.005 && !modalHasRealOrManualExps)
                     );
                     const pipelineRetainerRecurrenceText = isPipelineFixedRetainerModal
                       ? buildPipelineRetainerRecurrenceLabel({
@@ -1992,7 +2010,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     <polyline points="6 9 12 15 18 9" />
                                   </svg>
                                   <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0047AB" }}>
-                                    Direct costs
+                                    {editingJob?.isDualDirectCostsV2 ? modalDcHeading : "Direct costs"}
                                   </span>
                                   {modalHasRealOrManualExps && (
                                     <span
@@ -2028,7 +2046,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 }}
                               >
                                 <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
-                                  <span>Direct expenses</span>
+                                  <span>{modalDcHeading}</span>
                                   {hasAccounting && (
                                     <span
                                       title="Direct expenses are syncing with your accounting software."
@@ -2434,7 +2452,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         whiteSpace: "nowrap",
                                       }}
                                     >
-                                      {isPassThroughMode ? "View in pass-through costs →" : "View in contractors →"}
+                                      {modalRouteToPt ? "View in pass-through costs →" : "View in contractors →"}
                                     </button>
                                   )}
                                 </div>
@@ -2882,7 +2900,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       whiteSpace: "nowrap",
                                     }}
                                   >
-                                    {isPassThroughMode ? "View in pass-through costs →" : "View in contractors →"}
+                                    {modalRouteToPt ? "View in pass-through costs →" : "View in contractors →"}
                                   </button>
                                 )}
                                 {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import { useTasks } from "../../contexts/TaskContext";
 import {
@@ -112,7 +113,7 @@ export default function ActionedAlertsTabView({
   );
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     return items.filter((item) => {
       if (outcomeFilter !== "all" && item.actionKind !== outcomeFilter) return false;
       if (effectiveClientFilter !== "all") {
@@ -122,10 +123,9 @@ export default function ActionedAlertsTabView({
       }
       if (categoryFilter !== "all" && item.categoryGroup !== categoryFilter) return false;
 
-      if (q) {
+      if (!parsedSearch.isEmpty) {
         const notes = getMergedNotes(item);
-        const notesText = notes.map((n) => `${n.authorName || n.author || ""} ${n.text || ""}`).join(" ");
-        const haystack = [
+        const fields = [
           item.clientName,
           item.readableType,
           item.categoryGroup,
@@ -133,12 +133,9 @@ export default function ActionedAlertsTabView({
           item.detail,
           item.actionTaken,
           item.actionedBy,
-          notesText,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        if (!haystack.includes(q)) return false;
+          ...notes.flatMap((n) => [n.authorName || n.author, n.text]),
+        ];
+        if (!matchesCompiledSearchQuery(fields, parsedSearch)) return false;
       }
       return true;
     });

@@ -33,9 +33,10 @@ export default function BudgetAssumptionsBar({
   const [dcPtPct, setDcPtPct] = useState(String(assumedDirectCostsConfig?.passthroughPctOfRevenue ?? ""));
   const hasBothBuckets = Boolean(useDirectContractorCosts && useDirectPassthroughCosts);
   const isPassThroughOnly = Boolean(!useDirectContractorCosts && useDirectPassthroughCosts);
+  const showDcCard = Boolean(useDirectContractorCosts || useDirectPassthroughCosts || assumedDirectCostsConfig?.enabled);
   const isDualDcMode = hasBothBuckets;
-  const dcCostLabelLower = isPassThroughOnly ? "pass-through costs" : "direct costs";
-  const dcCostTitle = isPassThroughOnly ? "Assumed pass-through costs" : "Assumed direct costs";
+  const dcCostLabelLower = hasBothBuckets ? "direct costs" : isPassThroughOnly ? "pass-through costs" : "contractor costs";
+  const dcCostTitle = hasBothBuckets ? "Assumed direct costs" : isPassThroughOnly ? "Assumed pass-through costs" : "Assumed contractor costs";
   const effectiveDefaultPct = useMemo(() => {
     if (hasBothBuckets) {
       const c = parseFloat(String(dcContrPct || "0").replace(/%/g, ""));
@@ -258,12 +259,15 @@ export default function BudgetAssumptionsBar({
     return Math.max(0, Math.min(100, Math.round((100 - emp) * 100) / 100));
   }, [commEmpSharePct]);
 
+  if (!showDcCard && !showCommCard) return null;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginBottom: "22px" }}>
       <div
-        className={showCommCard ? "budget-assumptions-grid has-two" : "budget-assumptions-grid"}
+        className={showDcCard && showCommCard ? "budget-assumptions-grid has-two" : "budget-assumptions-grid"}
       >
         {/* 1. Assumed Direct Costs % Card */}
+        {showDcCard && (
         <div
           style={{
             background: "#ffffff",
@@ -500,6 +504,7 @@ export default function BudgetAssumptionsBar({
             </form>
           )}
         </div>
+        )}
 
         {/* 2. Assumed Commissions (Option A) Card */}
         {showCommCard && (

@@ -179,7 +179,8 @@ export function computePerformance({
     const v58 = v57 * rate55;
     const v60 = v47 - v58;
     const pipeTotalDcV10 = v10Active ? toNumOrZero(c.pipeline_direct_costs) : v14;
-    const v63 = (v57 - (isIncome ? toNumOrZero(v22) : v6 - pipeTotalDcV10)) * rate55;
+    const pipeContrForTax = v10Active ? toNumOrZero(c.pipeline_contractor_costs) : 0;
+    const v63 = (v57 - (isIncome ? toNumOrZero(v22) - pipeContrForTax : v6 - pipeTotalDcV10)) * rate55;
 
     const rate72 = taxRateDisplayByFy[fy] ?? 0.19;
     const v74 = v47 + outg118;

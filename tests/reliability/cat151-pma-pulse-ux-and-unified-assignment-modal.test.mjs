@@ -50,13 +50,11 @@ function loadJsxModule(absPath, mocks = {}) {
 test("Cat151.1: NavShell shows Pass-through costs when no client is selected (and hides Contractors for Pass-through clients), and OutgoingsView filters client picker by mode", () => {
   const navSrc = readRel("components/NavShell.jsx");
   assert.ok(
-    navSrc.includes("const showContractorsNav = ctxWave10Active") &&
-      navSrc.includes("? Boolean(matchedContextClient.useDirectContractorCosts)") &&
-      navSrc.includes(': !matchedContextClient || effectiveContextDcMode !== "Pass-through";') &&
+    navSrc.includes("const showContractorsNav = true;") &&
       navSrc.includes("const showPassThroughNav = ctxWave10Active") &&
       navSrc.includes("? Boolean(matchedContextClient.useDirectPassthroughCosts)") &&
       navSrc.includes(': !matchedContextClient || effectiveContextDcMode === "Pass-through";'),
-    "NavShell must compute showContractorsNav and showPassThroughNav symmetrically (Wave 10 dual-mode aware)"
+    "NavShell must keep Contractors accessible for monthly ongoing contractors while gating Pass-through costs on Wave 10 / mode"
   );
 
   const outWrapSrc = readRel("components/OutgoingsView.jsx");

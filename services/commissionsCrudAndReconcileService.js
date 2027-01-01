@@ -13,7 +13,7 @@ import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSch
 import { planOutgoingsContractorCategoryLayout_, applyContractorCategoryLayoutUpdates_ } from "./contractorCategoriesService.js";
 import { isContractorHeaderByLegacySignals } from "../utils/contractorCategoriesHelpers.js";
 import { canViewSalariesAndDividends } from "./userPermissions.js";
-import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { resolveSupabaseSheetContext } from "./masterEngineCore.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { isPlaceholderExpense, sanitizeFormulaInput, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
@@ -163,6 +163,8 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
       schemaReady: false,
       isJobCosting: false,
       wave10DirectCostsActive: false,
+      useDirectContractorCosts: false,
+      useDirectPassthroughCosts: false,
       settings: normalizeClientCommissionsConfig({}),
       agreements: [],
       instalments: [],
@@ -278,6 +280,8 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
       schemaReady: false,
       isJobCosting: isClientJobCosting,
       wave10DirectCostsActive: isWave10DirectCostsV2Active(tenantKeyInfo),
+      useDirectContractorCosts: resolveDirectCostsSettings(tenantKeyInfo).useDirectContractorCosts,
+      useDirectPassthroughCosts: resolveDirectCostsSettings(tenantKeyInfo).useDirectPassthroughCosts,
       settings,
       agreements: [],
       instalments: [],
@@ -794,6 +798,8 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     clientName: clientName || tenantKeyInfo?.client_name || "",
     isJobCosting,
     wave10DirectCostsActive: isWave10DirectCostsV2Active(tenantKeyInfo),
+    useDirectContractorCosts: resolveDirectCostsSettings(tenantKeyInfo).useDirectContractorCosts,
+    useDirectPassthroughCosts: resolveDirectCostsSettings(tenantKeyInfo).useDirectPassthroughCosts,
     settings,
     availableCrmHeaders,
     availableLeadSources,

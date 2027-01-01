@@ -179,7 +179,7 @@ test("Cat263.3: Unified retainer modal UX, zero legacy controls, and compact sin
   assert.ok(lifecycleSrc.includes('position: "sticky"'));
   assert.ok(lifecycleSrc.includes("data-period-ym={p.periodYm}"));
   assert.ok(lifecycleSrc.includes("prevCalendarYm"));
-  assert.ok(lifecycleSrc.includes("New monthly direct costs (excl. VAT)"));
+  assert.ok(lifecycleSrc.includes("New monthly {directCostsLabel.toLowerCase()} (excl. VAT)"));
   assert.ok(lifecycleSrc.includes("ExternalSheetFieldTrigger"));
   assert.ok(lifecycleSrc.includes("formatInvoiceRefForDisplay"));
 

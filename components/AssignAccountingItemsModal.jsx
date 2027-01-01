@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
@@ -34,9 +35,9 @@ const formatMonthTag = (monthKey) => {
   return idx >= 0 && idx < 12 ? `${names[idx]} ${y}` : monthKey;
 };
 
-const itemMatchesSearch = (item, qLower) => {
-  if (!qLower) return true;
-  const hay = [
+const itemMatchesSearch = (item, parsedSearch) => {
+  if (!parsedSearch || parsedSearch.isEmpty) return true;
+  const fields = [
     item.invoiceNo,
     item.rawInvoiceNo,
     item.displayRef,
@@ -58,11 +59,8 @@ const itemMatchesSearch = (item, qLower) => {
     item.assignedJob?.projectCode,
     item.assignedContractor?.name,
     item.assignedContractor?.monthLabel,
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-  return hay.includes(qLower);
+  ];
+  return matchesCompiledSearchQuery(fields, parsedSearch);
 };
 
 export default function AssignAccountingItemsModal({
@@ -79,7 +77,9 @@ export default function AssignAccountingItemsModal({
   onCatalogUpdated,
   onCompleted,
   isAdmin = false,
+  zIndex = 10050,
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   const { addAssignedAppId, removeAssignedAppId, invalidateCachedClientData } = useOptionalAppGlobals();
   const parseMoney = useCallback(
     (val) => parseMoneyUtil(val, thousandsSeparator),
@@ -449,25 +449,25 @@ export default function AssignAccountingItemsModal({
     });
   };
 
-  const qLower = searchQuery.trim().toLowerCase();
+  const parsedSearch = useMemo(() => compileSearchQuery(searchQuery), [searchQuery]);
 
   const filteredCurrentItems = useMemo(() => {
     const list = catalog?.assignedToCurrentJob || [];
-    if (!qLower) return list;
-    return list.filter((it) => itemMatchesSearch(it, qLower));
-  }, [catalog, qLower]);
+    if (parsedSearch.isEmpty) return list;
+    return list.filter((it) => itemMatchesSearch(it, parsedSearch));
+  }, [catalog, parsedSearch]);
 
   const filteredUnassignedItems = useMemo(() => {
     const list = catalog?.unassigned || [];
-    if (!qLower) return list;
-    return list.filter((it) => itemMatchesSearch(it, qLower));
-  }, [catalog, qLower]);
+    if (parsedSearch.isEmpty) return list;
+    return list.filter((it) => itemMatchesSearch(it, parsedSearch));
+  }, [catalog, parsedSearch]);
 
   const filteredReassignItems = useMemo(() => {
     const list = catalog?.assignedToOtherJobs || [];
-    if (!qLower) return list;
-    return list.filter((it) => itemMatchesSearch(it, qLower));
-  }, [catalog, qLower]);
+    if (parsedSearch.isEmpty) return list;
+    return list.filter((it) => itemMatchesSearch(it, parsedSearch));
+  }, [catalog, parsedSearch]);
 
   const pendingStats = useMemo(() => {
     const unassignedByKey = new Map((catalog?.unassigned || []).map((i) => [i.key, i]));
@@ -1133,7 +1133,7 @@ export default function AssignAccountingItemsModal({
         right: 0,
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
-        zIndex: 10050,
+        zIndex: overlayZIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
@@ -1461,7 +1461,7 @@ export default function AssignAccountingItemsModal({
                     fontSize: "13px",
                   }}
                 >
-                  {qLower
+                  {!parsedSearch.isEmpty
                     ? `No unassigned ${isInvoice ? "invoices" : "direct costs"} match "${searchQuery}".`
                     : `No unassigned ${isInvoice ? "invoices" : "direct costs"} found in the last ${lookbackMonths} months.`}
                 </div>
@@ -1559,7 +1559,7 @@ export default function AssignAccountingItemsModal({
                     fontSize: "13px",
                   }}
                 >
-                  {qLower
+                  {!parsedSearch.isEmpty
                     ? `No assigned ${isInvoice ? "invoices" : "direct costs"} match "${searchQuery}".`
                     : `No ${isInvoice ? "invoices assigned to other jobs" : "direct costs assigned to other jobs or contractors"} found in the last ${lookbackMonths} months.`}
                 </div>

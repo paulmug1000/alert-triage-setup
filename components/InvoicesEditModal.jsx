@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
@@ -979,7 +980,7 @@ export default function InvoicesEditModal({
   };
 
   const filteredTargetJobs = useMemo(() => {
-    const cleanSearch = jobSearch.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(jobSearch);
     const sourceUuid = editSlot.jobUuid || job?.jobUuid || null;
     return (jobsList || []).filter(j => {
       // Exclude the current job using identity first so duplicate-named sibling jobs remain selectable
@@ -990,12 +991,8 @@ export default function InvoicesEditModal({
       } else if (j.jobName === jobName && (j.client === jobClient || !j.client)) {
         return false;
       }
-      if (!cleanSearch) return true;
-      return (
-        String(j.jobName || "").toLowerCase().includes(cleanSearch) ||
-        String(j.client || "").toLowerCase().includes(cleanSearch) ||
-        String(j.projectCode || "").toLowerCase().includes(cleanSearch)
-      );
+      if (parsedSearch.isEmpty) return true;
+      return matchesCompiledSearchQuery([j.jobName, j.client, j.projectCode], parsedSearch);
     });
   }, [jobsList, jobSearch, jobName, jobClient, editSlot.jobUuid, job?.jobUuid, rowNum]);
 

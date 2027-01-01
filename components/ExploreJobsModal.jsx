@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -158,14 +159,11 @@ export default function ExploreJobsModal({
       return db - da;
     });
 
-    if (!searchQuery.trim()) return enriched;
-    const q = searchQuery.toLowerCase().trim();
-    return enriched.filter((j) => {
-      const c = (j.client || "").toLowerCase();
-      const n = (j.jobName || "").toLowerCase();
-      const p = (j.projectCode || "").toLowerCase();
-      return c.includes(q) || n.includes(q) || p.includes(q);
-    });
+    const parsedSearch = compileSearchQuery(searchQuery);
+    if (parsedSearch.isEmpty) return enriched;
+    return enriched.filter((j) =>
+      matchesCompiledSearchQuery([j.client, j.jobName, j.projectCode], parsedSearch)
+    );
   }, [jobs, searchQuery]);
 
   if (!isOpen) return null;

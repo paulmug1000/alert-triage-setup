@@ -15,6 +15,7 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { compileSearchQuery } from "../utils/searchHelpers.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { evaluateStage1MasterComparisonTabDirect, STAGE1_RELATIONAL_COMP_TABS } from "./relationalMasterPlTimeService.js";
@@ -837,10 +838,16 @@ export async function inspectRelationalDomain({
     }
   }
 
-  const escSearch = escapeIlikePattern_(search);
-  if (escSearch && spec.searchCols.length > 0) {
-    const orExpr = spec.searchCols.map((c) => `${c}.ilike.%${escSearch}%`).join(",");
-    query = query.or(orExpr);
+  const parsedSearch = compileSearchQuery(search);
+  if (!parsedSearch.isEmpty && spec.searchCols.length > 0) {
+    const safeTerms = parsedSearch.terms
+      .slice(0, 6)
+      .map((t) => escapeIlikePattern_(t))
+      .filter(Boolean);
+    for (const esc of safeTerms) {
+      const orExpr = spec.searchCols.map((c) => `${c}.ilike.%${esc}%`).join(",");
+      query = query.or(orExpr);
+    }
   }
 
   for (const ord of spec.orderBy || []) {
@@ -1049,10 +1056,16 @@ export async function inspectExecutionLogsDirect({
     .select(cols, { count: "exact" })
     .eq("client_id", ctx.clientId);
 
-  const escSearch = escapeIlikePattern_(search);
-  if (escSearch) {
+  const parsedSearch = compileSearchQuery(search);
+  if (!parsedSearch.isEmpty) {
     const searchCols = cleanSource === "automation" ? ["category", "summary", "details"] : ["function_name", "summary", "status"];
-    query = query.or(searchCols.map((c) => `${c}.ilike.%${escSearch}%`).join(","));
+    const safeTerms = parsedSearch.terms
+      .slice(0, 6)
+      .map((t) => escapeIlikePattern_(t))
+      .filter(Boolean);
+    for (const esc of safeTerms) {
+      query = query.or(searchCols.map((c) => `${c}.ilike.%${esc}%`).join(","));
+    }
   }
 
   query = query.order("sort_seq", { ascending: false }).range(cleanOffset, cleanOffset + cleanLimit - 1);

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import FleetSettingsReviewModal from "./globalSettings/FleetSettingsReviewModal";
@@ -191,7 +192,7 @@ export default function FleetClientSettingsMatrixView({
   );
 
   const visibleClients = useMemo(() => {
-    const q = clientSearch.trim().toLowerCase();
+    const parsedClientSearch = compileSearchQuery(clientSearch);
     return clients.filter((c) => {
       if (clientFilter === "sandbox") {
         if (!c.isSandboxTest) return false;
@@ -202,7 +203,7 @@ export default function FleetClientSettingsMatrixView({
         if (clientFilter === "standard" && c.isSelfServe) return false;
         if (clientFilter === "selfServe" && !c.isSelfServe) return false;
       }
-      if (q && !String(c.clientName || "").toLowerCase().includes(q)) return false;
+      if (!parsedClientSearch.isEmpty && !matchesCompiledSearchQuery(c.clientName || "", parsedClientSearch)) return false;
       return true;
     });
   }, [clients, clientFilter, clientSearch]);
@@ -227,15 +228,13 @@ export default function FleetClientSettingsMatrixView({
   }, [stagedGroups]);
 
   const visibleSettings = useMemo(() => {
-    const q = settingSearch.trim().toLowerCase();
+    const parsedSettingSearch = compileSearchQuery(settingSearch);
     return FLEET_SETTINGS_CATALOG.filter((field) => {
       if (field.retired) return false;
       if (activeSectionFilter !== "all" && field.section !== activeSectionFilter) return false;
       if (showStagedOnly && isDirty && !stagedSettingIds.has(field.id)) return false;
-      if (q) {
-        const hay = `${field.label} ${field.group} ${field.section} ${field.keywords || ""} ${field.cellRef || ""}`.toLowerCase();
-        const tokens = q.split(/\s+/).filter(Boolean);
-        if (!tokens.every((t) => hay.includes(t))) return false;
+      if (!parsedSettingSearch.isEmpty) {
+        if (!matchesCompiledSearchQuery([field.label, field.group, field.section, field.keywords, field.cellRef], parsedSettingSearch)) return false;
       }
       if (showDiffsOnly && visibleClients.length > 1) {
         const distinct = new Set(visibleClients.map((c) => String(getEffectiveValue(c, field.id) ?? "")));
@@ -659,7 +658,7 @@ export default function FleetClientSettingsMatrixView({
     const displayText =
       cellTextDrafts[draftKey] !== undefined ? cellTextDrafts[draftKey] : String(effVal);
     const isIncomeClient = getEffectiveValue(client, "customisation.revenueFocus") === "Income";
-    const isJobPctDisabled = isReadOnly || (field.id === "jobs.jobCostingPct" && isIncomeClient);
+    const isJobPctDisabled = isReadOnly;
 
     return (
       <div
@@ -696,8 +695,8 @@ export default function FleetClientSettingsMatrixView({
               const lbl = isObj ? opt.label : (field.optionLabels?.[opt] || opt);
               const optDisabled =
                 isIncomeClient &&
-                field.id === "customisation.useDirectContractorCosts" &&
-                String(val) === "Yes";
+                field.id === "customisation.useDirectPassthroughCosts" &&
+                String(val) === "No";
               return (
                 <option key={String(val)} value={val} disabled={optDisabled}>
                   {lbl}

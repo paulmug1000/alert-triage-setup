@@ -31,22 +31,21 @@ export default function DirectCostsSettingsFields({
   const [pctFocused, setPctFocused] = useState(false);
 
   const isIncomeMode = String(revenueOrIncomeMode || "Revenue").trim().toLowerCase() === "income";
-  const contrYes = !isIncomeMode && String(useDirectContractorCosts || "No").trim().toLowerCase() === "yes";
-  const ptYes = String(useDirectPassthroughCosts || "No").trim().toLowerCase() === "yes";
-  const isContrLocked = disabled || isIncomeMode || Number(jobCostingPct) > 0;
+  const contrYes = String(useDirectContractorCosts || "No").trim().toLowerCase() === "yes";
+  const ptYes = isIncomeMode || String(useDirectPassthroughCosts || "No").trim().toLowerCase() === "yes";
+  const isContrLocked = disabled || Number(jobCostingPct) > 0;
+  const isPtLocked = disabled || isIncomeMode;
   const pctInputValue = pctFocused && pctDraft !== null ? pctDraft : formatPctInputFromRatio(jobCostingPct);
 
   const emitChange = (patch) => {
     if (typeof onChange !== "function") return;
-    const nextPct = isIncomeMode
-      ? 0
-      : Math.min(1, Math.max(0, patch.jobCostingPct !== undefined ? Number(patch.jobCostingPct) || 0 : Number(jobCostingPct) || 0));
-    const nextContr = isIncomeMode
-      ? "No"
-      : nextPct > 0
-        ? "Yes"
-        : (patch.useDirectContractorCosts !== undefined ? patch.useDirectContractorCosts : (contrYes ? "Yes" : "No"));
-    const nextPt = patch.useDirectPassthroughCosts !== undefined ? patch.useDirectPassthroughCosts : (ptYes ? "Yes" : "No");
+    const nextPct = Math.min(1, Math.max(0, patch.jobCostingPct !== undefined ? Number(patch.jobCostingPct) || 0 : Number(jobCostingPct) || 0));
+    const nextContr = nextPct > 0
+      ? "Yes"
+      : (patch.useDirectContractorCosts !== undefined ? patch.useDirectContractorCosts : (contrYes ? "Yes" : "No"));
+    const nextPt = isIncomeMode
+      ? "Yes"
+      : (patch.useDirectPassthroughCosts !== undefined ? patch.useDirectPassthroughCosts : (ptYes ? "Yes" : "No"));
     onChange({
       useDirectContractorCosts: nextContr,
       useDirectPassthroughCosts: nextPt,
@@ -78,11 +77,7 @@ export default function DirectCostsSettingsFields({
           <option value="No" disabled={isContrLocked}>No</option>
           <option value="Yes">Yes</option>
         </select>
-        {isIncomeMode ? (
-          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
-            Disabled while Revenue or income focus is set to Income.
-          </div>
-        ) : Number(jobCostingPct) > 0 ? (
+        {Number(jobCostingPct) > 0 ? (
           <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
             Enabled automatically while job costing % is above 0%.
           </div>
@@ -95,26 +90,31 @@ export default function DirectCostsSettingsFields({
           Use direct pass-through costs?
         </label>
         <select
+          key={isPtLocked ? "locked" : "unlocked"}
           value={ptYes ? "Yes" : "No"}
-          disabled={disabled}
+          disabled={isPtLocked}
           onChange={(e) => emitChange({ useDirectPassthroughCosts: e.target.value })}
-          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box", background: isPtLocked ? "#F1F5F9" : "#FFFFFF", color: isPtLocked ? "#64748B" : "#0F172A" }}
         >
-          <option value="No">No</option>
+          <option value="No" disabled={isPtLocked}>No</option>
           <option value="Yes">Yes</option>
         </select>
-        {!ptYes && hasStalePassthroughCats && (
+        {isIncomeMode ? (
+          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
+            Required while Revenue or income focus is set to Income.
+          </div>
+        ) : !ptYes && hasStalePassthroughCats ? (
           <div style={{ fontSize: "11px", color: "#B45309", marginTop: "4px" }}>
             Saved pass-through accounting categories are still selected. Review them in accounting settings.
           </div>
-        )}
+        ) : null}
         {isSysAdmin && typeof renderCellRef === "function" ? renderCellRef("KeyInfo!D11") : null}
       </div>
 
       {contrYes && (
         <div data-setting-id="setting-jobs-jobCostingPct">
           <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
-            Job costing %
+            Job costing % <span style={{ fontWeight: "400", color: "#64748B" }}>(% of revenue − pass-through costs)</span>
           </label>
           <input
             type="number"

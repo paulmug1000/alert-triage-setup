@@ -141,6 +141,14 @@ export function sanitizeSheetMatrix_(rows) {
 // 2. DATE, AMOUNT & COMPARISON HELPERS (100% VERBATIM 1_Core_and_Xero.gs)
 // ============================================================================
 
+const EN_MONTH_RE_SRC_ = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?";
+const EN_WEEKDAY_RE_SRC_ = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+const STRICT_FALLBACK_DATE_RES_ = [
+  new RegExp(`^${EN_MONTH_RE_SRC_}\\s+\\d{1,2},?\\s+\\d{2,4}(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?\\s*(?:AM|PM|Z|GMT|UTC|[+-]\\d{2}:?\\d{2})?)?$`, "i"),
+  new RegExp(`^${EN_WEEKDAY_RE_SRC_},\\s+\\d{1,2}\\s+${EN_MONTH_RE_SRC_}\\s+\\d{4}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?\\s*(?:GMT|UTC|Z|[+-]\\d{2}:?\\d{2})?)?$`, "i"),
+  new RegExp(`^${EN_WEEKDAY_RE_SRC_}\\s+${EN_MONTH_RE_SRC_}\\s+\\d{1,2}\\s+\\d{4}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?.*)?$`, "i"),
+];
+
 export function normalizeDateToYmd_(val, timeZone = "Europe/London") {
   if (val === null || val === undefined || val === "") return "";
   const tz = timeZone || "Europe/London";
@@ -183,9 +191,11 @@ export function normalizeDateToYmd_(val, timeZone = "Europe/London") {
       if (y.length === 2) y = (parseInt(y, 10) > 50 ? "19" : "20") + y;
       return `${y}-${dmyMatch[2].padStart(2, "0")}-${dmyMatch[1].padStart(2, "0")}`;
     }
-    const d = new Date(s);
-    if (!isNaN(d.getTime())) {
-      return formatGasDate(d, tz, "yyyy-MM-dd");
+    if (STRICT_FALLBACK_DATE_RES_.some((re) => re.test(s))) {
+      const d = new Date(s);
+      if (!isNaN(d.getTime())) {
+        return formatGasDate(d, tz, "yyyy-MM-dd");
+      }
     }
   }
   return "";

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import { useRouter } from "next/router";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -1371,15 +1372,13 @@ export default function ClientSettingsView({
   }, [potentialBankAccounts, settings?.accounting?.bankAccounts, settings?.accounting?.taxReserveBankAccounts, settings?.accounting?.nonCashBankAccounts, bankModalTarget]);
 
   const filteredModalAccounts = useMemo(() => {
-    if (!bankSearchQuery.trim()) return combinedModalAccounts;
-    const q = bankSearchQuery.toLowerCase().trim();
-    return combinedModalAccounts.filter(acc =>
-      (acc.name && acc.name.toLowerCase().includes(q)) ||
-      (acc.code && acc.code.toLowerCase().includes(q)) ||
-      (acc.currency && acc.currency.toLowerCase().includes(q)) ||
-      (acc.subType && acc.subType.toLowerCase().includes(q)) ||
-      (acc.type && acc.type.toLowerCase().includes(q)) ||
-      (acc.accountType && acc.accountType.toLowerCase().includes(q))
+    const parsedSearch = compileSearchQuery(bankSearchQuery);
+    if (parsedSearch.isEmpty) return combinedModalAccounts;
+    return combinedModalAccounts.filter((acc) =>
+      matchesCompiledSearchQuery(
+        [acc.name, acc.code, acc.currency, acc.subType, acc.type, acc.accountType],
+        parsedSearch
+      )
     );
   }, [combinedModalAccounts, bankSearchQuery]);
 

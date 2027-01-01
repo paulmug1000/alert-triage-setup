@@ -183,7 +183,7 @@ function buildInvoiceSearchText_(inv, attachedJobs) {
     inv?.lineSummary || "",
     inv?.slotDesc || "",
     jobNamesJoined,
-    ...attachedJobs.map((aj) => `${aj?.client || ""} ${aj?.jobName || ""} ${aj?.dateRangeLabel || ""} ${aj?.projectCode || ""} ${aj?.monthLabel || ""}`),
+    ...attachedJobs.flatMap((aj) => [aj?.client || "", aj?.jobName || "", aj?.dateRangeLabel || "", aj?.projectCode || "", aj?.monthLabel || ""]),
     inv?.isUnassigned ? (inv?.isPrePulse ? "pre-pulse" : "unassigned") : (inv?.isPrePulse ? "pre-pulse" : ""),
     inv?.isCreditNote ? "credit note" : "",
     inv?.hasActiveOverride ? "custom" : "",
@@ -195,7 +195,7 @@ function buildInvoiceSearchText_(inv, attachedJobs) {
     String(inv?.grossAmount ?? ""),
   ]
     .filter(Boolean)
-    .join(" ")
+    .join("\n")
     .toLowerCase();
 }
 
@@ -213,7 +213,7 @@ function buildDirectCostSearchText_(it, attachedJobs) {
     it?.accountName || "",
     it?.slotDesc || "",
     jobNamesJoined,
-    ...attachedJobs.map((aj) => `${aj?.client || ""} ${aj?.jobName || ""} ${aj?.dateRangeLabel || ""} ${aj?.projectCode || ""}`),
+    ...attachedJobs.flatMap((aj) => [aj?.client || "", aj?.jobName || "", aj?.dateRangeLabel || "", aj?.projectCode || ""]),
     it?.isUnassigned ? (it?.isPrePulse ? "pre-pulse" : "unassigned") : (it?.isPrePulse ? "pre-pulse" : ""),
     it?.isCreditNote ? "credit note" : "",
     it?.hasActiveOverride ? "custom" : "",
@@ -226,7 +226,7 @@ function buildDirectCostSearchText_(it, attachedJobs) {
     String(it?.grossAmount ?? ""),
   ]
     .filter(Boolean)
-    .join(" ")
+    .join("\n")
     .toLowerCase();
 }
 

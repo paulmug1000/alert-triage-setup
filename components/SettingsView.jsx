@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import dynamic from "next/dynamic";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -1076,9 +1077,8 @@ export default function SettingsView({
                         }
 
                         if (securitySearch.trim()) {
-                          const q = securitySearch.toLowerCase();
-                          const combined = `${item.user || ""} ${item.client || ""} ${item.action || ""} ${item.ip || ""} ${item.summary || ""} ${item.provider || ""}`.toLowerCase();
-                          if (!combined.includes(q)) return false;
+                          const parsedSecSearch = compileSearchQuery(securitySearch);
+                          if (!parsedSecSearch.isEmpty && !matchesCompiledSearchQuery([item.user, item.client, item.action, item.ip, item.summary, item.provider], parsedSecSearch)) return false;
                         }
                         return true;
                       });

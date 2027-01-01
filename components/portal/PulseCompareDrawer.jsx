@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { CompareScalesIcon } from "./PulseCompareTrigger";
 import {
   analyzeFigureComparison,
@@ -95,17 +96,12 @@ export default function PulseCompareDrawer({
     }
   };
 
-  const qLower = searchTerm.trim().toLowerCase();
+  const parsedSearch = compileSearchQuery(searchTerm);
   const filterDriverItem = (it) => {
-    if (!qLower) return true;
-    return (
-      String(it.displayLabel || "").toLowerCase().includes(qLower) ||
-      String(it.summaryLabel || "").toLowerCase().includes(qLower) ||
-      String(it.name || "").toLowerCase().includes(qLower) ||
-      String(it.client || "").toLowerCase().includes(qLower) ||
-      String(it.jobName || "").toLowerCase().includes(qLower) ||
-      String(it.staffKind || "").toLowerCase().includes(qLower) ||
-      String(it.sectionTitle || "").toLowerCase().includes(qLower)
+    if (parsedSearch.isEmpty) return true;
+    return matchesCompiledSearchQuery(
+      [it.displayLabel, it.summaryLabel, it.name, it.client, it.jobName, it.staffKind, it.sectionTitle],
+      parsedSearch
     );
   };
 

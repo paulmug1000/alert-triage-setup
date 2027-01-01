@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Link from "next/link";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -996,15 +997,11 @@ export default function IntegrationsView({
     if (managedClient?.clientName) {
       list = list.filter((c) => c.clientName?.toLowerCase() === managedClient.clientName.toLowerCase());
     }
-    if (!searchTerm.trim()) return list;
-    const term = searchTerm.toLowerCase().trim();
-    return list.filter((c) => {
-      const matchName = c.clientName?.toLowerCase().includes(term);
-      const matchAcc = c.accountingTool?.toLowerCase().includes(term);
-      const matchCrm = c.crmTool?.toLowerCase().includes(term);
-      const matchId = c.clientId?.toLowerCase().includes(term);
-      return matchName || matchAcc || matchCrm || matchId;
-    });
+    const parsedSearch = compileSearchQuery(searchTerm);
+    if (parsedSearch.isEmpty) return list;
+    return list.filter((c) =>
+      matchesCompiledSearchQuery([c.clientName, c.accountingTool, c.crmTool, c.clientId], parsedSearch)
+    );
   }, [clientsData, searchTerm, managedClient]);
 
   const metrics = useMemo(() => {

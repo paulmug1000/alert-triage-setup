@@ -15,7 +15,8 @@ test("cat224.1: critical crash & modal-lifecycle fixes (B11-F1, B11-F2, B12b-H1,
   assert.match(sendDates, /useEffect\(\(\)\s*=>\s*\{\s*if \(!isOpen\) return;\s*setSendDay\("28"\)/);
 
   const override = read("components/FormulaOverrideConfirmModal.jsx");
-  assert.match(override, /zIndex:\s*10050/);
+  assert.match(override, /Math\.max\(10050,\s*Number\(zIndex\)\s*\|\|\s*10050\)/);
+  assert.match(override, /zIndex:\s*overlayZIndex/);
 
   const taxModal = read("components/ActualTaxBillModal.jsx");
   assert.match(taxModal, /monthOptionsRef\s*=\s*useRef\(monthOptions\)/);

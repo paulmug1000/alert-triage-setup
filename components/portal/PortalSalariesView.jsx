@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -760,11 +761,9 @@ export default function PortalSalariesView({
   const matchesSearchAndFilter = useCallback(
     (emp) => {
       if (!emp) return false;
-      const q = searchTerm.trim().toLowerCase();
-      if (q) {
-        const empName = String(emp.cells?.[0] || "").toLowerCase();
-        const empRole = String(emp.cells?.[1] || "").toLowerCase();
-        if (!empName.includes(q) && !empRole.includes(q)) {
+      const parsedSearch = compileSearchQuery(searchTerm);
+      if (!parsedSearch.isEmpty) {
+        if (!matchesCompiledSearchQuery([emp.cells?.[0], emp.cells?.[1]], parsedSearch)) {
           return false;
         }
       }

@@ -41,7 +41,7 @@ export default function JobDualDirectCostsFields({
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
               <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155" }}>
-                Direct contractor costs
+                Contractor costs
                 {isSysAdmin ? <span style={{ marginLeft: "6px", fontSize: "10px", color: "#94A3B8" }}>Col K</span> : null}
               </label>
               {Number(jobCostingPct) > 0 && !readOnly && (
@@ -71,7 +71,7 @@ export default function JobDualDirectCostsFields({
         {showPassthrough && (
           <div>
             <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
-              Direct pass-through costs
+              Pass-through costs
               {isSysAdmin ? <span style={{ marginLeft: "6px", fontSize: "10px", color: "#94A3B8" }}>Col Q</span> : null}
             </label>
             <input

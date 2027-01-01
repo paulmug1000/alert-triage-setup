@@ -37,18 +37,19 @@ export default function PortalJobModalDirectCostsSection({
   const revNum = parseMoney(editingJob?.revenue, thousandsSeparator) || 0;
   const contrStr = String(editingJob?.contractorCosts ?? "").trim();
   const ptStr = String(editingJob?.externalCosts ?? "").trim();
+  const ptNum = ptStr !== "" ? (parseMoney(ptStr, thousandsSeparator) || 0) : 0;
+  const autoPreview = Math.round(Math.max(0, revNum - Math.max(0, ptNum)) * jcPct * 100) / 100;
   const contrNum = contrStr !== ""
     ? (parseMoney(contrStr, thousandsSeparator) || 0)
-    : (useContr && jcPct > 0 && !optOut ? Math.round(revNum * jcPct * 100) / 100 : 0);
-  const ptNum = ptStr !== "" ? (parseMoney(ptStr, thousandsSeparator) || 0) : 0;
+    : (useContr && jcPct > 0 && !optOut ? autoPreview : 0);
   const totalDc = Math.round((contrNum + ptNum) * 100) / 100;
-  const autoPreview = Math.round(revNum * jcPct * 100) / 100;
   const fmt = (n) => formatMoney(n, 2, currencySymbol, thousandsSeparator);
 
   const showContr = Boolean(useContr || contrNum > 0.005);
   const showPt = Boolean(usePt || ptNum > 0.005);
+  const showBoth = showContr && showPt;
   const isIncomeMode = String(editingJob?.revenueOrIncomeMode || "").trim().toLowerCase() === "income";
-  const gridCols = showContr && showPt ? "2fr 2fr 2fr" : "2fr 2fr";
+  const gridCols = showBoth ? "2fr 2fr 2fr" : "1fr";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
@@ -138,7 +139,7 @@ export default function PortalJobModalDirectCostsSection({
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "2px" }}>
                 <label style={formLabelStyle}>
-                  Direct contractor costs
+                  Contractor costs
                   {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col K</span> : null}
                 </label>
                 {jcPct > 0 && !isReadOnly && (
@@ -188,7 +189,7 @@ export default function PortalJobModalDirectCostsSection({
           {showPt && (
             <div>
               <label style={formLabelStyle}>
-                Direct pass-through costs
+                Pass-through costs
                 {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col Q</span> : null}
               </label>
               <input
@@ -202,18 +203,20 @@ export default function PortalJobModalDirectCostsSection({
             </div>
           )}
 
-          <div>
-            <label style={formLabelStyle}>
-              {isRetainerRow3 ? "Total monthly direct costs (excl. VAT)" : "Total direct costs (excl. VAT)"}
-            </label>
-            <input
-              type="text"
-              readOnly
-              disabled
-              value={fmt(totalDc)}
-              style={{ ...formInputStyle, background: "#f1f5f9", color: "#334155", fontWeight: 600, cursor: "not-allowed" }}
-            />
-          </div>
+          {showBoth && (
+            <div>
+              <label style={formLabelStyle}>
+                {isRetainerRow3 ? "Total monthly direct costs (excl. VAT)" : "Total direct costs (excl. VAT)"}
+              </label>
+              <input
+                type="text"
+                readOnly
+                disabled
+                value={fmt(totalDc)}
+                style={{ ...formInputStyle, background: "#f1f5f9", color: "#334155", fontWeight: 600, cursor: "not-allowed" }}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -350,14 +350,22 @@ export function resolveClientSettingsDirectCostsV2Save(tki, settings, resolveFn)
     : settings?.customisation?.jobCostingPct !== undefined
       ? normalizeJobCostingPct(settings.customisation.jobCostingPct, 0)
       : prev.jobCostingPct;
+  const revFocus =
+    settings?.customisation?.revenueFocus ??
+    settings?.main?.revenueOrIncomeMode ??
+    tki?.revenue_or_income_mode ??
+    "Revenue";
+  const isIncomeFocus = String(revFocus).trim().toLowerCase() === "income";
   const useContr = pct > 0
     ? "Yes"
     : (settings?.customisation?.useDirectContractorCosts !== undefined
       ? normalizeYesNoFlag(settings.customisation.useDirectContractorCosts, "No")
       : (prev.useDirectContractorCosts ? "Yes" : "No"));
-  const usePt = settings?.customisation?.useDirectPassthroughCosts !== undefined
-    ? normalizeYesNoFlag(settings.customisation.useDirectPassthroughCosts, "No")
-    : (prev.useDirectPassthroughCosts ? "Yes" : "No");
+  const usePt = isIncomeFocus
+    ? "Yes"
+    : (settings?.customisation?.useDirectPassthroughCosts !== undefined
+      ? normalizeYesNoFlag(settings.customisation.useDirectPassthroughCosts, "No")
+      : (prev.useDirectPassthroughCosts ? "Yes" : "No"));
   return {
     active,
     tkiPatch: active ? { use_direct_contractor_costs: useContr, use_direct_passthrough_costs: usePt, job_costing_pct: pct } : {},

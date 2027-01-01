@@ -183,7 +183,8 @@ test("FE-P-C1 + FE-P-C2 + FE-M-H8: PortalOutgoingsView emits per-unlocked-cell w
 
 test("FE-P-C3: InvoicesNewJobModal and PortalJobsView use secured /api/portal/create-job-from-invoice with zIndex 10050 and rollback", () => {
   const invModalSrc = readRel("components/InvoicesNewJobModal.jsx");
-  assert.match(invModalSrc, /zIndex:\s*10050/);
+  assert.match(invModalSrc, /Math\.max\(10050,\s*Number\(zIndex\)\s*\|\|\s*10050\)/);
+  assert.match(invModalSrc, /zIndex:\s*overlayZIndex/);
   assert.match(invModalSrc, /if \(surface === "portal"\) return;/);
   assert.match(invModalSrc, /\/api\/portal\/create-job-from-invoice/);
   assert.match(invModalSrc, /sanitizeSpreadsheetTerms/);

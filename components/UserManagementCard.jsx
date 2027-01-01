@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { toast, dismissToast } from "../utils/toastManager";
@@ -410,16 +411,12 @@ export default function UserManagementCard({
   };
 
   const filteredUsers = useMemo(() => {
+    const parsedSearch = compileSearchQuery(searchQuery);
     return users.filter(u => {
       if (roleFilter !== "all" && u.role !== roleFilter) return false;
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.trim().toLowerCase();
-      const emailMatch = String(u.email || "").toLowerCase().includes(q);
-      const nameMatch = String(u.name || "").toLowerCase().includes(q);
-      const clientMatch = Array.isArray(u.assignedClients)
-        ? u.assignedClients.some(c => String(c).toLowerCase().includes(q))
-        : String(u.assignedClients || "").toLowerCase().includes(q);
-      return emailMatch || nameMatch || clientMatch;
+      if (parsedSearch.isEmpty) return true;
+      const clientFields = Array.isArray(u.assignedClients) ? u.assignedClients : [u.assignedClients];
+      return matchesCompiledSearchQuery([u.email, u.name, ...clientFields], parsedSearch);
     });
   }, [users, roleFilter, searchQuery]);
 
@@ -441,9 +438,9 @@ export default function UserManagementCard({
   }, [clientNames, formClients]);
 
   const filteredClientOptions = useMemo(() => {
-    if (!clientSearch.trim()) return editableClientOptions;
-    const q = clientSearch.trim().toLowerCase();
-    return editableClientOptions.filter(c => c.toLowerCase().includes(q));
+    const parsedClientSearch = compileSearchQuery(clientSearch);
+    if (parsedClientSearch.isEmpty) return editableClientOptions;
+    return editableClientOptions.filter((c) => matchesCompiledSearchQuery(c, parsedClientSearch));
   }, [editableClientOptions, clientSearch]);
 
   return (

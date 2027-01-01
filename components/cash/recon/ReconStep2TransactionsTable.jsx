@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../../utils/searchHelpers";
 import Spinner from "../../Spinner";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { toast } from "../../../utils/toastManager";
@@ -47,9 +48,9 @@ function SearchableOptionSelect({
   }, [open]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter((opt) => opt.toLowerCase().includes(q));
+    const parsedSearch = compileSearchQuery(query);
+    if (parsedSearch.isEmpty) return options;
+    return options.filter((opt) => matchesCompiledSearchQuery(opt, parsedSearch));
   }, [options, query]);
 
   return (
@@ -258,7 +259,7 @@ export default function ReconStep2TransactionsTable({
   }, [combinedRows]);
 
   const visibleRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(search);
     return combinedRows.filter((r) => {
       if (filterMode === "review" && !needsReviewRows.some((nr) => nr._uid === r._uid)) return false;
       if (filterMode === "unreconciled" && r._kind !== "unreconciled") return false;
@@ -277,12 +278,12 @@ export default function ReconStep2TransactionsTable({
           return false;
         }
       }
-      if (q) {
-        const splitText = isSplitTx(r) && Array.isArray(r.splits)
-          ? r.splits.map((l) => `${l?.cash_category || ""} ${l?.pl_category || ""} ${l?.note || ""}`).join(" ")
-          : "";
-        const hay = `${r.date || ""} ${formatDateDMmmYy(r.date) || ""} ${r.payee || ""} ${r.particulars || ""} ${r.reference || ""} ${r.category || ""} ${r.plCategory || ""} ${splitText}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (!parsedSearch.isEmpty) {
+        const splitFields = isSplitTx(r) && Array.isArray(r.splits)
+          ? r.splits.flatMap((l) => [l?.cash_category, l?.pl_category, l?.note])
+          : [];
+        const fields = [r.date, formatDateDMmmYy(r.date), r.payee, r.particulars, r.reference, r.category, r.plCategory, ...splitFields];
+        if (!matchesCompiledSearchQuery(fields, parsedSearch)) return false;
       }
       return true;
     });

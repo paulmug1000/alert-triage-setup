@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
@@ -333,7 +334,7 @@ export default function PortalInvoiceDetailModal({
 
   const candidateConfirmedJobs = useMemo(() => {
     const allJobs = Object.values(jobsById || {});
-    const q = pickerSearch.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(pickerSearch);
     const excludeJobIds = new Set(
       (invoice?.attachedJobs || []).map((aj) => aj.jobId)
     );
@@ -341,9 +342,8 @@ export default function PortalInvoiceDetailModal({
       .filter((j) => {
         if (!j || j.type !== "Confirmed") return false;
         if (pickerMode === "move" && excludeJobIds.has(j.id)) return false;
-        if (!q) return true;
-        const hay = `${j.client || ""} ${j.jobName || ""} ${j.projectCode || ""}`.toLowerCase();
-        return hay.includes(q);
+        if (parsedSearch.isEmpty) return true;
+        return matchesCompiledSearchQuery([j.client, j.jobName, j.projectCode], parsedSearch);
       })
       .map((j) => ({
         job: j,
@@ -3513,6 +3513,7 @@ export default function PortalInvoiceDetailModal({
           }}
           surface={isSysAdmin || effectiveCanAssign ? "portal" : "portal"}
           currencySymbol={currencySymbol}
+          zIndex={Math.max(10060, (Number(zIndex) || 10050) + 10)}
           onClose={() => setShowNewJobModal(false)}
           onMarkPullPending={() => {}}
           onSuccess={async () => {

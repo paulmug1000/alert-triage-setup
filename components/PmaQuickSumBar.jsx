@@ -544,7 +544,7 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
         position: "fixed",
         bottom: "18px",
         right: "24px",
-        zIndex: 1100,
+        zIndex: 1003,
         display: "flex",
         alignItems: "center",
         flexWrap: "wrap",

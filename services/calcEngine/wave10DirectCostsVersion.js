@@ -143,7 +143,8 @@ export function resolveDirectCostsSettings(tenantKeyInfo) {
 
   let jobCostingPct = normalizeJobCostingPct(rawPct, 0);
   let useDirectContractorCosts = normalizeYesNoFlag(rawContr, "No") === "Yes";
-  const useDirectPassthroughCosts = normalizeYesNoFlag(rawPt, "No") === "Yes";
+  const isIncome = String(tki.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const useDirectPassthroughCosts = isIncome ? true : normalizeYesNoFlag(rawPt, "No") === "Yes";
   if (jobCostingPct > 0) {
     useDirectContractorCosts = true;
   }

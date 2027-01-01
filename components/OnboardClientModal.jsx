@@ -1,5 +1,6 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { toSafeExternalHref, buildConnectionEmailContent, sanitizeSpreadsheetTerms } from "../utils/helpers";
@@ -145,8 +146,9 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
     }
   };
 
+  const parsedFolderSearch = compileSearchQuery(folderSearch);
   const filteredFolders = foldersList.filter((f) =>
-    f.name.toLowerCase().includes(folderSearch.trim().toLowerCase())
+    parsedFolderSearch.isEmpty || matchesCompiledSearchQuery(f.name || "", parsedFolderSearch)
   );
 
   const finishOnboardingToChecklist = (dataToUse) => {

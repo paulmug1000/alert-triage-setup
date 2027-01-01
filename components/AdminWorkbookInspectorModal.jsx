@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
@@ -179,16 +180,16 @@ export default function AdminWorkbookInspectorModal({
   const activeGrid = viewMode === "formulas" ? gridData.formulasGrid : gridData.valuesGrid;
 
   const filteredRowIndices = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     const total = Math.max(activeGrid.length, 30);
     const indices = [];
     for (let r = 0; r < total; r++) {
-      if (!q) {
+      if (parsedSearch.isEmpty) {
         indices.push(r);
         continue;
       }
       const rowArr = activeGrid[r] || [];
-      if (rowArr.some((cell) => String(cell ?? "").toLowerCase().includes(q))) {
+      if (matchesCompiledSearchQuery(rowArr, parsedSearch)) {
         indices.push(r);
       }
     }
@@ -592,13 +593,13 @@ export default function AdminWorkbookInspectorModal({
             <div style={{ flex: 1, overflow: "auto", padding: "16px 20px" }}>
               {(() => {
                 const rawRows = Array.isArray(execLogsGrid) ? execLogsGrid.slice(1) : [];
-                const q = searchQuery.trim().toLowerCase();
+                const parsedSearch = compileSearchQuery(searchQuery);
                 const execRows = rawRows
                   .map((r, idx) => ({ row: Array.isArray(r) ? r : [], rowNumber: idx + 1 }))
                   .filter(({ row }) => {
                     if (!row.length || (!row[0] && !row[1])) return false;
-                    if (!q) return true;
-                    return row.some((c) => String(c ?? "").toLowerCase().includes(q));
+                    if (parsedSearch.isEmpty) return true;
+                    return matchesCompiledSearchQuery(row, parsedSearch);
                   });
 
                 if (execRows.length === 0) {

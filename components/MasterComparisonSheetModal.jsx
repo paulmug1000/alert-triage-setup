@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
@@ -371,7 +372,7 @@ export default function MasterComparisonSheetModal({
   const { discrepancyRowCount, filteredDataRows, totalActiveDataRows } = useMemo(() => {
     const values = gridData.valuesGrid || [];
     const lastRow = Math.min(values.length - 1, getLastNonEmptyRowIdx(values));
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     let discCount = 0;
     const rows = [];
     const totalData = Math.max(0, lastRow - 4);
@@ -381,11 +382,8 @@ export default function MasterComparisonSheetModal({
       const hasDisc = isRowDiscrepancy(activeTab, rowVals, r);
       if (hasDisc) discCount++;
       if (discrepanciesOnly && !hasDisc) continue;
-      if (q) {
-        const match = visibleCols.some((c) =>
-          String(rowVals[c] ?? "").toLowerCase().includes(q)
-        );
-        if (!match) continue;
+      if (!parsedSearch.isEmpty) {
+        if (!matchesCompiledSearchQuery(visibleCols.map((c) => rowVals[c]), parsedSearch)) continue;
       }
       rows.push(r);
     }

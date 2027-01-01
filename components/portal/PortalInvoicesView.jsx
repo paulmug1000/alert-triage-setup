@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { PortalTableSkeleton } from "../Skeleton";
@@ -360,10 +361,10 @@ export default function PortalInvoicesView({
   // - Status counts respect the selected period + search query
   // - All-dates action filters (Overdue, Overdue to send, Unassigned) count across all dates (respecting search query)
   const filterCounts = useMemo(() => {
-    const qLower = searchTerm.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     const searchFiltered = assignedTableInvoices.filter((inv) => {
       if (!showPrePulse && inv?.isPrePulse) return false;
-      if (qLower && !(inv._searchText || "").includes(qLower)) return false;
+      if (!parsedSearch.isEmpty && !matchesCompiledSearchQuery(inv._searchText || "", parsedSearch)) return false;
       return true;
     });
 
@@ -411,8 +412,8 @@ export default function PortalInvoicesView({
   }, [assignedTableInvoices, searchTerm, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, showPrePulse, showPaidInvoices]);
 
   const { filteredInvoices, outsideFilterInvoices, outsideFilterSummaryText } = useMemo(() => {
-    const qLower = searchTerm.trim().toLowerCase();
-    if (!qLower) {
+    const parsedSearch = compileSearchQuery(searchTerm);
+    if (parsedSearch.isEmpty) {
       return {
         filteredInvoices: filterAndSortPortalInvoices(assignedTableInvoices, {
           filter: filterType,
@@ -468,7 +469,7 @@ export default function PortalInvoicesView({
 
     for (const inv of assignedTableInvoices) {
       if (!inv) continue;
-      if (!(inv._searchText || "").includes(qLower)) continue;
+      if (!matchesCompiledSearchQuery(inv._searchText || "", parsedSearch)) continue;
       const reasons = [];
       if (!showPrePulse && inv.isPrePulse) reasons.push("pre-Pulse invoices");
       if (!showPaidInvoices && filterType !== "paid" && filterType !== "unassigned" && inv.status === "Paid") {

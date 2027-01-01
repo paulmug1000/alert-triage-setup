@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
@@ -774,7 +775,7 @@ export default function DirectCostsEditModal({
   };
 
   const filteredTargetJobs = useMemo(() => {
-    const cleanSearch = jobSearch.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(jobSearch);
     const targetTabLower = String(effectiveTabName || "Confirmed").toLowerCase();
     const sourceUuid = editSlot.jobUuid || job?.jobUuid || null;
 
@@ -791,15 +792,12 @@ export default function DirectCostsEditModal({
         return false;
       }
 
-      if (!cleanSearch) return true;
+      if (parsedSearch.isEmpty) return true;
       const mLabel = getRetainerRowMonthLabel(j.rows?.[0] || j, 0, j) || "";
       const fMonth = formatAssignmentMonthYear(j.rows?.[0]?.startDate || j.startDate) || "";
-      return (
-        String(j.jobName || "").toLowerCase().includes(cleanSearch) ||
-        String(j.client || "").toLowerCase().includes(cleanSearch) ||
-        String(j.projectCode || "").toLowerCase().includes(cleanSearch) ||
-        mLabel.toLowerCase().includes(cleanSearch) ||
-        fMonth.toLowerCase().includes(cleanSearch)
+      return matchesCompiledSearchQuery(
+        [j.jobName, j.client, j.projectCode, mLabel, fMonth],
+        parsedSearch
       );
     });
   }, [jobsList, jobSearch, effectiveTabName, editSlot.jobUuid, job?.jobUuid, rowNum, jobName, jobClient]);

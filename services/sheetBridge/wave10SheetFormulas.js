@@ -32,10 +32,10 @@ export const WAVE10_JOB_COL_HEADERS = Object.freeze({
 export function buildWave10JobRowFormulas(row1) {
   const r = Math.max(2, Math.trunc(Number(row1) || 2));
   return {
-    equivContractorFormula: `=IF(OR(AG${r}="",KeyInfo!$D$12=0),"",AG${r}*KeyInfo!$D$12)`,
+    equivContractorFormula: `=IF(OR(AG${r}="",KeyInfo!$D$12=0),"",MAX(0,AG${r}-N(Q${r}))*KeyInfo!$D$12)`,
     contractorCheckFormula: `=IF(AND(N${r}="",K${r}=""),"",N(N${r})-N(K${r}))`,
     totalDirectCostsFormula: `=IF(N(K${r})+N(Q${r})=0,"",N(K${r})+N(Q${r}))`,
-    autoContractorFormula: `=IF(AG${r}="","",AG${r}*KeyInfo!$D$12)`,
+    autoContractorFormula: `=IF(AG${r}="","",MAX(0,AG${r}-N(Q${r}))*KeyInfo!$D$12)`,
   };
 }
 
@@ -112,7 +112,7 @@ export function buildWave10PerformanceR63Formula(colLetter, monthIdx1Based) {
   const m1 = Math.max(1, Math.trunc(Number(monthIdx1Based) || 1));
   const calcsRow1 = m1 + 1;
   const taxCol = m1 <= 12 ? "G" : m1 <= 24 ? "V" : "AK";
-  return `=(${colLetter}57-IF(KeyInfo!$B$15="Income",${colLetter}22,${colLetter}6-(${colLetter}14+IF(KeyInfo!$D$8="Yes",N(Calcs!KA${calcsRow1}),0))))*$${taxCol}$55`;
+  return `=(${colLetter}57-IF(KeyInfo!$B$15="Income",${colLetter}22-IF(KeyInfo!$D$8="Yes",N(Calcs!KA${calcsRow1}),0),${colLetter}6-(${colLetter}14+IF(KeyInfo!$D$8="Yes",N(Calcs!KA${calcsRow1}),0))))*$${taxCol}$55`;
 }
 
 /**

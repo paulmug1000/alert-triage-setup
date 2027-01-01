@@ -582,12 +582,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 revenueFocus: nextFocus,
                                 directCostsMode: nextFocus === "Income" ? "Pass-through" : (prev.customisation?.directCostsMode || "Contractors"),
                                 ...(nextFocus === "Income"
-                                  ? { useDirectContractorCosts: "No", jobCostingPct: 0 }
+                                  ? { useDirectPassthroughCosts: "Yes" }
                                   : {})
-                              },
-                              ...(nextFocus === "Income"
-                                ? { jobs: { ...prev.jobs, jobCostingPct: 0 } }
-                                : {})
+                              }
                             }));
                           }}
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
@@ -3352,6 +3349,15 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <span>⇄</span>
                         <span>Swipe horizontally to view preview columns</span>
                       </div>
+                      {(() => {
+                        const crmW10 = Boolean(settings?.customisation?.wave10DirectCostsActive);
+                        const crmContr = String(settings?.customisation?.useDirectContractorCosts || "No").toLowerCase() === "yes";
+                        const crmPt = String(settings?.customisation?.useDirectPassthroughCosts || "No").toLowerCase() === "yes";
+                        const showCrmDcCol = !crmW10 || crmContr || crmPt;
+                        const crmDcColLabel = crmW10
+                          ? (crmContr && crmPt ? "Direct costs" : crmContr ? "Contractor costs" : "Pass-through costs")
+                          : (settings?.jobs?.jobCostingStyle === "JobCosting" ? "External costs" : "Direct costs");
+                        return (
                       <div style={{ border: "1px solid #E2E8F0", borderRadius: "8px", overflowX: "auto", WebkitOverflowScrolling: "touch", maxHeight: "420px" }}>
                         <table style={{ width: "100%", minWidth: "850px", borderCollapse: "collapse", fontSize: "11px", textAlign: "left", whiteSpace: "nowrap" }}>
                           <thead>
@@ -3359,9 +3365,11 @@ export function ClientSettingsTabsSection({ ctx }) {
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>Client</th>
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>Job</th>
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>Revenue</th>
-                              <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>
-                                {settings?.jobs?.jobCostingStyle === "JobCosting" ? "External costs" : "Direct costs"}
-                              </th>
+                              {showCrmDcCol && (
+                                <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>
+                                  {crmDcColLabel}
+                                </th>
+                              )}
                               <th style={{ padding: "7px 10px", fontWeight: "700", color: "#475569" }}>
                                 Start date <span style={{ fontSize: "10px", color: "#64748B" }}>↑</span>
                               </th>
@@ -3381,7 +3389,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                               if (list.length === 0) {
                                 return (
                                   <tr>
-                                    <td colSpan={10} style={{ padding: "20px", textAlign: "center", color: crmPreviewLoading ? "#0066CC" : "#94A3B8", fontStyle: crmPreviewLoading ? "normal" : "italic" }}>
+                                    <td colSpan={showCrmDcCol ? 10 : 9} style={{ padding: "20px", textAlign: "center", color: crmPreviewLoading ? "#0066CC" : "#94A3B8", fontStyle: crmPreviewLoading ? "normal" : "italic" }}>
                                       {crmPreviewLoading ? (
                                         <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontWeight: "600" }}>
                                           <Spinner size={14} color="#0066CC" /> Loading CRM preview data...
@@ -3399,7 +3407,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                                   <td style={{ padding: "6px 10px", fontWeight: "600", color: "#0F172A" }}>{deal[0] || "—"}</td>
                                   <td style={{ padding: "6px 10px", color: "#334155" }}>{deal[1] || "—"}</td>
                                   <td style={{ padding: "6px 10px", fontWeight: "600", color: "#0F172A" }}>{deal[3] || "—"}</td>
-                                  <td style={{ padding: "6px 10px", color: "#64748B" }}>{deal[4] || "—"}</td>
+                                  {showCrmDcCol && (
+                                    <td style={{ padding: "6px 10px", color: "#64748B" }}>{deal[4] || "—"}</td>
+                                  )}
                                   <td style={{ padding: "6px 10px", color: "#334155" }}>{formatExcelOrStringDate(deal[5]) || "—"}</td>
                                   <td style={{ padding: "6px 10px", color: "#334155" }}>{formatExcelOrStringDate(deal[6]) || "—"}</td>
                                   <td style={{ padding: "6px 10px" }}>
@@ -3434,6 +3444,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </tbody>
                         </table>
                       </div>
+                        );
+                      })()}
                     </div>
                   </div>
 

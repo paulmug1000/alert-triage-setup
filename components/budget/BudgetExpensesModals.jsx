@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
@@ -525,9 +526,9 @@ export function PullCurrentExpensesModal({
   }, [preview, isSingleMonth, targetMonthIdx, selectedNames, deductRecharged, rechargedMode, rechargedTargetName]);
 
   const visibleItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return effectiveItems;
-    return effectiveItems.filter((it) => it.name.toLowerCase().includes(q));
+    const parsedSearch = compileSearchQuery(searchQuery);
+    if (parsedSearch.isEmpty) return effectiveItems;
+    return effectiveItems.filter((it) => matchesCompiledSearchQuery(it.name, parsedSearch));
   }, [effectiveItems, searchQuery]);
 
   const selectedTotals = useMemo(() => {

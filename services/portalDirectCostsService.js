@@ -18,6 +18,7 @@ import { preloadClientRelationalInputsBundle } from "./relationalInputsService.j
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
+import { resolveDirectCostsSettings, isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle, isPlaceholderExpense, parseStalePushDays, DEFAULT_STALE_PUSH_DAYS } from "../utils/helpers.js";
@@ -824,6 +825,8 @@ export async function buildPortalDirectCostsPayload({
     tki?.automation_config?.invoices?.stalePushDays,
     DEFAULT_STALE_PUSH_DAYS
   );
+  const isWave10 = isWave10DirectCostsV2Active(tki);
+  const dcCfg = resolveDirectCostsSettings(tki);
   const assembled = assembleUnifiedPortalDirectCosts({
     confirmedJobs,
     pipelineJobs,
@@ -937,6 +940,10 @@ export async function buildPortalDirectCostsPayload({
     _cachedAt: new Date().toISOString(),
     mode,
     directCostsMode,
+    isDualDirectCostsV2: isWave10,
+    useDirectContractorCosts: dcCfg.useDirectContractorCosts,
+    useDirectPassthroughCosts: dcCfg.useDirectPassthroughCosts,
+    jobContractorEntriesCount: assembled.jobContractorEntriesCount ?? assembled.jobEntriesCount,
     apPaymentRunConfig,
     accountingTool,
     hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),

@@ -75,10 +75,10 @@ export function isOverridableJobCostingDefaultFormula_(tabName, col0, formulaStr
   }
   const f = formulaStr.trim();
   if (col0 === 10) {
-    if (/^=\s*IF\s*\(\s*\$?AG\$?\d+\s*=\s*""\s*,\s*""\s*,\s*\$?AG\$?\d+\s*\*\s*KeyInfo!\$?D\$?12\s*\)\s*$/i.test(f)) {
+    if (/^=\s*IF\s*\(\s*\$?AG\$?\d+\s*=\s*""\s*,\s*""\s*,\s*(?:MAX\s*\(\s*0\s*,\s*\$?AG\$?\d+\s*-\s*N\s*\(\s*\$?Q\$?\d+\s*\)\s*\)|\$?AG\$?\d+)\s*\*\s*KeyInfo!\$?D\$?12\s*\)\s*$/i.test(f)) {
       return true;
     }
-    if (/^=\s*\$?AG\$?\d+\s*\*\s*KeyInfo!\$?D\$?12\s*$/i.test(f)) {
+    if (/^=\s*(?:MAX\s*\(\s*0\s*,\s*\$?AG\$?\d+\s*-\s*N\s*\(\s*\$?Q\$?\d+\s*\)\s*\)|\$?AG\$?\d+)\s*\*\s*KeyInfo!\$?D\$?12\s*$/i.test(f)) {
       return true;
     }
     return Boolean(isJobCosting) && /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f);
@@ -161,7 +161,7 @@ export function isJobCostingFormulaColumnFormula_(colLetters, formulaStr, tabNam
   if (up === "N") {
     return (
       /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f) ||
-      /^=\s*IF\s*\(\s*OR\s*\(\s*\$?AG\$?\d+\s*=\s*""\s*,\s*KeyInfo!\$?D\$?12\s*=\s*0\s*\)\s*,\s*""\s*,\s*\$?AG\$?\d+\s*\*\s*KeyInfo!\$?D\$?12\s*\)\s*$/i.test(f)
+      /^=\s*IF\s*\(\s*OR\s*\(\s*\$?AG\$?\d+\s*=\s*""\s*,\s*KeyInfo!\$?D\$?12\s*=\s*0\s*\)\s*,\s*""\s*,\s*(?:MAX\s*\(\s*0\s*,\s*\$?AG\$?\d+\s*-\s*N\s*\(\s*\$?Q\$?\d+\s*\)\s*\)|\$?AG\$?\d+)\s*\*\s*KeyInfo!\$?D\$?12\s*\)\s*$/i.test(f)
     );
   }
   if (up === "O") {

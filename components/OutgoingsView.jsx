@@ -499,7 +499,7 @@ export default function OutgoingsView({
     if (!hasModeMeta) return list;
     return list.filter((c) => {
       if (c?.wave10DirectCostsActive || c?.isDualDirectCostsV2) {
-        return Boolean(isPassThroughScreen ? c.useDirectPassthroughCosts : c.useDirectContractorCosts);
+        return isPassThroughScreen ? Boolean(c.useDirectPassthroughCosts) : true;
       }
       return isPassThroughScreen
         ? c?.directCostsMode === "Pass-through" || c?.revenueOrIncomeMode === "Income"

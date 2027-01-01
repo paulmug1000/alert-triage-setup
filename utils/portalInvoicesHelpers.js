@@ -12,6 +12,12 @@ import {
   normalizePeriodDirectCostOverridesMap,
   resolveFixedRetainerPeriodTargetDirectCosts,
 } from "./helpers.js";
+import {
+  compileSearchQuery,
+  findFirstSearchMatchIndex,
+  matchesCompiledSearchQuery,
+  textContainsExactPhrase,
+} from "./searchHelpers.js";
 import { parseMoney } from "../services/deepDiveHelper.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
 import {
@@ -1355,7 +1361,7 @@ export function assembleUnifiedPortalInvoices({
       descInfo.lineSummary,
       slotDesc,
       jobNamesJoined,
-      ...attachedJobs.map((aj) => `${aj.client} ${aj.jobName} ${aj.dateRangeLabel || ""} ${aj.projectCode} ${aj.monthLabel}`),
+      ...attachedJobs.flatMap((aj) => [aj.client, aj.jobName, aj.dateRangeLabel || "", aj.projectCode, aj.monthLabel]),
       isUnassigned ? (isPrePulse ? "pre-pulse" : "unassigned") : (isPrePulse ? "pre-pulse" : ""),
       isCreditNote ? "credit note" : "",
       timing.hasActiveOverride ? "custom" : "",
@@ -1367,7 +1373,7 @@ export function assembleUnifiedPortalInvoices({
       String(grossAmount),
     ]
       .filter(Boolean)
-      .join(" ")
+      .join("\n")
       .toLowerCase();
 
     const hasUnallocatedRemainder = Boolean(
@@ -1868,7 +1874,7 @@ export function filterAndSortPortalInvoices(
   const windowBounds = widenAllDates
     ? { fromYmd: "", toYmd: "" }
     : resolveDateWindowBounds({ period, from, to, fyStartYmd, fyEndYmd, todayYmd });
-  const qLower = String(q || "").trim().toLowerCase();
+  const parsedQ = compileSearchQuery(q);
 
   const filtered = (invoices || []).filter((inv) => {
     if (!includePrePulse && inv?.isPrePulse) return false;
@@ -1877,9 +1883,8 @@ export function filterAndSortPortalInvoices(
     if (!widenAllDates && !matchesDateRange(inv.sendDate, windowBounds.fromYmd, windowBounds.toYmd)) {
       return false;
     }
-    if (qLower) {
-      const hay = inv._searchText || "";
-      if (!hay.includes(qLower)) return false;
+    if (!parsedQ.isEmpty && !matchesCompiledSearchQuery(inv._searchText || "", parsedQ)) {
+      return false;
     }
     return true;
   });
@@ -2496,13 +2501,10 @@ function stripMoneyRawStr(val) {
 }
 
 function portalTextMatchesQuery(text, query, { matchAll = false } = {}) {
-  if (!text || !query || !String(query).trim()) return false;
-  const q = String(query).toLowerCase().trim();
-  const s = String(text).toLowerCase();
-  if (s.includes(q)) return true;
-  const tokens = q.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return false;
-  return matchAll ? tokens.every((t) => s.includes(t)) : tokens.some((t) => s.includes(t));
+  if (!text) return false;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return false;
+  return matchesCompiledSearchQuery(text, parsed, { matchAll, emptyReturnsFalse: true });
 }
 
 function clipPortalSearchSnippet(text, query, maxLen = 76) {
@@ -2510,18 +2512,7 @@ function clipPortalSearchSnippet(text, query, maxLen = 76) {
   if (!str || str.length <= maxLen) return str;
 
   const lower = str.toLowerCase();
-  const q = String(query || "").toLowerCase().trim();
-  const tokens = q.split(/\s+/).filter(Boolean);
-
-  let matchIdx = q ? lower.indexOf(q) : -1;
-  if (matchIdx === -1 && tokens.length > 0) {
-    for (let i = 0; i < tokens.length; i++) {
-      const idx = lower.indexOf(tokens[i]);
-      if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) {
-        matchIdx = idx;
-      }
-    }
-  }
+  const matchIdx = findFirstSearchMatchIndex(lower, query);
 
   if (matchIdx === -1) {
     return `${str.slice(0, maxLen - 1).trimEnd()}…`;
@@ -2671,14 +2662,14 @@ function getPortalJobSearchIndex(job) {
     }
   }
 
-  const client = clientParts.join(" ");
-  const jobName = jobNameParts.join(" ");
-  const projectCode = projectCodeParts.join(" ");
-  const meta = metaParts.join(" ");
-  const invoices = invoiceParts.join(" ");
-  const expenses = expenseParts.join(" ");
-  const core = [client, jobName, projectCode, meta].filter(Boolean).join(" ");
-  const all = [core, invoices, expenses].filter(Boolean).join(" ");
+  const client = clientParts.join("\n");
+  const jobName = jobNameParts.join("\n");
+  const projectCode = projectCodeParts.join("\n");
+  const meta = metaParts.join("\n");
+  const invoices = invoiceParts.join("\n");
+  const expenses = expenseParts.join("\n");
+  const core = [client, jobName, projectCode, meta].filter(Boolean).join("\n");
+  const all = [core, invoices, expenses].filter(Boolean).join("\n");
 
   const index = {
     primaryClient: String(job.client || "").trim().toLowerCase(),
@@ -2702,44 +2693,43 @@ function getPortalJobSearchIndex(job) {
  * direct costs, variable retainer months, and optional Pulse note snippets.
  */
 export function matchesPortalJobSearch(job, query, { extraNoteText = "" } = {}) {
-  if (!query || !String(query).trim()) return true;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return true;
   if (!job) return false;
 
-  const q = String(query).toLowerCase().trim();
-  const tokens = q.split(/\s+/).filter(Boolean);
   const index = getPortalJobSearchIndex(job);
   const extraLower = extraNoteText ? String(extraNoteText).trim().toLowerCase() : "";
-  const haystack = extraLower ? (index.all ? `${index.all} ${extraLower}` : extraLower) : index.all;
+  const haystack = extraLower ? (index.all ? `${index.all}\n${extraLower}` : extraLower) : index.all;
 
   if (!haystack) return false;
-  if (haystack.includes(q)) return true;
-  if (tokens.length > 1 && tokens.every((tok) => haystack.includes(tok))) return true;
-  return false;
+  return matchesCompiledSearchQuery(haystack, parsed, { matchAll: true, emptyReturnsFalse: true });
 }
 
 /**
  * Scores a matched Pulse job by search relevance across primary fields, metadata, invoices, and direct costs.
  */
 export function getPortalJobSearchScore(job, query, { extraNoteText = "" } = {}) {
-  if (!job || !query || !String(query).trim()) return 0;
-  const q = String(query).toLowerCase().trim();
-  const tokens = q.split(/\s+/).filter(Boolean);
+  if (!job) return 0;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return 0;
+  const primaryNeedle =
+    parsed.phrases.length === 1 && parsed.tokens.length === 0
+      ? parsed.phrases[0]
+      : parsed.rawLower;
   const index = getPortalJobSearchIndex(job);
 
-  if (index.primaryClient === q || index.primaryJobName === q || index.primaryProjectCode === q) return 1000;
-  if (index.primaryClient.startsWith(q)) return 850;
-  if (index.primaryJobName.startsWith(q) || index.primaryProjectCode.startsWith(q)) return 800;
-  if (index.client.includes(q)) return 700;
-  if (index.jobName.includes(q)) return 650;
-  if (index.projectCode.includes(q)) return 600;
-
-  const clientAndJob = `${index.client} ${index.jobName}`.trim();
-  if (tokens.length > 1 && tokens.every((tok) => clientAndJob.includes(tok))) return 500;
-  if (index.meta.includes(q)) return 350;
-  if (tokens.length > 1 && tokens.every((tok) => index.core.includes(tok))) return 300;
-  if (index.invoices.includes(q)) return 250;
-  if (index.expenses.includes(q)) return 200;
-  if (extraNoteText && String(extraNoteText).toLowerCase().includes(q)) return 150;
+  if (index.primaryClient === primaryNeedle || index.primaryJobName === primaryNeedle || index.primaryProjectCode === primaryNeedle) return 1000;
+  if (index.primaryClient.startsWith(primaryNeedle)) return 850;
+  if (index.primaryJobName.startsWith(primaryNeedle) || index.primaryProjectCode.startsWith(primaryNeedle)) return 800;
+  if (matchesCompiledSearchQuery(index.client, parsed, { matchAll: true, emptyReturnsFalse: true })) return 700;
+  if (matchesCompiledSearchQuery(index.jobName, parsed, { matchAll: true, emptyReturnsFalse: true })) return 650;
+  if (matchesCompiledSearchQuery(index.projectCode, parsed, { matchAll: true, emptyReturnsFalse: true })) return 600;
+  if (matchesCompiledSearchQuery([index.client, index.jobName], parsed, { matchAll: true, emptyReturnsFalse: true })) return 500;
+  if (matchesCompiledSearchQuery(index.meta, parsed, { matchAll: true, emptyReturnsFalse: true })) return 350;
+  if (matchesCompiledSearchQuery(index.core, parsed, { matchAll: true, emptyReturnsFalse: true })) return 300;
+  if (matchesCompiledSearchQuery(index.invoices, parsed, { matchAll: true, emptyReturnsFalse: true })) return 250;
+  if (matchesCompiledSearchQuery(index.expenses, parsed, { matchAll: true, emptyReturnsFalse: true })) return 200;
+  if (extraNoteText && matchesCompiledSearchQuery(extraNoteText, parsed, { matchAll: true, emptyReturnsFalse: true })) return 150;
   return 100;
 }
 
@@ -2757,18 +2747,29 @@ export function getPortalJobNestedMatchSummary(
     countsBySection: { details: 0, invoices: 0, expenses: 0 },
     collapseToSummary: false,
   };
-  if (!job || !query || !String(query).trim()) return empty;
+  if (!job) return empty;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return empty;
 
-  const combinedVisible = `${job.client || ""} ${job.jobName || ""}`.trim();
-  const visibleMatchedAll =
-    portalTextMatchesQuery(job.client || "", query, { matchAll: true }) ||
-    portalTextMatchesQuery(job.jobName || "", query, { matchAll: true }) ||
-    portalTextMatchesQuery(combinedVisible, query, { matchAll: true });
+  const visibleFields = [job.client || "", job.jobName || ""];
+  const visibleMatchedAll = matchesCompiledSearchQuery(visibleFields, parsed, {
+    matchAll: true,
+    emptyReturnsFalse: true,
+  });
 
-  const qTokens = String(query).toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const combinedVisibleLower = combinedVisible.toLowerCase();
-  const unmatchedTokens = qTokens.filter((t) => !combinedVisibleLower.includes(t));
-  const unmatchedQuery = unmatchedTokens.join(" ");
+  const visibleLower = visibleFields.filter(Boolean).join("\n").toLowerCase();
+  const unmatchedPhrases = parsed.phrases.filter((p) => !textContainsExactPhrase(visibleLower, p));
+  const unmatchedTokens = parsed.tokens.filter((t) => !visibleLower.includes(t));
+  const unmatchedTerms = [...unmatchedPhrases, ...unmatchedTokens];
+  const unmatchedParsed = {
+    raw: parsed.raw,
+    rawLower: parsed.rawLower,
+    phrases: unmatchedPhrases,
+    tokens: unmatchedTokens,
+    terms: unmatchedTerms,
+    hasQuotes: unmatchedPhrases.length > 0,
+    isEmpty: unmatchedTerms.length === 0,
+  };
 
   const fmtAmt = (val) => {
     if (!val && val !== 0) return "";
@@ -2846,16 +2847,16 @@ export function getPortalJobNestedMatchSummary(
   }
 
   let matched = candidates.filter((c) => {
-    if (portalTextMatchesQuery(c.matchText, query, { matchAll: true })) return true;
-    if (unmatchedQuery && portalTextMatchesQuery(c.matchText, unmatchedQuery, { matchAll: true })) return true;
+    if (matchesCompiledSearchQuery(c.matchText, parsed, { matchAll: true, emptyReturnsFalse: true })) return true;
+    if (!unmatchedParsed.isEmpty && matchesCompiledSearchQuery(c.matchText, unmatchedParsed, { matchAll: true, emptyReturnsFalse: true })) return true;
     return false;
   });
 
+  const effectiveSnippetQuery = !unmatchedParsed.isEmpty ? unmatchedParsed : parsed;
   if (matched.length === 0 && !visibleMatchedAll) {
-    matched = candidates.filter((c) => portalTextMatchesQuery(c.matchText, query, { matchAll: false }));
+    matched = candidates.filter((c) => matchesCompiledSearchQuery(c.matchText, effectiveSnippetQuery, { matchAll: false, emptyReturnsFalse: true }));
   }
 
-  const effectiveSnippetQuery = unmatchedQuery || query;
   const countsBySection = { details: 0, invoices: 0, expenses: 0 };
   const items = matched.map((c) => {
     countsBySection[c.section] = (countsBySection[c.section] || 0) + 1;

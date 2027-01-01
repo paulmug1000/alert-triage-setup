@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaHomeSkeleton } from "./Skeleton";
@@ -245,8 +246,10 @@ export default function HomeView({
 
   // Filtered clients for the client summary table
   const filteredClients = useMemo(() => {
+    const parsedSearch = compileSearchQuery(searchTerm);
+    if (parsedSearch.isEmpty) return authorizedClients;
     return authorizedClients.filter((c) =>
-      c.clientName?.toLowerCase().includes(searchTerm.toLowerCase().trim())
+      matchesCompiledSearchQuery(c.clientName || "", parsedSearch)
     );
   }, [authorizedClients, searchTerm]);
 

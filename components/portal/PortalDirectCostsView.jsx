@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { PortalTableSkeleton } from "../Skeleton";
@@ -253,7 +254,16 @@ export default function PortalDirectCostsView({
   const todayYmd = data?.todayYmd || "";
   const effectiveMode = data?.directCostsMode || (isContractorsSection ? "Contractors" : "Pass-through");
 
-  const rawItems = useMemo(() => (Array.isArray(data?.items) ? data.items : []), [data?.items]);
+  const rawItems = useMemo(() => {
+    const base = Array.isArray(data?.items) ? data.items : [];
+    const isDualBoth = Boolean(data?.isDualDirectCostsV2 && data?.useDirectContractorCosts && data?.useDirectPassthroughCosts);
+    if (!isDualBoth) return base;
+    return base.filter((it) => {
+      const cat = String(it?.costCategory || "contractor").toLowerCase();
+      if (isContractorsSection) return cat !== "passthrough";
+      return cat === "passthrough" || cat === "both";
+    });
+  }, [data?.items, data?.isDualDirectCostsV2, data?.useDirectContractorCosts, data?.useDirectPassthroughCosts, isContractorsSection]);
   const allItems = useMemo(
     () => (canAssignDirectCosts ? rawItems : rawItems.filter((it) => !it?.isUnassigned)),
     [rawItems, canAssignDirectCosts]
@@ -339,10 +349,10 @@ export default function PortalDirectCostsView({
   );
 
   const filterCounts = useMemo(() => {
-    const qLower = searchTerm.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     const searchFiltered = assignedTableItems.filter((it) => {
       if (!showPrePulse && it?.isPrePulse) return false;
-      if (qLower && !(it._searchText || "").includes(qLower)) return false;
+      if (!parsedSearch.isEmpty && !matchesCompiledSearchQuery(it._searchText || "", parsedSearch)) return false;
       return true;
     });
 

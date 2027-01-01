@@ -767,7 +767,7 @@ export function computeJobFeeAndMarginForCommission(job, invoices = [], tenantKe
   const contrCosts = hasContrVal
     ? toNum(job.jc_contractor_costs, 0)
     : isV10 && dcCfg?.useDirectContractorCosts && dcCfg.jobCostingPct > 0 && !readJobCostingOptOut(job)
-      ? round2(feeRevenue * dcCfg.jobCostingPct)
+      ? round2(Math.max(0, feeRevenue - externalCosts) * dcCfg.jobCostingPct)
       : 0;
   let directCosts = toNum(job.direct_costs, 0);
   if ((isJc || hasDualCols) && (directCosts === 0 || (isV10 && !hasContrVal && contrCosts > 0))) {
@@ -1475,7 +1475,7 @@ export function generateCommissionInstalments({
         if (i >= maxRetainerMonths) break;
         const pj = sortedJobs[i];
         const pjInvs = invoicesByJobId instanceof Map ? invoicesByJobId.get(pj.id) || [] : invoices.filter((inv) => inv?.job_id === pj.id);
-        const { feeRevenue: pFee, grossMargin: pGm, allDirectMargin: pAllDm } = computeJobFeeAndMarginForCommission(pj, pjInvs);
+        const { feeRevenue: pFee, grossMargin: pGm, allDirectMargin: pAllDm } = computeJobFeeAndMarginForCommission(pj, pjInvs, tenantKeyInfo);
         const pAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: pFee, grossMargin: pGm, allDirectMargin: pAllDm });
         periodsList.push({
           idx: i,
@@ -1499,7 +1499,7 @@ export function generateCommissionInstalments({
         totalMonths = countInclusiveMonthsBetweenYmds(effStart, toIsoYmdFromAny(job.end_date, effStart));
       }
       const cappedMonths = Math.min(totalMonths, maxRetainerMonths, 60);
-      const { feeRevenue: mFee, grossMargin: mGm, allDirectMargin: mAllDm } = computeJobFeeAndMarginForCommission(job, invoices);
+      const { feeRevenue: mFee, grossMargin: mGm, allDirectMargin: mAllDm } = computeJobFeeAndMarginForCommission(job, invoices, tenantKeyInfo);
       const perMonthAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: mFee, grossMargin: mGm, allDirectMargin: mAllDm });
       const anchorDay = Number(effStart.slice(8, 10)) || 1;
 
@@ -1647,7 +1647,7 @@ export function generateCommissionInstalments({
             allDirectMargin: baseAllDm,
           };
         })()
-      : computeJobFeeAndMarginForCommission(job, invoices);
+      : computeJobFeeAndMarginForCommission(job, invoices, tenantKeyInfo);
     const totalCommission = computeCommissionAgreementTotal({
       agreement,
       feeRevenue: feeCtx.feeRevenue,

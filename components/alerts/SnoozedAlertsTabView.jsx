@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useModalEscape } from "../../hooks/useModalEscape";
@@ -201,7 +202,7 @@ export default function SnoozedAlertsTabView({
   );
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     return items.filter((item) => {
       if (effectiveClientFilter !== "all") {
         if (String(item.clientName || "").toLowerCase() !== String(effectiveClientFilter).toLowerCase()) {
@@ -212,22 +213,18 @@ export default function SnoozedAlertsTabView({
       if (statusFilter === "scheduled" && item.isDueNow) return false;
       if (typeFilter !== "all" && item.readableType !== typeFilter) return false;
 
-      if (q) {
+      if (!parsedSearch.isEmpty) {
         const notes = getMergedNotes(item);
-        const notesText = notes.map((n) => `${n.authorName || n.author || ""} ${n.text || ""}`).join(" ");
-        const haystack = [
+        const fields = [
           item.clientName,
           item.readableType,
           item.heading,
           item.alertSummary,
           item.detail,
           item.snoozedByName,
-          notesText,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        if (!haystack.includes(q)) return false;
+          ...notes.flatMap((n) => [n.authorName || n.author, n.text]),
+        ];
+        if (!matchesCompiledSearchQuery(fields, parsedSearch)) return false;
       }
       return true;
     });

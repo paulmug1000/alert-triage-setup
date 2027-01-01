@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import {
   useMobileVisualViewport,
   scrollFieldIntoViewOnMobile,
@@ -240,13 +241,10 @@ export default function CrmSourcePickerModal({
   };
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (item) =>
-        String(item.name || "").toLowerCase().includes(q) ||
-        String(item.group || "").toLowerCase().includes(q) ||
-        String(item.subtitle || "").toLowerCase().includes(q)
+    const parsedSearch = compileSearchQuery(searchQuery);
+    if (parsedSearch.isEmpty) return items;
+    return items.filter((item) =>
+      matchesCompiledSearchQuery([item.name, item.group, item.subtitle], parsedSearch)
     );
   }, [items, searchQuery]);
 

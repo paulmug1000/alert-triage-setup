@@ -1,5 +1,6 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
@@ -216,9 +217,10 @@ export default function CategoryMappingSuggestionModal({
 
   const activeSection = SECTIONS.find(s => s.key === activeTab) || SECTIONS[0];
   const currentList = mappings[activeSection.key] || [];
-  const filteredList = searchQuery.trim()
-    ? currentList.filter(item => item.toLowerCase().includes(searchQuery.toLowerCase().trim()))
-    : currentList;
+  const parsedSearch = compileSearchQuery(searchQuery);
+  const filteredList = parsedSearch.isEmpty
+    ? currentList
+    : currentList.filter((item) => matchesCompiledSearchQuery(item, parsedSearch));
 
   return (
     <div

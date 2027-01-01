@@ -151,7 +151,7 @@ export default function PulseCompareBar({
         borderRadius: "12px",
         boxShadow: "0 14px 34px rgba(15, 23, 42, 0.18)",
         padding: "10px 14px",
-        zIndex: 9990,
+        zIndex: 1003,
         display: "flex",
         flexDirection: "column",
         gap: "8px",

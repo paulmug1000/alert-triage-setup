@@ -12,9 +12,11 @@ export default function RetainerChangeSendDatesModal({
   clientId = "",
   user: userProp = null,
   usePortalApi = false,
+  zIndex = 10050,
   onClose,
   onUpdated
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   const globals = useOptionalAppGlobals() || {};
   const allClientsMap = globals.allClientsMap || {};
   const user = userProp || globals.user || null;
@@ -147,7 +149,7 @@ export default function RetainerChangeSendDatesModal({
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
-        zIndex: 2500,
+        zIndex: overlayZIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",

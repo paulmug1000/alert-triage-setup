@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import TaxTransferBreakdownDrawer from "./TaxTransferBreakdownDrawer";
 import SalariesBreakdownDrawer from "./SalariesBreakdownDrawer";
@@ -2583,55 +2584,43 @@ export default function CashflowWorkbenchView({
       }
       // Search filter
       if (searchTerm) {
-        const q = searchTerm.toLowerCase().trim();
-        const tokens = q.split(/\s+/).filter(Boolean);
-
-        let meta = TX_SEARCH_META_CACHE.get(tx);
-        if (!meta) {
-          const outNum = parseAmount(tx.outAmount || tx.outAmt);
-          const inNum = parseAmount(tx.inAmount || tx.inAmt);
-          const outStr = outNum > 0 ? formatAmount2DP(outNum).toLowerCase() : "";
-          const inStr = inNum > 0 ? formatAmount2DP(inNum).toLowerCase() : "";
-          const outRaw = outNum > 0 ? String(outNum) : "";
-          const inRaw = inNum > 0 ? String(inNum) : "";
-          const plCat = String(tx.plCategory || "").toLowerCase();
-          const dateFormatted = formatDateDMmmYy(tx.date).toLowerCase();
-          const dateRaw = String(tx.date || "").toLowerCase();
-          const payeeText = String(tx.payee || "").toLowerCase();
-          const particularsText = String(tx.particulars || "").toLowerCase();
-          const refText = String(tx.reference || "").toLowerCase();
-          const txAccText = String(tx.accountName || "").toLowerCase();
-          meta = {
-            outNum,
-            inNum,
-            hasTxAccount: Boolean(tx.accountName),
-            baseText: `${payeeText} ${particularsText} ${refText} ${plCat} ${dateFormatted} ${dateRaw} ${txAccText} ${outStr} ${inStr} ${outRaw} ${inRaw}`,
-          };
-          TX_SEARCH_META_CACHE.set(tx, meta);
-        }
-
-        const { outNum, inNum, hasTxAccount, baseText } = meta;
-        const resolvedCat = getResolvedCategory(tx).toLowerCase();
-        const accFallback = !hasTxAccount && defaultAccount ? String(defaultAccount).toLowerCase() : "";
-        const searchableText = accFallback ? `${baseText} ${resolvedCat} ${accFallback}` : `${baseText} ${resolvedCat}`;
-
-        const match = tokens.every(token => {
-          // 1. Check text search in visible / relevant metadata
-          if (searchableText.includes(token)) return true;
-
-          // 2. Numeric / amount search (exact match on numeric value, not arbitrary substring)
-          const cleanToken = token.replace(/[£,]/g, "");
-          if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
-            const searchVal = parseFloat(cleanToken);
-            if (!isNaN(searchVal)) {
-              if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
-              if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
-            }
+        const parsedSearch = compileSearchQuery(searchTerm);
+        if (!parsedSearch.isEmpty) {
+          let meta = TX_SEARCH_META_CACHE.get(tx);
+          if (!meta) {
+            const outNum = parseAmount(tx.outAmount || tx.outAmt);
+            const inNum = parseAmount(tx.inAmount || tx.inAmt);
+            const outStr = outNum > 0 ? formatAmount2DP(outNum).toLowerCase() : "";
+            const inStr = inNum > 0 ? formatAmount2DP(inNum).toLowerCase() : "";
+            const outRaw = outNum > 0 ? String(outNum) : "";
+            const inRaw = inNum > 0 ? String(inNum) : "";
+            const plCat = String(tx.plCategory || "").toLowerCase();
+            const dateFormatted = formatDateDMmmYy(tx.date).toLowerCase();
+            const dateRaw = String(tx.date || "").toLowerCase();
+            const payeeText = String(tx.payee || "").toLowerCase();
+            const particularsText = String(tx.particulars || "").toLowerCase();
+            const refText = String(tx.reference || "").toLowerCase();
+            const txAccText = String(tx.accountName || "").toLowerCase();
+            meta = {
+              outNum,
+              inNum,
+              hasTxAccount: Boolean(tx.accountName),
+              baseText: [payeeText, particularsText, refText, plCat, dateFormatted, dateRaw, txAccText, outStr, inStr, outRaw, inRaw].filter(Boolean).join("\n"),
+            };
+            TX_SEARCH_META_CACHE.set(tx, meta);
           }
-          return false;
-        });
 
-        if (!match) return false;
+          const { outNum, inNum, hasTxAccount, baseText } = meta;
+          const resolvedCat = getResolvedCategory(tx).toLowerCase();
+          const accFallback = !hasTxAccount && defaultAccount ? String(defaultAccount).toLowerCase() : "";
+          const match = matchesCompiledSearchQuery(
+            [baseText, resolvedCat, accFallback],
+            parsedSearch,
+            { numericAmounts: [outNum, inNum] }
+          );
+
+          if (!match) return false;
+        }
       }
       return true;
     });
@@ -2682,9 +2671,9 @@ export default function CashflowWorkbenchView({
   }, [catCounts]);
 
   // Review Transactions for Guided Setup Step 4
-  const matchesReviewSearch = useCallback((t, q) => {
-    if (!q) return true;
-    const tokens = q.split(/\s+/).filter(Boolean);
+  const matchesReviewSearch = useCallback((t, parsedSearch) => {
+    const compiled = compileSearchQuery(parsedSearch);
+    if (compiled.isEmpty) return true;
     const outNum = parseAmount(t.outAmount || t.outAmt);
     const inNum = parseAmount(t.inAmount || t.inAmt);
     const rawNum = parseAmount(t.amount);
@@ -2704,27 +2693,18 @@ export default function CashflowWorkbenchView({
     const refText = String(t.reference || "").toLowerCase();
     const accText = String(t.accountName || defaultAccount || "").toLowerCase();
 
-    const searchableText = `${payeeText} ${particularsText} ${refText} ${resolvedCat} ${plCat} ${dateFormatted} ${dateRaw} ${accText} ${outStr} ${inStr} ${amtStr} ${outRaw} ${inRaw} ${amtRaw}`;
-
-    return tokens.every(token => {
-      if (searchableText.includes(token)) return true;
-      const cleanToken = token.replace(/[£,]/g, "");
-      if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
-        const searchVal = parseFloat(cleanToken);
-        if (!isNaN(searchVal)) {
-          if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
-          if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
-          if (displayNum > 0 && Math.abs(displayNum - searchVal) < 0.009) return true;
-        }
-      }
-      return false;
-    });
+    return matchesCompiledSearchQuery(
+      [payeeText, particularsText, refText, resolvedCat, plCat, dateFormatted, dateRaw, accText, outStr, inStr, amtStr, outRaw, inRaw, amtRaw],
+      compiled,
+      { numericAmounts: [outNum, inNum, displayNum] }
+    );
   }, [defaultAccount]);
 
   const reviewTxns = useMemo(() => {
     if (!guidedReviewSearch) return bankTxns;
-    const q = guidedReviewSearch.toLowerCase().trim();
-    return bankTxns.filter(t => matchesReviewSearch(t, q));
+    const parsedSearch = compileSearchQuery(guidedReviewSearch);
+    if (parsedSearch.isEmpty) return bankTxns;
+    return bankTxns.filter(t => matchesReviewSearch(t, parsedSearch));
   }, [bankTxns, guidedReviewSearch, matchesReviewSearch]);
 
   const reviewNonCashItems = useMemo(() => {

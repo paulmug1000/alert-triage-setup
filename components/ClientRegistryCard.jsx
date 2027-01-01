@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalEscape } from "../hooks/useModalEscape";
@@ -403,19 +404,13 @@ export default function ClientRegistryCard({
   );
 
   const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     return rows.filter(r => {
       if (statusFilter !== "all" && r.status !== statusFilter) {
         return false;
       }
-      if (!q) return true;
-      const haystack = [
-        r.client_name,
-        r.client_script_id,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(q);
+      if (parsedSearch.isEmpty) return true;
+      return matchesCompiledSearchQuery([r.client_name, r.client_script_id], parsedSearch);
     });
   }, [rows, searchQuery, statusFilter]);
 

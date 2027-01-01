@@ -52,8 +52,10 @@ export default function ExternalSheetLinkModal({
   currentLink = null,
   currencySymbol = "£",
   isAdmin = false,
+  zIndex = 10050,
   onSaved,
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [spreadsheetUrl, setSpreadsheetUrl] = useState("");
   const [sheetName, setSheetName] = useState("");
@@ -356,7 +358,7 @@ export default function ExternalSheetLinkModal({
         inset: 0,
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
-        zIndex: 10050,
+        zIndex: overlayZIndex,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",

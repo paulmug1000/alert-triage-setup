@@ -11,10 +11,12 @@ export default function ClosedMonthDateChangeModal({
   isSaving = false,
   currencySymbol = "£",
   thousandsSeparator = ",",
+  zIndex = 10050,
   onSelectMode,
   onCancel,
   onConfirm,
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   useModalEscape(
     Boolean(prompt),
     () => {
@@ -39,7 +41,7 @@ export default function ClosedMonthDateChangeModal({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 10050,
+        zIndex: overlayZIndex,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
         alignItems: "center",

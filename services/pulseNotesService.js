@@ -1,4 +1,5 @@
 import { getSharedMailTransporter } from "./mailTransport.js";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import {
   getAllUsers,
@@ -887,12 +888,14 @@ export async function listPmaNotes({
     filtered = authorizedRows.filter((r) => r.notify_manager);
   }
 
-  const q = String(search || "").trim().toLowerCase();
-  if (q) {
-    filtered = filtered.filter((r) => {
-      const hay = `${r.client_name || ""} ${r.entity_label || ""} ${r.entity_type || ""} ${r.body || ""} ${r.author_name || ""} ${r.author_email || ""}`.toLowerCase();
-      return hay.includes(q);
-    });
+  const parsedSearch = compileSearchQuery(search);
+  if (!parsedSearch.isEmpty) {
+    filtered = filtered.filter((r) =>
+      matchesCompiledSearchQuery(
+        [r.client_name, r.entity_label, r.entity_type, r.body, r.author_name, r.author_email],
+        parsedSearch
+      )
+    );
   }
 
   const sliced = filtered.slice(0, effectiveLimit);

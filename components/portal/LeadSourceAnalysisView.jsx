@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { useIsMobileViewport } from "../../hooks/useMobilePortrait";
 import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
@@ -206,19 +207,16 @@ function BreakdownTablePopover({
 
   const filteredAndSortedItems = useMemo(() => {
     const raw = Array.isArray(popover?.items) ? popover.items : [];
-    const q = searchTerm.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     const filtered = raw.filter((item) => {
       if (popover?.kind === "month" && sourceFilter !== "all") {
         const filterKey = getPopoverItemFilterBucket(item, metric);
         if (filterKey !== sourceFilter) return false;
       }
-      if (!q) return true;
-      return (
-        String(item.customerName || "").toLowerCase().includes(q) ||
-        String(item.jobName || "").toLowerCase().includes(q) ||
-        String(item.leadSourceLabel || item.leadSourceRaw || "").toLowerCase().includes(q) ||
-        String(item.reasonLabel || item.reason_label || "").toLowerCase().includes(q) ||
-        String(item.dateDisplay || "").toLowerCase().includes(q)
+      if (parsedSearch.isEmpty) return true;
+      return matchesCompiledSearchQuery(
+        [item.customerName, item.jobName, item.leadSourceLabel || item.leadSourceRaw, item.reasonLabel || item.reason_label, item.dateDisplay],
+        parsedSearch
       );
     });
     const dirMult = sortDir === "asc" ? 1 : -1;

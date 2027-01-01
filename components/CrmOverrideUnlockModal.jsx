@@ -7,9 +7,11 @@ export default function CrmOverrideUnlockModal({
   crmDisplayName = "CRM",
   jobLabel = "",
   isConfirmed = false,
+  zIndex = 10050,
   onCancel,
   onConfirm,
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   const [note, setNote] = useState("");
 
   useEffect(() => {
@@ -35,7 +37,7 @@ export default function CrmOverrideUnlockModal({
         inset: 0,
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         background: "rgba(15, 23, 42, 0.55)",
-        zIndex: 1450,
+        zIndex: overlayZIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",

@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { withRetry } from "./sheetsClient.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 import { escapeIlikeExact } from "../utils/helpers.js";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers.js";
 import {
   normaliseForFingerprint,
   normaliseArrayForFingerprint,
@@ -762,7 +763,8 @@ function resolveCrmSnapshotIdentity_(src, fallbackVariant = "") {
     ? src.crmFields
     : (extracted?.fields || null);
   const em = src.entityMeta && typeof src.entityMeta === "object" ? src.entityMeta : null;
-  const jobId = String(em?.jobId || src.jobId || "").trim();
+  const subjectJobId = String(src.subjectKey || "").match(/^job_crm:(?:conf|pipe):([0-9a-f-]{36})$/i)?.[1] || "";
+  const jobId = String(em?.jobId || src.jobId || src.jobUuid || src.summary?.jobUuid || src.metadata?.jobUuid || subjectJobId || "").trim();
   const crmDealId = String(em?.crmDealId || src.crmDealId || "").trim();
   const crmDealExternalId = String(em?.crmDealExternalId || src.crmDealExternalId || "").trim().toLowerCase();
   const rawDashStart = String(fields?.startDate?.dashboard || src.data?.sheetData?.[5] || "").trim();
@@ -786,13 +788,13 @@ function resolveCrmSnapshotIdentity_(src, fallbackVariant = "") {
 }
 
 function collectActiveCrmAppStartNorms_(memoryRows, alertClientLower, variant) {
-  /** @type {Map<string, Set<string>>} */
+  /** @type {Map<string, Map<string, { hasActiveNonIgnored: boolean, jobIds: Set<string>, rowTokens: Set<string> }>>} */
   const activeStartsMap = new Map();
   if (!Array.isArray(memoryRows) || !alertClientLower || !variant) return activeStartsMap;
   for (const r of memoryRows) {
     if (!r) continue;
     const status = r.status;
-    if (status !== "cached" && status !== "pending_automation" && status !== "task") continue;
+    if (status !== "cached" && status !== "pending_automation" && status !== "task" && status !== "ignored") continue;
     if ((r.clientName || "").toLowerCase().trim() !== alertClientLower) continue;
     if (!r.dataSnapshot) continue;
     let snap = null;
@@ -806,17 +808,25 @@ function collectActiveCrmAppStartNorms_(memoryRows, alertClientLower, variant) {
     if (!ident || !ident.isApp || ident.variant !== variant) continue;
     if (!ident.jobNameLower || !ident.dashboardStartNorm) continue;
     const k = `${ident.clientNameLower}|${ident.jobNameLower}`;
-    let set = activeStartsMap.get(k);
-    if (!set) {
-      set = new Set();
-      activeStartsMap.set(k, set);
+    let startMap = activeStartsMap.get(k);
+    if (!startMap) {
+      startMap = new Map();
+      activeStartsMap.set(k, startMap);
     }
-    set.add(ident.dashboardStartNorm);
+    let claim = startMap.get(ident.dashboardStartNorm);
+    if (!claim) {
+      claim = { hasActiveNonIgnored: false, jobIds: new Set(), rowTokens: new Set() };
+      startMap.set(ident.dashboardStartNorm, claim);
+    }
+    if (status !== "ignored") claim.hasActiveNonIgnored = true;
+    if (ident.jobId) claim.jobIds.add(ident.jobId);
+    const tok = String(r.fingerprintHash || r.id || r.rowIndex || "");
+    if (tok) claim.rowTokens.add(tok);
   }
   return activeStartsMap;
 }
 
-function matchCrmSnapshotIdentities_(curr, prev, activeStartsMap = null) {
+function matchCrmSnapshotIdentities_(curr, prev, activeStartsMap = null, prevRowToken = "") {
   if (!curr || !prev || curr.variant !== prev.variant) return { matched: false, score: 0 };
   if (curr.isApp) {
     if (curr.jobId && prev.jobId) {
@@ -832,8 +842,13 @@ function matchCrmSnapshotIdentities_(curr, prev, activeStartsMap = null) {
       if (curr.dashboardStartNorm === prev.dashboardStartNorm) {
         return { matched: true, score: 2 };
       }
-      const siblingStarts = activeStartsMap?.get(`${curr.clientNameLower}|${curr.jobNameLower}`);
-      if (siblingStarts && siblingStarts.has(prev.dashboardStartNorm)) {
+      const claim = activeStartsMap?.get(`${curr.clientNameLower}|${curr.jobNameLower}`)?.get(prev.dashboardStartNorm);
+      if (
+        claim &&
+        (claim.hasActiveNonIgnored ||
+          (curr.jobId && [...claim.jobIds].some((jid) => jid !== curr.jobId)) ||
+          (prevRowToken && [...claim.rowTokens].some((tok) => tok !== prevRowToken)))
+      ) {
         return { matched: false, score: 0 };
       }
     }
@@ -908,7 +923,7 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
 
           if (!matched && isCrmAlert && crmIdentity) {
             snapCrm = resolveCrmSnapshotIdentity_(snap, row.alertType);
-            const crmMatch = matchCrmSnapshotIdentities_(crmIdentity, snapCrm, activeStartsMap);
+            const crmMatch = matchCrmSnapshotIdentities_(crmIdentity, snapCrm, activeStartsMap, String(row.fingerprintHash || row.id || row.rowIndex || ""));
             if (crmMatch.matched) {
               matched = true;
               matchScore = crmMatch.score;
@@ -1010,7 +1025,7 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
                 changes.push(`${FIELD_LABELS[key]} (CRM) changed from "${before.crm}" to "${after.crm}"`);
               }
               if (before.dashboard && after.dashboard && before.dashboard !== after.dashboard) {
-                changes.push(`${FIELD_LABELS[key]} (dashboard) changed from "${before.dashboard}" to "${after.dashboard}"`);
+                changes.push(`${FIELD_LABELS[key]} (Pulse) changed from "${before.dashboard}" to "${after.dashboard}"`);
               }
             }
           }
@@ -1189,7 +1204,7 @@ export function findSupersededIgnoredMemoryRows(memoryRows, alert, { excludeFing
         }
       } else if (isAlertCrm && isRowCrm && crmIdentity) {
         const snapCrm = snap ? resolveCrmSnapshotIdentity_(snap, row.alertType) : null;
-        if (matchCrmSnapshotIdentities_(crmIdentity, snapCrm, activeStartsMap).matched) {
+        if (matchCrmSnapshotIdentities_(crmIdentity, snapCrm, activeStartsMap, String(row.fingerprintHash || row.id || row.rowIndex || "")).matched) {
           isMatch = true;
         }
       }
@@ -2401,7 +2416,7 @@ export async function searchAlertMemoryEntries(sheets, automationCommanderSheetI
   status = "all",
   limit = 50,
 } = {}) {
-  const q = String(query || "").trim().toLowerCase();
+  const parsedQ = compileSearchQuery(query);
   const cFilter = String(clientName || "").trim().toLowerCase();
   const sFilter = String(status || "all").trim().toLowerCase();
 
@@ -2428,18 +2443,18 @@ export async function searchAlertMemoryEntries(sheets, automationCommanderSheetI
               builder = builder.eq("status", sFilter);
             }
           }
-          if (q) {
-            const safeQ = q.replace(/[%_*,()"'\\]/g, "");
-            if (safeQ) {
-              builder = builder.or(
-                `fingerprint_hash.ilike.%${safeQ}%,alert_summary.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,alert_type.ilike.%${safeQ}%,ignore_reason.ilike.%${safeQ}%`
-              );
+          if (!parsedQ.isEmpty) {
+            const safeTerms = parsedQ.terms.slice(0, 6).map((t) => t.replace(/[%_*,()"'\\]/g, "").trim()).filter(Boolean);
+            for (const safeQ of safeTerms) {
+              builder = builder.or(`fingerprint_hash.ilike.%${safeQ}%,alert_summary.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,alert_type.ilike.%${safeQ}%,ignore_reason.ilike.%${safeQ}%`);
             }
           }
-
           const { data: rows, error } = await builder;
           if (!error && Array.isArray(rows)) {
-            return rows.map(r => ({
+            const finalRows = !parsedQ.isEmpty && (parsedQ.hasQuotes || parsedQ.terms.length > 1)
+              ? rows.filter((r) => matchesCompiledSearchQuery([r.fingerprint_hash, r.alert_summary, r.client_name, r.alert_type, r.ignore_reason], parsedQ))
+              : rows;
+            return finalRows.map(r => ({
               fingerprintHash: r.fingerprint_hash || "",
               alertType: r.alert_type || "",
               clientName: r.client_name || "",
@@ -2470,16 +2485,8 @@ export async function searchAlertMemoryEntries(sheets, automationCommanderSheetI
           return false;
         }
       }
-      if (!q) return true;
-      return (
-        String(r.fingerprintHash || "").toLowerCase().includes(q) ||
-        String(r.subjectKey || "").toLowerCase().includes(q) ||
-        String(r.alertId || "").toLowerCase().includes(q) ||
-        String(r.alertSummary || "").toLowerCase().includes(q) ||
-        String(r.clientName || "").toLowerCase().includes(q) ||
-        String(r.alertType || "").toLowerCase().includes(q) ||
-        String(r.ignoreReason || "").toLowerCase().includes(q)
-      );
+      if (parsedQ.isEmpty) return true;
+      return matchesCompiledSearchQuery([r.fingerprintHash, r.subjectKey, r.alertId, r.alertSummary, r.clientName, r.alertType, r.ignoreReason], parsedQ);
     })
     .slice(0, Math.min(Number(limit) || 50, 200));
 }

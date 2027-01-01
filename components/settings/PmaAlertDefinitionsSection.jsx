@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import DeferredSearchInput from "../DeferredSearchInput";
 import HelpTooltip from "../HelpTooltip";
 import Spinner from "../Spinner";
@@ -24,17 +25,12 @@ export default function PmaAlertDefinitionsSection({
   const [searchQuery, setSearchQuery] = useState("");
 
   const filteredGroups = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchQuery);
     return PMA_ALERT_DEFINITION_GROUPS.map((group) => {
       const items = group.items.filter((item) => {
         if (kindFilter !== "all" && item.kind !== kindFilter) return false;
-        if (!q) return true;
-        return (
-          item.name.toLowerCase().includes(q) ||
-          item.detail.toLowerCase().includes(q) ||
-          group.label.toLowerCase().includes(q) ||
-          item.kind.toLowerCase().includes(q)
-        );
+        if (parsedSearch.isEmpty) return true;
+        return matchesCompiledSearchQuery([item.name, item.detail, group.label, item.kind], parsedSearch);
       });
       return { ...group, items };
     }).filter((g) => g.items.length > 0);

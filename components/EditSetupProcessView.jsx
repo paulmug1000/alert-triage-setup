@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
@@ -568,12 +569,10 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
         <div style={{ display: "flex", flexDirection: "column", gap: "16px", marginTop: "-1px" }}>
           {displayedPhases.map((phase) => {
             const phaseTasks = groupedTasks.get(phase.id) || [];
-            const filteredTasks = searchQuery.trim()
-              ? phaseTasks.filter((t) =>
-                  t.title.toLowerCase().includes(searchQuery.toLowerCase().trim()) ||
-                  (t.description && t.description.toLowerCase().includes(searchQuery.toLowerCase().trim()))
-                )
-              : phaseTasks;
+            const parsedSearch = compileSearchQuery(searchQuery);
+            const filteredTasks = parsedSearch.isEmpty
+              ? phaseTasks
+              : phaseTasks.filter((t) => matchesCompiledSearchQuery([t.title, t.description], parsedSearch));
 
             return (
               <div

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import DeferredSearchInput from "../DeferredSearchInput";
 import JobCommissionsModal from "../JobCommissionsModal";
 import CommissionsSettingsPanel from "../commissions/CommissionsSettingsPanel";
@@ -20,10 +21,13 @@ const TRIGGER_LABELS = {
   custom_split: "Custom milestone split",
 };
 
-function getBasisLabel(calcBasis, isJobCosting = false) {
+function getBasisLabel(calcBasis, isJobCosting = false, onlyContr = false) {
   if (calcBasis === "fixed_amount") return "Fixed amount";
   if (calcBasis === "pct_gross_margin") {
-    return isJobCosting ? "Percentage of revenue minus external costs" : "Percentage of revenue minus direct costs";
+    return isJobCosting ? "Percentage of revenue minus external costs" : "Percentage of revenue minus pass-through costs";
+  }
+  if (calcBasis === "pct_all_direct_margin") {
+    return onlyContr ? "Percentage of revenue minus contractor costs" : "Percentage of revenue minus all direct costs";
   }
   return "Percentage of full revenue";
 }
@@ -61,7 +65,7 @@ function fmtYm(ym) {
   return `${months[(m - 1) % 12] || m} ${y}`;
 }
 
-function formatRuleText(agr, currencySymbol, thousandsSeparator, isClientJobCosting = false) {
+function formatRuleText(agr, currencySymbol, thousandsSeparator, isClientJobCosting = false, onlyContr = false) {
   if (!agr) return "-";
   if (agr.calcBasis === "fixed_amount") {
     return fmtMoney(agr.fixedAmount, currencySymbol, thousandsSeparator);
@@ -69,7 +73,10 @@ function formatRuleText(agr, currencySymbol, thousandsSeparator, isClientJobCost
   const pct = Math.round((Number(agr.ratePct) || 0) * 10000) / 100;
   if (agr.calcBasis === "pct_gross_margin") {
     const isJc = Boolean(agr.isJobCosting ?? isClientJobCosting);
-    return `${pct}% net of ${isJc ? "ext. costs" : "direct costs"}`;
+    return `${pct}% net of ${isJc ? "ext. costs" : "pass-through"}`;
+  }
+  if (agr.calcBasis === "pct_all_direct_margin") {
+    return `${pct}% net of ${onlyContr ? "contractor costs" : "all direct costs"}`;
   }
   return `${pct}% fee`;
 }
@@ -243,6 +250,11 @@ export default function PortalCommissionsView({
   const instalments = useMemo(() => (Array.isArray(data?.instalments) ? data.instalments : []), [data]);
   const deals = useMemo(() => (Array.isArray(data?.deals) ? data.deals : []), [data]);
   const isJobCostingClient = Boolean(data?.isJobCosting);
+  const onlyContrClient = Boolean(
+    data?.wave10DirectCostsActive &&
+      data?.useDirectContractorCosts === "Yes" &&
+      data?.useDirectPassthroughCosts !== "Yes"
+  );
   const summary = data?.summary || {
     totalPayable: 0,
     totalScheduled: 0,
@@ -280,16 +292,15 @@ export default function PortalCommissionsView({
   }, [agreements]);
 
   const filteredInstalments = useMemo(() => {
-    const q = String(searchTerm || "").trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     const list = instalments.filter((inst) => {
       if (statusFilter !== "all" && inst.status !== statusFilter) return false;
       if (monthFilter !== "all" && inst.scheduledYm !== monthFilter) return false;
       if (payeeFilter !== "all" && String(inst.payeeDisplayName || "") !== payeeFilter) return false;
-      if (q) {
+      if (!parsedSearch.isEmpty) {
         const agr = agreementsById.get(inst.commissionId);
         const isRet = Boolean(inst.isRetainer ?? agr?.isRetainer ?? inst.retainerSeriesId ?? agr?.retainerSeriesId);
-        const hay = `${inst.payeeDisplayName || ""} ${inst.customerName || ""} ${inst.jobName || ""} ${inst.description || ""} ${isRet ? "retainer" : "project"}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!matchesCompiledSearchQuery([inst.payeeDisplayName, inst.customerName, inst.jobName, inst.description, isRet ? "retainer" : "project"], parsedSearch)) return false;
       }
       return true;
     });
@@ -315,13 +326,12 @@ export default function PortalCommissionsView({
   }, [instalments, statusFilter, monthFilter, payeeFilter, searchTerm, sortBy, agreementsById]);
 
   const filteredAgreements = useMemo(() => {
-    const q = String(searchTerm || "").trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     return agreements.filter((agr) => {
       if (payeeFilter !== "all" && String(agr.payeeDisplayName || "") !== payeeFilter) return false;
-      if (q) {
+      if (!parsedSearch.isEmpty) {
         const isRet = Boolean(agr.isRetainer || agr.retainerSeriesId);
-        const hay = `${agr.payeeDisplayName || ""} ${agr.customerName || ""} ${agr.jobName || ""} ${agr.projectCode || ""} ${isRet ? "retainer" : "project"}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!matchesCompiledSearchQuery([agr.payeeDisplayName, agr.customerName, agr.jobName, agr.projectCode, isRet ? "retainer" : "project"], parsedSearch)) return false;
       }
       return true;
     });
@@ -446,7 +456,7 @@ export default function PortalCommissionsView({
         formatPayeeType(inst.payeeType),
         inst.customerName || "",
         inst.jobName || "",
-        agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient) : "",
+        agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient, onlyContrClient) : "",
         agr ? TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger : "",
         STATUS_BADGES[inst.status]?.label || inst.status || "",
         Number(inst.unweightedAmount || 0).toFixed(2),
@@ -1001,7 +1011,7 @@ export default function PortalCommissionsView({
                               </div>
                             </td>
                             <td style={{ padding: "10px 12px", fontSize: "var(--pma-text-xs, 12px)", color: "#475569" }}>
-                              <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient) : "-"}</div>
+                              <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient, onlyContrClient) : "-"}</div>
                               <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>{agr ? TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger : inst.description}</div>
                             </td>
                             <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#1e293b", whiteSpace: "nowrap" }}>
@@ -1138,8 +1148,8 @@ export default function PortalCommissionsView({
                             </div>
                           </td>
                           <td style={{ padding: "10px 12px" }}>
-                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)}</div>
-                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>{getBasisLabel(agr.calcBasis, agr.isJobCosting ?? isJobCostingClient)}</div>
+                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient, onlyContrClient)}</div>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>{getBasisLabel(agr.calcBasis, agr.isJobCosting ?? isJobCostingClient, onlyContrClient)}</div>
                           </td>
                           <td style={{ padding: "10px 12px", fontSize: "var(--pma-text-xs, 12px)", color: "#475569", whiteSpace: "nowrap" }}>
                             {isRet
@@ -1368,7 +1378,7 @@ export default function PortalCommissionsView({
                       {agr.jobNoEndDate || agr.jobEndDate ? <span>{`– ${agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}`}</span> : null}
                     </div>
                     <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
-                      {formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
+                      {formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient, onlyContrClient)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
                     </div>
                     {(menuOpen || confirmDeleteAgrId === agr.id) && (
                       <div

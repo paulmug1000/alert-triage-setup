@@ -65,6 +65,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
     customModalHeading,
     customTo,
     data,
+    dcUi = { showJobDirectCosts: true, jobDirectCostsLabel: "Direct costs", jobDirectCostsLower: "direct costs", hasBoth: false },
     deleteJobPrompt,
     deletePromptExpense,
     deletePromptInvoice,
@@ -1100,7 +1101,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               <option value="endDateAsc">End date (earliest first)</option>
               <option value="revDesc">Revenue (highest first)</option>
               <option value="revAsc">Revenue (lowest first)</option>
-              <option value="costsDesc">Direct costs (highest first)</option>
+              {dcUi.showJobDirectCosts && <option value="costsDesc">{dcUi.jobDirectCostsLabel} (highest first)</option>}
               <option value="clientAsc">Client (A–Z)</option>
               <option value="jobNameAsc">Job name (A–Z)</option>
               <option value="statusAsc">Status</option>
@@ -1270,11 +1271,11 @@ export function PortalJobsSurfaceSection({ ctx }) {
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 {[
                   { base: "status", label: "Status", width: "10%", align: "left", defaultDir: "asc", pad: "10px 8px" },
-                  { base: "client", label: "Client", width: "13%", align: "left", defaultDir: "asc", pad: "10px 10px" },
-                  { base: "jobName", label: "Job name", width: "16%", align: "left", defaultDir: "asc", pad: "10px 10px" },
+                  { base: "client", label: "Client", width: dcUi.showJobDirectCosts ? "13%" : "17%", align: "left", defaultDir: "asc", pad: "10px 10px" },
+                  { base: "jobName", label: "Job name", width: dcUi.showJobDirectCosts ? "16%" : "21%", align: "left", defaultDir: "asc", pad: "10px 10px" },
                   { base: "type", label: "Type", width: "9.5%", align: "center", defaultDir: "asc", pad: "10px 6px" },
                   { base: "rev", label: "Revenue", width: "13.5%", align: "right", defaultDir: "desc", pad: "10px 8px" },
-                  { base: "costs", label: "Direct costs", width: "9%", align: "right", defaultDir: "desc", pad: "10px 8px" },
+                  ...(dcUi.showJobDirectCosts ? [{ base: "costs", label: dcUi.jobDirectCostsLabel, width: "9%", align: "right", defaultDir: "desc", pad: "10px 8px" }] : []),
                   { base: "startDate", label: "Start date", width: "7.5%", align: "center", defaultDir: "asc", pad: "10px 6px" },
                   { base: "endDate", label: "End date", width: "8.5%", align: "center", defaultDir: "desc", pad: "10px 6px" },
                   { base: "likelihood", label: "Likelihood", width: "7%", align: "center", defaultDir: "desc", pad: "10px 4px" },
@@ -1335,7 +1336,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
             <tbody>
               {combinedRenderItems.length === 0 ? (
                 <tr>
-                  <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
+                  <td colSpan={dcUi.showJobDirectCosts ? 10 : 9} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     <div>No jobs match your search or filter criteria.</div>
                     {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice || filterType !== "all" || jobTypeFilter !== "all") && (
                       <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
@@ -1429,7 +1430,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         }}
                       >
                         <td
-                          colSpan={10}
+                          colSpan={dcUi.showJobDirectCosts ? 10 : 9}
                           style={{
                             padding: "6px 14px",
                             fontSize: "var(--pma-text-xs, 11.5px)",
@@ -2054,7 +2055,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       })()}
 
                       {/* Direct Costs */}
-                      {(() => {
+                      {dcUi.showJobDirectCosts && (() => {
                         const isRetDc = isJobRetainerRecord(job);
                         const isVarDc = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
                         const retMetaDc = isRetDc ? retainerMetaByJob.get(job) : null;
@@ -2065,10 +2066,14 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         const rowLeftToRec = isConfirmed && !isRetDc && jobComp ? Number(jobComp.leftToReceive || 0) : 0;
                         const rowDcBudget = isConfirmed && jobComp ? Number(jobComp.directCostsTotal || 0) : 0;
                         const rowFullyRec = Boolean(isConfirmed && !isRetDc && jobComp?.isCostsFullyReceived && rowDcBudget > 0.01);
+                        const dualBreakdownTitle = dcUi.hasBoth
+                          ? `Contractor costs: ${formatGBP(parseMoney(job.contractorCosts, thousandsSeparator) || 0)} · Pass-through costs: ${formatGBP(parseMoney(job.externalCosts, thousandsSeparator) || 0)}`
+                          : undefined;
                         return (
                           <td
                             data-sum-value={displayDcNum}
                             data-sum-currency={currencySymbol}
+                            title={dualBreakdownTitle}
                             style={{ padding: "10px 8px", textAlign: "right", color: "#64748b", fontSize: "var(--pma-text-base, 13.5px)", overflow: "hidden", verticalAlign: "middle", whiteSpace: "nowrap" }}
                           >
                             <div>
@@ -2878,7 +2883,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       </div>
 
                       <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
-                        {(() => {
+                        {dcUi.showJobDirectCosts && (() => {
                           const mIsRetDc = isJobRetainerRecord(job);
                           const mIsVarDc = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
                           const mRetMetaDc = mIsRetDc ? retainerMetaByJob.get(job) : null;
@@ -2890,7 +2895,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           return (
                             <>
                               <div>
-                                Direct costs: <strong style={{ color: "#334155" }}>{formatGBP(mDisplayDcNum)}{mIsRetDc ? "/mo" : ""}</strong>
+                                {dcUi.jobDirectCostsLabel}: <strong style={{ color: "#334155" }}>{formatGBP(mDisplayDcNum)}{mIsRetDc ? "/mo" : ""}</strong>
                               </div>
                               {mVarRatesDc?.isCurrentMonthOverride && Math.abs(mVarRatesDc.displayDirectCosts - mVarRatesDc.baseDirectCosts) > 0.005 && (
                                 <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#94a3b8" }}>
@@ -3159,6 +3164,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           currencySymbol,
           customModalHeading,
           data,
+          dcUi,
           deleteJobPrompt,
           deletePromptExpense,
           deletePromptInvoice,
@@ -3548,7 +3554,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               <option value="endDateAsc">End date (earliest first)</option>
               <option value="revDesc">Revenue (highest first)</option>
               <option value="revAsc">Revenue (lowest first)</option>
-              <option value="costsDesc">Direct costs (highest first)</option>
+              {dcUi.showJobDirectCosts && <option value="costsDesc">{dcUi.jobDirectCostsLabel} (highest first)</option>}
               <option value="clientAsc">Client (A–Z)</option>
               <option value="jobNameAsc">Job name (A–Z)</option>
               <option value="statusAsc">Status</option>

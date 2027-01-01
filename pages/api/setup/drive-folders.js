@@ -9,6 +9,7 @@
  */
 
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../../utils/searchHelpers.js";
 import { getDriveClient, withRetry } from "../../../services/sheetsClient.js";
 import { DEFAULT_CLIENTS_FOLDER_ID } from "../../../services/setupService.js";
 
@@ -33,7 +34,7 @@ export default async function handler(req, res) {
 
   const rawParentId = String(req.query.parentId || DEFAULT_CLIENTS_FOLDER_ID).trim();
   const parentId = rawParentId.replace(/[^a-zA-Z0-9_-]/g, "") || DEFAULT_CLIENTS_FOLDER_ID;
-  const search = String(req.query.search || "").trim().toLowerCase();
+  const parsedSearch = compileSearchQuery(req.query.search || "");
 
   try {
     const drive = await getDriveClient();
@@ -83,8 +84,8 @@ export default async function handler(req, res) {
       modifiedTime: f.modifiedTime || ""
     }));
 
-    if (search) {
-      folders = folders.filter((f) => f.name.toLowerCase().includes(search));
+    if (!parsedSearch.isEmpty) {
+      folders = folders.filter((f) => matchesCompiledSearchQuery(f.name || "", parsedSearch));
     }
 
     return res.status(200).json({

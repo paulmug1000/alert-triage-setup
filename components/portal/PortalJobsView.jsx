@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
@@ -25,6 +26,7 @@ import { computeCurrentFyBounds, computePortalJobsKpis, evaluatePortalJobComplet
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
 import { getRetainerKey, detectRetainerCadence, evaluateRetainerStatus, computeRetainerBillingHealth, matchRetainerRenewals, resolvePortalVariableRetainerDisplayRates } from "../../utils/retainersHelpers";
 import { resolveDefaultStretchLeadSource } from "../../utils/bookingAdjustmentsEngine";
+import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
 import { HighlightText } from "../jobsViewHelpers";
 import { CrmRowStatusPills } from "../jobs/JobsRoleExtensions";
 import PortalJobEditModal, { formInputStyle } from "./PortalJobEditModal";
@@ -754,7 +756,7 @@ export default function PortalJobsView({
     const currentKey = editingJob?.id !== undefined ? editingJob.id : editingJob?.rowNumber;
     const currentName = String(editingJob?.jobName || "").trim().toLowerCase();
     const sourceTab = editingJob?.type || "Confirmed";
-    const search = moveJobSearch.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(moveJobSearch);
     const allJobsList = Array.isArray(data?.jobs?.all)
       ? data.jobs.all
       : (Array.isArray(data?.jobs) ? data.jobs : []);
@@ -763,12 +765,8 @@ export default function PortalJobsView({
       const jKey = j.id !== undefined ? j.id : j.rowNumber;
       if (jKey && currentKey && jKey === currentKey) return false;
       if (String(j.jobName || "").trim().toLowerCase() === currentName) return false;
-      if (!search) return true;
-      return (
-        String(j.jobName || "").toLowerCase().includes(search) ||
-        String(j.client || "").toLowerCase().includes(search) ||
-        String(j.projectCode || "").toLowerCase().includes(search)
-      );
+      if (parsedSearch.isEmpty) return true;
+      return matchesCompiledSearchQuery([j.jobName, j.client, j.projectCode], parsedSearch);
     });
   }, [data?.jobs, editingJob, moveJobSearch]);
 
@@ -2309,10 +2307,10 @@ export default function PortalJobsView({
     const equivDays = hasManualContractor
       ? (contractorDayRate > 0 ? manualContractorNum / contractorDayRate : 0)
       : (standardChargeOutRate > 0 ? jobRevNum / standardChargeOutRate : 0);
-    const equivContractorCosts = isDualV2
-      ? (hasManualContractor ? manualContractorNum : (useContr && jcPct > 0 && !jobState?.jobCostingOptOut ? Math.round(jobRevNum * jcPct * 100) / 100 : 0))
-      : equivDays * contractorDayRate;
     const extCostsNum = parseMoney(jobState?.externalCosts, thousandsSeparator) || 0;
+    const equivContractorCosts = isDualV2
+      ? (hasManualContractor ? manualContractorNum : (useContr && jcPct > 0 && !jobState?.jobCostingOptOut ? Math.round(Math.max(0, jobRevNum - Math.max(0, extCostsNum)) * jcPct * 100) / 100 : 0))
+      : equivDays * contractorDayRate;
     const totalDcNum = equivContractorCosts + extCostsNum;
 
     return {
@@ -4279,35 +4277,23 @@ export default function PortalJobsView({
     const dateStr = new Date().toISOString().split("T")[0];
 
     const header = [
-      "Type",
-      "Client",
-      "Job name",
-      "Project/retainer",
-      "Revenue",
-      "Direct costs",
-      "Likelihood",
-      "Start date",
-      "End date",
-      "Product line",
-      "Lead source",
+      "Type", "Client", "Job name", "Project/retainer", "Revenue",
+      ...(dcUi.showJobDirectCosts ? [dcUi.jobDirectCostsLabel] : []),
+      "Likelihood", "Start date", "End date", "Product line", "Lead source",
     ];
-
     const rowsData = (filteredJobs || []).map((j) => [
-      j.type || "",
-      j.client || "",
-      j.jobName || "",
-      j.projectRetainer || "",
+      j.type || "", j.client || "", j.jobName || "", j.projectRetainer || "",
       j.revenue ? formatGBP(j.revenue) : "",
-      j.directCosts ? formatGBP(j.directCosts) : "",
-      formatLikelihood(j.likelihood) || "",
-      formatDateDMmmYy(j.startDate),
-      formatDateDMmmYy(j.endDate),
-      j.productLine || "",
-      j.leadSource || "",
+      ...(dcUi.showJobDirectCosts ? [j.directCosts ? formatGBP(j.directCosts) : ""] : []),
+      formatLikelihood(j.likelihood) || "", formatDateDMmmYy(j.startDate), formatDateDMmmYy(j.endDate),
+      j.productLine || "", j.leadSource || "",
     ]);
 
     downloadCsv(`Pulse_Jobs_${dateStr}.csv`, [header, ...rowsData]);
   };
+
+  const dcUi = resolveDirectCostsUiState({ isDualDirectCostsV2: data?.isDualDirectCostsV2, useDirectContractorCosts: data?.useDirectContractorCosts, useDirectPassthroughCosts: data?.useDirectPassthroughCosts, jobCostingPct: data?.jobCostingPct, directCostsMode: data?.directCostsMode, hasLegacyNonZeroJobDc: (jobsData?.all || []).some((j) => Math.abs(parseMoney(j?.directCosts, thousandsSeparator) || 0) > 0.005) });
+  useEffect(() => { if (!dcUi.showJobDirectCosts && (sortBy === "costsDesc" || sortBy === "costsAsc")) setSortBy("startDateDesc"); }, [dcUi.showJobDirectCosts, sortBy]);
 
   if (error && !jobsData) {
     if (modalOnly) {
@@ -4520,7 +4506,7 @@ export default function PortalJobsView({
     (onlyLeftToInvoice ? 1 : 0) +
     (showZeroPercentJobs ? 1 : 0);
 
-  const jobsSurfaceCtx = {
+  const jobsSurfaceCtx = { dcUi,
     activeMobileJobsFilterCount,
     addExpense,
     addInvoice,

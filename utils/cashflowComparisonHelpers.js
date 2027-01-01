@@ -1,3 +1,5 @@
+import { compileSearchQuery, matchesCompiledSearchQuery } from "./searchHelpers.js";
+
 const MONTH_NAMES_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export function formatDateDMmmYy(val) {
@@ -1226,8 +1228,7 @@ export function filterNonCashAdditions(
   const targetAccountLower = cleanAccountFilter !== "ALL" ? cleanAccountFilter.toLowerCase() : "";
   const targetCategoryLower = cleanCategoryFilter !== "ALL" ? cleanCategoryFilter.toLowerCase() : "";
 
-  const q = String(searchTerm || "").toLowerCase().trim();
-  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const parsedSearch = compileSearchQuery(searchTerm);
 
   return items.filter((u) => {
     if (!u || typeof u !== "object") return false;
@@ -1244,7 +1245,7 @@ export function filterNonCashAdditions(
       }
     }
 
-    if (tokens.length === 0) return true;
+    if (parsedSearch.isEmpty) return true;
 
     const outNum = Math.abs(parseTaxAmount_(u.outAmount ?? u.outAmt));
     const inNum = Math.abs(parseTaxAmount_(u.inAmount ?? u.inAmt));
@@ -1254,7 +1255,7 @@ export function filterNonCashAdditions(
     const inStr = inNum > 0 ? formatAmt2DP_(inNum) : "";
     const amtStr = displayNum > 0 ? formatAmt2DP_(displayNum) : "";
 
-    const searchableText = [
+    const fields = [
       u.payee,
       u.particulars,
       u.reference,
@@ -1269,21 +1270,28 @@ export function filterNonCashAdditions(
       outNum > 0 ? String(outNum) : "",
       inNum > 0 ? String(inNum) : "",
       displayNum > 0 ? String(displayNum) : "",
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
+    ];
 
-    return tokens.every((token) => {
-      if (searchableText.includes(token)) return true;
-      const cleanToken = token.replace(/[£$€,]/g, "");
-      if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
-        const searchVal = parseFloat(cleanToken);
-        if (!Number.isNaN(searchVal)) {
-          if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
-          if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
-          if (displayNum > 0 && Math.abs(displayNum - searchVal) < 0.009) return true;
-        }
+    const numericAmounts = [outNum, inNum, displayNum];
+    if (
+      parsedSearch.phrases.length > 0 &&
+      !matchesCompiledSearchQuery(
+        fields,
+        { raw: parsedSearch.raw, rawLower: parsedSearch.rawLower, phrases: parsedSearch.phrases, tokens: [], terms: parsedSearch.phrases, hasQuotes: true, isEmpty: false },
+        { matchAll: true, emptyReturnsFalse: true }
+      )
+    ) {
+      return false;
+    }
+    return parsedSearch.tokens.every((token) => {
+      if (
+        matchesCompiledSearchQuery(
+          fields,
+          { raw: token, rawLower: token, phrases: [], tokens: [token], terms: [token], hasQuotes: false, isEmpty: false },
+          { matchAll: true, emptyReturnsFalse: true, numericAmounts }
+        )
+      ) {
+        return true;
       }
       if (token.length >= 3 && NON_CASH_KEYWORD_TOKENS_.some((kw) => kw.startsWith(token))) {
         return true;

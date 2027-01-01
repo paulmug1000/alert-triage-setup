@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { formatCurrency } from "./jobsViewHelpers";
@@ -218,12 +219,11 @@ export default function OutgoingsContractorPickerModal({
   // Filter real contractors by search query
   const filteredContractors = useMemo(() => {
     const realList = groupedContractorsInfo.realContractors || [];
-    if (!searchQuery.trim()) return realList;
-    const q = searchQuery.toLowerCase().trim();
-    return realList.filter(c => {
+    const parsedSearch = compileSearchQuery(searchQuery);
+    if (parsedSearch.isEmpty) return realList;
+    return realList.filter((c) => {
       if (isContractorCategoryHeader(c) || (!c.rowType && isContractorHeaderByLegacySignals(c))) return false;
-      const cat = resolveContractorCategoryName(c).toLowerCase();
-      return (c.name || "").toLowerCase().includes(q) || cat.includes(q);
+      return matchesCompiledSearchQuery([c.name, resolveContractorCategoryName(c)], parsedSearch);
     });
   }, [groupedContractorsInfo.realContractors, searchQuery]);
 

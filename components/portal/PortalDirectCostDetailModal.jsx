@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
@@ -359,15 +360,14 @@ export default function PortalDirectCostDetailModal({
 
   const candidateConfirmedJobs = useMemo(() => {
     const allJobs = Object.values(jobsById || {});
-    const q = pickerSearch.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(pickerSearch);
     const excludeJobIds = new Set((item?.attachedJobs || []).map((aj) => aj.jobId));
     return allJobs
       .filter((j) => {
         if (!j || j.type !== "Confirmed") return false;
         if (pickerMode === "move" && excludeJobIds.has(j.id)) return false;
-        if (!q) return true;
-        const hay = `${j.client || ""} ${j.jobName || ""} ${j.projectCode || ""}`.toLowerCase();
-        return hay.includes(q);
+        if (parsedSearch.isEmpty) return true;
+        return matchesCompiledSearchQuery([j.client, j.jobName, j.projectCode], parsedSearch);
       })
       .map((j) => ({
         job: j,
@@ -3777,6 +3777,7 @@ export default function PortalDirectCostDetailModal({
           clientName={clientName}
           initialName={item.supplier || ""}
           initialVat={Math.abs(Number(item.vatAmount) || 0) > 0.005 ? "Yes" : "No"}
+          zIndex={Math.max(10065, (Number(zIndex) || 10050) + 10)}
           onClose={() => setShowAddContractorModal(false)}
           onSuccess={async (newItem) => {
             setShowAddContractorModal(false);

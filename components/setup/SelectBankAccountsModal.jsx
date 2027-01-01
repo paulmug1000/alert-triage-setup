@@ -1,5 +1,6 @@
 import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
@@ -130,14 +131,10 @@ export default function SelectBankAccountsModal({
 
   const accounts = useMemo(() => data?.accounts || [], [data]);
   const filteredAccounts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return accounts;
-    return accounts.filter(
-      (a) =>
-        String(a.name || "").toLowerCase().includes(q) ||
-        String(a.code || "").toLowerCase().includes(q) ||
-        String(a.type || "").toLowerCase().includes(q) ||
-        String(a.currency || "").toLowerCase().includes(q)
+    const parsedSearch = compileSearchQuery(searchQuery);
+    if (parsedSearch.isEmpty) return accounts;
+    return accounts.filter((a) =>
+      matchesCompiledSearchQuery([a.name, a.code, a.type, a.currency], parsedSearch)
     );
   }, [accounts, searchQuery]);
 

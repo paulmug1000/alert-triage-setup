@@ -1,4 +1,5 @@
 import React from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import Skeleton, { PmaAlertsSkeleton } from "./Skeleton";
 import { useTriage } from "../contexts/TriageContext";
@@ -434,12 +435,11 @@ export default function ClientSelectionView({
                 if (entry.priorityCounts.info > 0) tierGlobalCounts.info++;
               }
 
-              const q = searchQuery.trim().toLowerCase();
+              const parsedSearch = compileSearchQuery(searchQuery);
               const visibleCards = preparedCards.filter((entry) => {
                 if (priorityFilter !== "all" && (entry.priorityCounts[priorityFilter] || 0) === 0) return false;
-                if (q) {
-                  const hay = `${entry.client.clientName || ""} ${entry.allLines.map(l => l.text).join(" ")}`.toLowerCase();
-                  if (!hay.includes(q)) return false;
+                if (!parsedSearch.isEmpty) {
+                  if (!matchesCompiledSearchQuery([entry.client.clientName, ...entry.allLines.map((l) => l.text)], parsedSearch)) return false;
                 }
                 return true;
               });

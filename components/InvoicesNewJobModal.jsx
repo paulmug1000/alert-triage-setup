@@ -21,13 +21,19 @@ export default function InvoicesNewJobModal({
   stageOnly = false,
   onStage = null,
   initialDraft = null,
+  zIndex = 10050,
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   const auth = /** @type {any} */ (useAuth?.() || {});
   const isReadOnly = Boolean(auth.user?.isReadOnly);
   const isAdmin = Boolean(surface !== "portal" && !auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
   const { inv } = newJobData;
+  const showNewJobDc = !(invoicesClient?.wave10DirectCostsActive && !invoicesClient?.useDirectContractorCosts && !invoicesClient?.useDirectPassthroughCosts);
+  const newJobDcLabel = invoicesClient?.wave10DirectCostsActive
+    ? (invoicesClient.useDirectContractorCosts && invoicesClient.useDirectPassthroughCosts ? "Direct costs" : invoicesClient.useDirectContractorCosts ? "Contractor costs" : "Pass-through costs")
+    : "Direct costs";
   const invAmountNum = parseFloat(stripCurrency(inv?.amount)) || 0;
 
   const defaultDaysFallback = typeof invoicesClient?.defaultDaysToPay === "number" && !isNaN(invoicesClient.defaultDaysToPay)
@@ -361,7 +367,7 @@ export default function InvoicesNewJobModal({
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
-        zIndex: 10050,
+        zIndex: overlayZIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
@@ -427,7 +433,7 @@ export default function InvoicesNewJobModal({
             <label style={labelStyle}>Project code{isAdmin ? " (col C)" : ""}</label>
             <input style={inputStyle} value={projectCode} onChange={e => setProjectCode(e.target.value)} />
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: showNewJobDc ? "1fr 1fr" : "1fr", gap: "10px" }}>
             <div>
               <label style={labelStyle}>
                 {hasRechargedExpenses ? `Fee revenue (${currencySymbol}${isAdmin ? ", col AG" : ""})` : `Revenue (${currencySymbol}${isAdmin ? ", col AG" : ""})`}
@@ -450,8 +456,9 @@ export default function InvoicesNewJobModal({
                 For retainers, enter the monthly amount
               </div>
             </div>
+            {showNewJobDc && (
             <div>
-              <label style={labelStyle}>Direct costs ({currencySymbol}{isAdmin ? ", col AH" : ""})</label>
+              <label style={labelStyle}>{newJobDcLabel} ({currencySymbol}{isAdmin ? ", col AH" : ""})</label>
               <input
                 style={inputStyle}
                 type="number"
@@ -464,8 +471,9 @@ export default function InvoicesNewJobModal({
                 }}
               />
             </div>
+            )}
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: showNewJobDc ? "1fr 1fr" : "1fr", gap: "10px" }}>
             <div>
               <label style={labelStyle}>VAT?{isAdmin ? " (col AI)" : ""}</label>
               <select style={inputStyle} value={vatYesNo} onChange={e => setVatYesNo(e.target.value)}>
@@ -494,7 +502,7 @@ export default function InvoicesNewJobModal({
               </select>
             </div>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: showNewJobDc ? "1fr 1fr" : "1fr", gap: "10px" }}>
             <div>
               <label style={labelStyle}>Start date{isAdmin ? " (col AL)" : ""}</label>
               <DateInput style={inputStyle} value={startDate} onChange={e => setStartDate(e.target.value)} />

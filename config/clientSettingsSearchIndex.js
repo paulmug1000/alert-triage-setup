@@ -1,3 +1,5 @@
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers.js";
+
 /**
  * Searchable index of all settings rendered inside ClientSettingsView.
  *
@@ -819,24 +821,18 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
 ];
 
 export function searchClientSettings(query, { isAdmin = false } = {}) {
-  const tokens = String(query || "")
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (tokens.length === 0) return [];
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return [];
 
   return CLIENT_SETTINGS_SEARCH_INDEX.filter((item) => {
     if (!isAdmin && item.adminOnly) return false;
-    const haystack = [
+    const fields = [
       item.sectionLabel,
       item.group,
       item.label,
       item.keywords,
       isAdmin ? item.cellRef : "",
-    ]
-      .join(" ")
-      .toLowerCase();
-    return tokens.every((tok) => haystack.includes(tok));
+    ];
+    return matchesCompiledSearchQuery(fields, parsed, { matchAll: true, emptyReturnsFalse: true });
   }).map((item) => (isAdmin ? item : { ...item, cellRef: "" }));
 }

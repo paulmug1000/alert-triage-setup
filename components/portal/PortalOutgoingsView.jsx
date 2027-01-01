@@ -3039,7 +3039,17 @@ export default function PortalOutgoingsView({
     downloadCsv(`Pulse_${pageTitle}_${fyName}_${dateStr}.csv`, [header, ...rowsData]);
   };
 
-  const isContractorsStackedEligible = category === "contractors" && !isPassThroughMode;
+  const contrW10Active = Boolean(directCostsData?.isDualDirectCostsV2 ?? data?.customisation?.wave10DirectCostsActive);
+  const contrW10UseContr = Boolean(
+    directCostsData?.useDirectContractorCosts ??
+      (String(data?.customisation?.useDirectContractorCosts || "").toLowerCase() === "yes" ||
+        data?.customisation?.useDirectContractorCosts === true)
+  );
+  const isContractorsStackedEligible =
+    category === "contractors" &&
+    (contrW10Active
+      ? Boolean(contrW10UseContr || Number(directCostsData?.jobContractorEntriesCount ?? 0) > 0)
+      : !isPassThroughMode);
   const hasNamedMonthlyContractors = itemsList.length > 0 || Boolean(contractorGrouping?.hasCategories);
   const hasRealMonthlyContractors = hasMonthlyContractorsInOutgoings(outgoingsData) || Boolean(makingUpCosRow?.hasAnyActiveMakingUpCos);
   const hasMonthlyContractors = hasNamedMonthlyContractors || Boolean(makingUpCosRow?.hasAnyActiveMakingUpCos);
@@ -3081,7 +3091,7 @@ export default function PortalOutgoingsView({
     hasMonthlyContractors,
   ]);
   const showMonthlyContractorsSection =
-    category !== "contractors" || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
+    category !== "contractors" || !isContractorsStackedEligible || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
 
   useEffect(() => {
     if (!isMobileMatrixSurface || !isMobileMatrix || !quickSumScopeRef.current) return;

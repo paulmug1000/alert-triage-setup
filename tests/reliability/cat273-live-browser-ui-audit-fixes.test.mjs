@@ -237,7 +237,7 @@ test("Cat273.7 — Group 4: retired defs preserved, optionLabels, cross-field In
   const reviewSrc = readAppFile("components/globalSettings/FleetSettingsReviewModal.jsx");
   assert.ok(reviewSrc.includes("validationConflicts"));
 
-  // Backend 400 validation guard when explicitly patching Contractors=Yes on Income tenant
+  // Backend 400 validation guard when explicitly disabling Pass-through on Income tenant
   resetOfflineHarness();
   await assert.rejects(
     () =>
@@ -247,7 +247,7 @@ test("Cat273.7 — Group 4: retired defs preserved, optionLabels, cross-field In
             clientName: "Ayefour Design",
             changes: {
               "customisation.revenueFocus": "Income",
-              "customisation.useDirectContractorCosts": "Yes",
+              "customisation.useDirectPassthroughCosts": "No",
             },
           },
         ],
@@ -265,17 +265,18 @@ test("Cat273.7 — Group 4: retired defs preserved, optionLabels, cross-field In
             clientName: "Ayefour Design",
             revenueFocus: "Income",
             useDirectContractorCosts: "No",
+            useDirectPassthroughCosts: "Yes",
           },
         ],
       }),
-    (err) => err && (err.statusCode === 400 || /cannot be enabled when Revenue or income focus is set to Income/i.test(err.message))
+    (err) => err && (err.statusCode === 400 || /must be enabled when Revenue or income focus is set to Income/i.test(err.message))
   );
 
   const commPanel = readAppFile("components/commissions/CommissionsSettingsPanel.jsx");
   assert.ok(
-    commPanel.includes('value="pct_all_direct_margin"') &&
+    commPanel.includes("getVisibleCommissionBasisOptions") &&
       commPanel.includes("data?.wave10DirectCostsActive"),
-    "CommissionsSettingsPanel must include pct_all_direct_margin option and read wave10DirectCostsActive"
+    "CommissionsSettingsPanel must derive basis options via getVisibleCommissionBasisOptions and read wave10DirectCostsActive"
   );
   const commSvc = readAppFile("services/commissionsCrudAndReconcileService.js");
   assert.ok(

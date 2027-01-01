@@ -1,4 +1,5 @@
 import React from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding, SAFE_AREA_MODAL_PADDING } from "../../hooks/useMobileVisualViewport";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
@@ -196,6 +197,9 @@ export default function PortalJobEditModal({ ctx }) {
     viewingExpenseDetails,
     viewingInvoiceDetails,
   } = ctx;
+
+  const resolvedModalZIndex = Number.isFinite(Number(modalZIndex)) && Number(modalZIndex) > 0 ? Number(modalZIndex) : 9999;
+  const subModalZIndex = Math.max(10050, resolvedModalZIndex + 10);
 
   const [activePhasingMode, setActivePhasingMode] = React.useState(
     () => String(editingJob?.recognitionMode || "straight_line")
@@ -1582,6 +1586,12 @@ export default function PortalJobEditModal({ ctx }) {
                     const baseRevVal = parseMoney(editingJob.revenue, thousandsSeparator) || 0;
                     const baseDcVal = parseMoney(editingJob.directCosts, thousandsSeparator) || 0;
                     const isVarJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
+                    const varW10 = Boolean(editingJob.isDualDirectCostsV2);
+                    const varUseContr = varW10 ? Boolean(editingJob.useDirectContractorCosts) : isVarJc;
+                    const varUsePt = varW10 ? Boolean(editingJob.useDirectPassthroughCosts) : isVarJc;
+                    const varBothCols = Boolean(isVarJc && varUseContr && varUsePt);
+                    const showVarDc = !varW10 || varUseContr || varUsePt || monthForecasts.some((mf) => Math.abs(parseFloat(mf.directCosts) || 0) > 0.005);
+                    const varDcLabel = varW10 ? (varUseContr && varUsePt ? "Direct costs" : varUseContr ? "Contractor costs" : "Pass-through costs") : "Direct costs";
                     const hasAnyVarRech = showVarRechargedCol || monthForecasts.some((mf) => (parseFloat(mf.rechargedExpenses) || 0) > 0.005);
                     const getVarMonthId = (m) => (m ? String(m.jobUuid || m.monthKey || m.rowNumber || "") : "");
                     const updateMonthForecastField = (monthId, patch) => {
@@ -1697,15 +1707,15 @@ export default function PortalJobEditModal({ ctx }) {
                                   <th style={{ padding: "6px 8px" }}>Status</th>
                                   <th style={{ padding: "6px 8px" }}>Revenue ({currencySymbol})</th>
                                   {hasAnyVarRech && <th style={{ padding: "6px 8px" }}>Recharged ({currencySymbol})</th>}
-                                  {isVarJc ? (
+                                  {showVarDc && (varBothCols ? (
                                     <>
                                       <th style={{ padding: "6px 8px" }}>Contractor ({currencySymbol})</th>
-                                      <th style={{ padding: "6px 8px" }}>External ({currencySymbol})</th>
+                                      <th style={{ padding: "6px 8px" }}>Pass-through ({currencySymbol})</th>
                                       <th style={{ padding: "6px 8px" }}>Direct costs ({currencySymbol})</th>
                                     </>
                                   ) : (
-                                    <th style={{ padding: "6px 8px" }}>Direct costs ({currencySymbol})</th>
-                                  )}
+                                    <th style={{ padding: "6px 8px" }}>{varDcLabel} ({currencySymbol})</th>
+                                  ))}
                                   <th style={{ padding: "6px 8px", textAlign: "right" }}>Action</th>
                                 </tr>
                               </thead>
@@ -1823,7 +1833,7 @@ export default function PortalJobEditModal({ ctx }) {
                                           />
                                         </td>
                                       )}
-                                      {isVarJc && (
+                                      {showVarDc && varBothCols && (
                                         <>
                                           <td style={{ padding: "5px 8px" }}>
                                             <input
@@ -1878,6 +1888,7 @@ export default function PortalJobEditModal({ ctx }) {
                                           </td>
                                         </>
                                       )}
+                                      {showVarDc && (
                                       <td style={{ padding: "5px 8px" }}>
                                         {(() => {
                                           const isDcExtLinked = Boolean(mf.externalSheetLinks?.directCosts?.linked);
@@ -1887,12 +1898,12 @@ export default function PortalJobEditModal({ ctx }) {
                                                 <input
                                                   type="number"
                                                   step="0.01"
-                                                  disabled={isReadOnly || isDcExtLinked || isVarJc}
-                                                  readOnly={isDcExtLinked || isVarJc}
-                                                  title={isDcExtLinked ? "Synced with linked source" : isVarJc ? "Computed from Contractor + External costs" : undefined}
+                                                  disabled={isReadOnly || isDcExtLinked || varBothCols}
+                                                  readOnly={isDcExtLinked || varBothCols}
+                                                  title={isDcExtLinked ? "Synced with linked source" : varBothCols ? "Computed from Contractor + Pass-through costs" : undefined}
                                                   value={mf.directCosts}
                                                   onChange={(e) => {
-                                                    if (isDcExtLinked || isVarJc) return;
+                                                    if (isDcExtLinked || varBothCols) return;
                                                     const v = e.target.value;
                                                     const vNum = parseFloat(v);
                                                     updateMonthForecastField(mfId, {
@@ -1906,7 +1917,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                     padding: "4px 6px",
                                                     fontSize: "var(--pma-text-sm, 12px)",
                                                     minWidth: "74px",
-                                                    ...(isVarJc ? { backgroundColor: "#f1f5f9", cursor: "not-allowed" } : {}),
+                                                    ...(varBothCols ? { backgroundColor: "#f1f5f9", cursor: "not-allowed" } : {}),
                                                     ...(isDcExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
                                                   }}
                                                 />
@@ -1939,6 +1950,7 @@ export default function PortalJobEditModal({ ctx }) {
                                           );
                                         })()}
                                       </td>
+                                      )}
                                       <td style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
                                         {(() => {
                                           const isRevExtLinked = Boolean(mf.externalSheetLinks?.revenue?.linked);
@@ -2268,6 +2280,8 @@ export default function PortalJobEditModal({ ctx }) {
                         onOpenExternalFieldLink={(linkTarget) => setExtLinkModalTarget(linkTarget)}
                         defaultMonthlyRevenue={editingJob.revenue || ""}
                         defaultMonthlyDirectCosts={editingJob.directCosts || ""}
+                        showDirectCosts={!editingJob.isDualDirectCostsV2 || Boolean(editingJob.useDirectContractorCosts || editingJob.useDirectPassthroughCosts) || Math.abs(parseMoney(editingJob.directCosts, thousandsSeparator) || 0) > 0.005}
+                        directCostsLabel={editingJob.isDualDirectCostsV2 ? (editingJob.useDirectContractorCosts && editingJob.useDirectPassthroughCosts ? "Direct costs" : editingJob.useDirectContractorCosts ? "Contractor costs" : "Pass-through costs") : "Direct costs"}
                         onSplitRetainer={handleSplitFixedRetainer}
                         splitSaving={Boolean(splitSaving)}
                         splitError={splitError || ""}
@@ -2530,6 +2544,7 @@ export default function PortalJobEditModal({ ctx }) {
                             clientName={clientName || ""}
                             job={editingJob}
                             disabled={isBusy}
+                            zIndex={subModalZIndex}
                             onRequireUnlock={() =>
                               setCrmUnlockPrompt({
                                 crmDisplayName,
@@ -2752,17 +2767,14 @@ export default function PortalJobEditModal({ ctx }) {
         const isVarSeriesBlocked = Boolean(deleteJobPrompt.isVariableRetainerSeries && (realInvoices.length > 0 || realExpenses.length > 0));
         const isPromptCrm = isCrmDeal(deleteJobPrompt, crmTool, crmDrives);
         const allJobsListForDelete = Array.isArray(data?.jobs?.all) ? data.jobs.all : [];
-        const bulkSearch = bulkMoveSearch.trim().toLowerCase();
+        const parsedBulkSearch = compileSearchQuery(bulkMoveSearch);
         const sourceTab = deleteJobPrompt.type || "Confirmed";
         const bulkMoveCandidateJobs = allJobsListForDelete.filter((j) => {
           if (!j || (j.type || "Confirmed") !== sourceTab) return false;
           if (j.jobUuid && deleteJobPrompt.jobUuid && j.jobUuid === deleteJobPrompt.jobUuid) return false;
           if (j.rowNumber && deleteJobPrompt.rowNumber && j.rowNumber === deleteJobPrompt.rowNumber) return false;
-          if (!bulkSearch) return true;
-          return (
-            String(j.jobName || "").toLowerCase().includes(bulkSearch) ||
-            String(j.client || "").toLowerCase().includes(bulkSearch)
-          );
+          if (parsedBulkSearch.isEmpty) return true;
+          return matchesCompiledSearchQuery([j.jobName, j.client, j.projectCode], parsedBulkSearch);
         });
         const selectedBulkMoveTarget = bulkMoveTargetJobKey
           ? allJobsListForDelete.find((j) => String(j.jobUuid || j.id || j.rowNumber) === bulkMoveTargetJobKey) || null
@@ -3159,6 +3171,7 @@ export default function PortalJobEditModal({ ctx }) {
           }}
           surface={surface || "portal"}
           currencySymbol={currencySymbol}
+          zIndex={subModalZIndex}
           onClose={() => setNewJobFromInvoice(null)}
           onMarkPullPending={() => { }}
           onSuccess={async () => {
@@ -3237,6 +3250,7 @@ export default function PortalJobEditModal({ ctx }) {
             itemType={assignModalType}
             surface={surface}
             isAdmin={isSysAdmin}
+            zIndex={subModalZIndex}
             clientName={clientName}
             clientId={clientId}
             currencySymbol={currencySymbol}
@@ -3392,6 +3406,7 @@ export default function PortalJobEditModal({ ctx }) {
           thousandsSeparator={thousandsSeparator}
           isReadOnly={isReadOnly}
           isSysAdmin={isSysAdmin}
+          zIndex={Math.max(10060, subModalZIndex)}
           onSaved={(savedPayload) => {
             if (typeof setCommissionsData === "function" && Array.isArray(savedPayload?.agreements)) {
               setCommissionsData(savedPayload);
@@ -3413,6 +3428,7 @@ export default function PortalJobEditModal({ ctx }) {
         clientId={clientId || ""}
         user={user}
         usePortalApi={true}
+        zIndex={subModalZIndex}
         onClose={() => setSendDatesTarget(null)}
         onUpdated={async () => {
           setSendDatesTarget(null);
@@ -3423,6 +3439,7 @@ export default function PortalJobEditModal({ ctx }) {
 
       <RoleModalExtensionsHost
         crmUnlockPrompt={crmUnlockPrompt}
+        subModalZIndex={subModalZIndex}
         onCancelCrmUnlock={() => setCrmUnlockPrompt(null)}
         onConfirmCrmUnlock={(note) => {
           setIsCrmModalUnlocked(true);
@@ -3491,6 +3508,7 @@ export default function PortalJobEditModal({ ctx }) {
         prompt={closedMonthChoicePrompt}
         isSaving={closedMonthChoiceSaving}
         currencySymbol={currencySymbol || "£"}
+        zIndex={subModalZIndex}
         onSelectMode={(nextMode) =>
           setClosedMonthChoicePrompt((prev) =>
             prev ? { ...prev, selectedMode: nextMode } : prev

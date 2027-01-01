@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { EditClientSelectorSkeleton } from "./Skeleton";
@@ -31,10 +32,10 @@ export default function EditClientSelector({
   }, [clients]);
 
   const filteredClients = useMemo(() => {
-    if (!search.trim()) return sortedClients;
-    const q = search.toLowerCase().trim();
+    const parsedSearch = compileSearchQuery(search);
+    if (parsedSearch.isEmpty) return sortedClients;
     return sortedClients.filter((c) =>
-      (c.clientName || "").toLowerCase().includes(q)
+      matchesCompiledSearchQuery(c.clientName || "", parsedSearch)
     );
   }, [sortedClients, search]);
 

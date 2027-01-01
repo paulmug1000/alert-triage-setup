@@ -12,6 +12,13 @@ import {
   MIN_INPUT_DATE,
   MAX_INPUT_DATE,
 } from "../utils/helpers";
+import {
+  compileSearchQuery,
+  findFirstSearchMatchIndex,
+  findSearchHighlightRanges,
+  matchesCompiledSearchQuery,
+  textContainsExactPhrase,
+} from "../utils/searchHelpers";
 import { getJobInvoiceItems, getJobExpenseItems } from "../utils/jobItemsHelpers";
 export { getJobInvoiceItems, getJobExpenseItems };
 
@@ -434,14 +441,14 @@ const getJobSearchIndex = (job) => {
     });
   }
 
-  const client = clientParts.join(" ");
-  const jobName = jobNameParts.join(" ");
-  const projectCode = projectCodeParts.join(" ");
-  const meta = metaParts.join(" ");
-  const invoices = invoiceParts.join(" ");
-  const expenses = expenseParts.join(" ");
-  const core = [client, jobName, projectCode, meta].filter(Boolean).join(" ");
-  const all = [core, invoices, expenses].filter(Boolean).join(" ");
+  const client = clientParts.join("\n");
+  const jobName = jobNameParts.join("\n");
+  const projectCode = projectCodeParts.join("\n");
+  const meta = metaParts.join("\n");
+  const invoices = invoiceParts.join("\n");
+  const expenses = expenseParts.join("\n");
+  const core = [client, jobName, projectCode, meta].filter(Boolean).join("\n");
+  const all = [core, invoices, expenses].filter(Boolean).join("\n");
 
   const firstRow = job.rows?.[0] || {};
   const index = {
@@ -467,11 +474,10 @@ const getJobSearchIndex = (job) => {
  * Searches across user-facing job fields, optionally scoped to "all", "core", "invoices", or "expenses".
  */
 export const isJobMatchSearch = (job, query, draftEdits = {}, scope = "all") => {
-  if (!query || !query.trim()) return true;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return true;
   if (!job) return false;
 
-  const q = query.toLowerCase().trim();
-  const searchTokens = q.split(/\s+/).filter(Boolean);
   const index = getJobSearchIndex(job);
 
   let haystack = index.all;
@@ -491,58 +497,53 @@ export const isJobMatchSearch = (job, query, draftEdits = {}, scope = "all") => 
         }
       });
       if (draftParts.length > 0) {
-        haystack = haystack ? `${haystack} ${draftParts.join(" ")}` : draftParts.join(" ");
+        haystack = haystack ? `${haystack}\n${draftParts.join("\n")}` : draftParts.join("\n");
       }
     }
   }
 
   if (!haystack) return false;
-  if (haystack.includes(q)) return true;
-  if (searchTokens.length > 1 && searchTokens.every((tok) => haystack.includes(tok))) {
-    return true;
-  }
-
-  return false;
+  return matchesCompiledSearchQuery(haystack, parsed, { matchAll: true, emptyReturnsFalse: true });
 };
 
 /**
  * Scores a matched job by search relevance using persisted index fields.
  */
 export const getJobSearchScore = (job, query, scope = "all") => {
-  if (!job || !query || !query.trim()) return 0;
-  const q = query.toLowerCase().trim();
-  const searchTokens = q.split(/\s+/).filter(Boolean);
+  if (!job) return 0;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return 0;
+  const primaryNeedle =
+    parsed.phrases.length === 1 && parsed.tokens.length === 0
+      ? parsed.phrases[0]
+      : parsed.rawLower;
   const index = getJobSearchIndex(job);
 
   if (scope === "invoices") {
-    if (index.invoiceRefs.some((ref) => ref === q)) return 1000;
-    if (index.invoiceRefs.some((ref) => ref.startsWith(q))) return 800;
-    if (index.invoices.includes(q)) return 600;
-    if (searchTokens.length > 1 && searchTokens.every((tok) => index.invoices.includes(tok))) return 300;
+    if (index.invoiceRefs.some((ref) => ref === primaryNeedle)) return 1000;
+    if (index.invoiceRefs.some((ref) => ref.startsWith(primaryNeedle))) return 800;
+    if (matchesCompiledSearchQuery(index.invoices, parsed, { matchAll: true, emptyReturnsFalse: true })) return 600;
     return 100;
   }
 
   if (scope === "expenses") {
-    if (index.expenseTitles.some((t) => t === q)) return 1000;
-    if (index.expenseTitles.some((t) => t.startsWith(q))) return 800;
-    if (index.expenses.includes(q)) return 600;
-    if (searchTokens.length > 1 && searchTokens.every((tok) => index.expenses.includes(tok))) return 300;
+    if (index.expenseTitles.some((t) => t === primaryNeedle)) return 1000;
+    if (index.expenseTitles.some((t) => t.startsWith(primaryNeedle))) return 800;
+    if (matchesCompiledSearchQuery(index.expenses, parsed, { matchAll: true, emptyReturnsFalse: true })) return 600;
     return 100;
   }
 
-  if (index.primaryClient === q || index.primaryJobName === q || index.primaryProjectCode === q) return 1000;
-  if (index.primaryClient.startsWith(q)) return 850;
-  if (index.primaryJobName.startsWith(q) || index.primaryProjectCode.startsWith(q)) return 800;
-  if (index.client.includes(q)) return 700;
-  if (index.jobName.includes(q)) return 650;
-  if (index.projectCode.includes(q)) return 600;
-
-  const clientAndJob = `${index.client} ${index.jobName}`.trim();
-  if (searchTokens.length > 1 && searchTokens.every((tok) => clientAndJob.includes(tok))) return 500;
-  if (index.meta.includes(q)) return 350;
-  if (searchTokens.length > 1 && searchTokens.every((tok) => index.core.includes(tok))) return 300;
-  if (scope === "all" && index.invoices.includes(q)) return 250;
-  if (scope === "all" && index.expenses.includes(q)) return 200;
+  if (index.primaryClient === primaryNeedle || index.primaryJobName === primaryNeedle || index.primaryProjectCode === primaryNeedle) return 1000;
+  if (index.primaryClient.startsWith(primaryNeedle)) return 850;
+  if (index.primaryJobName.startsWith(primaryNeedle) || index.primaryProjectCode.startsWith(primaryNeedle)) return 800;
+  if (matchesCompiledSearchQuery(index.client, parsed, { matchAll: true, emptyReturnsFalse: true })) return 700;
+  if (matchesCompiledSearchQuery(index.jobName, parsed, { matchAll: true, emptyReturnsFalse: true })) return 650;
+  if (matchesCompiledSearchQuery(index.projectCode, parsed, { matchAll: true, emptyReturnsFalse: true })) return 600;
+  if (matchesCompiledSearchQuery([index.client, index.jobName], parsed, { matchAll: true, emptyReturnsFalse: true })) return 500;
+  if (matchesCompiledSearchQuery(index.meta, parsed, { matchAll: true, emptyReturnsFalse: true })) return 350;
+  if (matchesCompiledSearchQuery(index.core, parsed, { matchAll: true, emptyReturnsFalse: true })) return 300;
+  if (scope === "all" && matchesCompiledSearchQuery(index.invoices, parsed, { matchAll: true, emptyReturnsFalse: true })) return 250;
+  if (scope === "all" && matchesCompiledSearchQuery(index.expenses, parsed, { matchAll: true, emptyReturnsFalse: true })) return 200;
   return 100;
 };
 
@@ -567,72 +568,46 @@ export const jobHasActualInvoicesOrExpenses = (job) => {
 };
 
 export const textMatchesQuery = (text, query, { matchAll = false } = {}) => {
-  if (!text || !query || !query.trim()) return false;
-  const q = query.toLowerCase().trim();
-  const s = String(text).toLowerCase();
-  if (s.includes(q)) return true;
-  const tokens = q.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return false;
-  return matchAll ? tokens.every((t) => s.includes(t)) : tokens.some((t) => s.includes(t));
-};
-
-const HIGHLIGHT_REGEX_CACHE = new Map();
-
-const getHighlightMatchers = (query) => {
-  const q = query.trim();
-  if (!q) return null;
-  let cached = HIGHLIGHT_REGEX_CACHE.get(q);
-  if (!cached) {
-    const rawTokens = [...q.split(/\s+/).filter(Boolean)].sort((a, b) => b.length - a.length);
-    if (rawTokens.length === 0) return null;
-    const escapedTokens = rawTokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const lowerTokenSet = new Set(rawTokens.map((t) => t.toLowerCase()));
-    cached = {
-      regex: new RegExp(`(${escapedTokens.join("|")})`, "gi"),
-      lowerTokenSet,
-    };
-    if (HIGHLIGHT_REGEX_CACHE.size > 200) {
-      HIGHLIGHT_REGEX_CACHE.clear();
-    }
-    HIGHLIGHT_REGEX_CACHE.set(q, cached);
-  }
-  return cached;
+  if (!text) return false;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return false;
+  return matchesCompiledSearchQuery(text, parsed, { matchAll, emptyReturnsFalse: true });
 };
 
 export const HighlightText = ({ text, query }) => {
   const str = text !== null && text !== undefined ? String(text) : "";
   if (!str || !query || !query.trim()) return <>{str}</>;
 
-  const matchers = getHighlightMatchers(query);
-  if (!matchers) return <>{str}</>;
+  const ranges = findSearchHighlightRanges(str, query);
+  if (ranges.length === 0) return <>{str}</>;
 
-  const { regex, lowerTokenSet } = matchers;
-  const parts = str.split(regex);
-
-  return (
-    <>
-      {parts.map((part, i) => {
-        if (!part) return null;
-        const isMatch = lowerTokenSet.has(part.toLowerCase());
-        return isMatch ? (
-          <mark
-            key={i}
-            style={{
-              backgroundColor: "rgba(254, 240, 138, 0.65)",
-              color: "inherit",
-              padding: "0 2px",
-              borderRadius: "2px",
-              fontWeight: "inherit"
-            }}
-          >
-            {part}
-          </mark>
-        ) : (
-          part
-        );
-      })}
-    </>
-  );
+  const nodes = [];
+  let cursor = 0;
+  for (let i = 0; i < ranges.length; i++) {
+    const [start, end] = ranges[i];
+    if (start > cursor) {
+      nodes.push(str.slice(cursor, start));
+    }
+    nodes.push(
+      <mark
+        key={i}
+        style={{
+          backgroundColor: "rgba(254, 240, 138, 0.65)",
+          color: "inherit",
+          padding: "0 2px",
+          borderRadius: "2px",
+          fontWeight: "inherit"
+        }}
+      >
+        {str.slice(start, end)}
+      </mark>
+    );
+    cursor = end;
+  }
+  if (cursor < str.length) {
+    nodes.push(str.slice(cursor));
+  }
+  return <>{nodes}</>;
 };
 
 export const buildMatchSnippet = (text, query, maxLen = 76) => {
@@ -640,18 +615,7 @@ export const buildMatchSnippet = (text, query, maxLen = 76) => {
   if (!str || str.length <= maxLen) return str;
 
   const lower = str.toLowerCase();
-  const q = String(query || "").toLowerCase().trim();
-  const tokens = q.split(/\s+/).filter(Boolean);
-
-  let matchIdx = q ? lower.indexOf(q) : -1;
-  if (matchIdx === -1 && tokens.length > 0) {
-    for (let i = 0; i < tokens.length; i++) {
-      const idx = lower.indexOf(tokens[i]);
-      if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) {
-        matchIdx = idx;
-      }
-    }
-  }
+  const matchIdx = findFirstSearchMatchIndex(lower, query);
 
   if (matchIdx === -1) {
     return `${str.slice(0, maxLen - 1).trimEnd()}…`;
@@ -692,22 +656,33 @@ export const getJobNestedMatchSummary = (
     countsBySection: { details: 0, invoices: 0, expenses: 0 },
     collapseToSummary: false,
   };
-  if (!job || !query || !query.trim()) return empty;
+  if (!job) return empty;
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return empty;
 
   const firstRow = job.rows?.[0] || {};
   const resolvedClient = clientText !== undefined && clientText !== "" ? String(clientText) : String(job.client || firstRow.client || "");
   const resolvedJobName = jobNameText !== undefined && jobNameText !== "" ? String(jobNameText) : String(job.jobName || firstRow.jobName || "");
-  const combinedVisible = `${resolvedClient} ${resolvedJobName}`.trim();
+  const visibleFields = [resolvedClient, resolvedJobName];
 
-  const visibleMatchedAll =
-    textMatchesQuery(resolvedClient, query, { matchAll: true }) ||
-    textMatchesQuery(resolvedJobName, query, { matchAll: true }) ||
-    textMatchesQuery(combinedVisible, query, { matchAll: true });
+  const visibleMatchedAll = matchesCompiledSearchQuery(visibleFields, parsed, {
+    matchAll: true,
+    emptyReturnsFalse: true,
+  });
 
-  const qTokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const combinedVisibleLower = combinedVisible.toLowerCase();
-  const unmatchedTokens = qTokens.filter((t) => !combinedVisibleLower.includes(t));
-  const unmatchedQuery = unmatchedTokens.join(" ");
+  const visibleLower = visibleFields.filter(Boolean).join("\n").toLowerCase();
+  const unmatchedPhrases = parsed.phrases.filter((p) => !textContainsExactPhrase(visibleLower, p));
+  const unmatchedTokens = parsed.tokens.filter((t) => !visibleLower.includes(t));
+  const unmatchedTerms = [...unmatchedPhrases, ...unmatchedTokens];
+  const unmatchedParsed = {
+    raw: parsed.raw,
+    rawLower: parsed.rawLower,
+    phrases: unmatchedPhrases,
+    tokens: unmatchedTokens,
+    terms: unmatchedTerms,
+    hasQuotes: unmatchedPhrases.length > 0,
+    isEmpty: unmatchedTerms.length === 0,
+  };
 
   const candidates = [];
   const seen = new Set();
@@ -779,16 +754,16 @@ export const getJobNestedMatchSummary = (
   }
 
   let matched = candidates.filter((c) => {
-    if (textMatchesQuery(c.matchText, query, { matchAll: true })) return true;
-    if (unmatchedQuery && textMatchesQuery(c.matchText, unmatchedQuery, { matchAll: true })) return true;
+    if (matchesCompiledSearchQuery(c.matchText, parsed, { matchAll: true, emptyReturnsFalse: true })) return true;
+    if (!unmatchedParsed.isEmpty && matchesCompiledSearchQuery(c.matchText, unmatchedParsed, { matchAll: true, emptyReturnsFalse: true })) return true;
     return false;
   });
 
+  const effectiveSnippetQuery = !unmatchedParsed.isEmpty ? unmatchedParsed : parsed;
   if (matched.length === 0 && !visibleMatchedAll) {
-    matched = candidates.filter((c) => textMatchesQuery(c.matchText, query, { matchAll: false }));
+    matched = candidates.filter((c) => matchesCompiledSearchQuery(c.matchText, effectiveSnippetQuery, { matchAll: false, emptyReturnsFalse: true }));
   }
 
-  const effectiveSnippetQuery = unmatchedQuery || query;
   const countsBySection = { details: 0, invoices: 0, expenses: 0 };
   const items = matched.map((c) => {
     countsBySection[c.section] = (countsBySection[c.section] || 0) + 1;

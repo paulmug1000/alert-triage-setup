@@ -1977,12 +1977,12 @@ function updateCheckedRowsOnRepo_({
         const newJob = jobIndexOffset >= 0 ? String(dataToCopy[jobIndexOffset] || "").trim() : "";
 
         const clientChanged =
-          valuesAreDifferent_(existingValues[0], dataToCopy[0]) &&
+          valuesAreDifferent_(existingValues[0], dataToCopy[0], undefined, { textOnly: true }) &&
           newClient.toUpperCase() !== "IGNORE" &&
           newClient.toUpperCase() !== "<IGNORE>";
         const jobChanged =
           jobIndexOffset >= 0 &&
-          valuesAreDifferent_(existingValues[jobIndexOffset], dataToCopy[jobIndexOffset]) &&
+          valuesAreDifferent_(existingValues[jobIndexOffset], dataToCopy[jobIndexOffset], undefined, { textOnly: true }) &&
           newJob.toUpperCase() !== "IGNORE" &&
           newJob.toUpperCase() !== "<IGNORE>";
         const protectConfirmedClient =
@@ -2023,16 +2023,16 @@ function updateCheckedRowsOnRepo_({
           const effectiveVal = blankZeroRes.effectiveVal;
           const effectiveIncomingStr = blankZeroRes.effectiveIncomingStr;
 
+          const colToUpdate = sourceDataStartCol + j;
+          const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
           if (
-            valuesAreDifferent_(existingValues[j], effectiveVal) &&
+            valuesAreDifferent_(existingValues[j], effectiveVal, undefined, { textOnly: isCrmTextCol }) &&
             effectiveIncomingStr !== "IGNORE" &&
             effectiveIncomingStr !== "<IGNORE>" &&
             effectiveIncomingStr !== ""
           ) {
-            const colToUpdate = sourceDataStartCol + j;
             if (isJobCosting && [11, 13, 14, 15, 34, 41].includes(colToUpdate)) continue;
             if (sourceSheetName === "Confirmed" && colToUpdate === 36) continue;
-            const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
             writeJobColFromCrmCell_(repo, targetJob, colToUpdate - 1, effectiveVal, { isTextCol: isCrmTextCol });
             if (CRM_INVOICE_GAP_IMPACT_COLS_1BASED_.has(colToUpdate)) {
               result.needsInvoiceGapAudit = true;

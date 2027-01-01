@@ -28,6 +28,7 @@ import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import { AlertActionStatusBadge, getAlertExitCardStyle } from "./alerts/AnimatedAlertExitWrapper";
 import MultiLineInvoiceSplitCard from "./alerts/MultiLineInvoiceSplitCard";
 import UnmappedCrmValueMappingCard from "./alerts/UnmappedCrmValueMappingCard";
+import { formatCrmAlertDisplayTitle, renderHighlightedFieldDiffPair } from "./triage/TriageFieldDiff";
 import { toast } from "../utils/toastManager";
 import {
   alertsShareIdentity,
@@ -2118,7 +2119,7 @@ export default function TriageAnalysisView({
                     </button>
                   </div>
                   <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#1a1a1a", marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", wordBreak: "break-word" }}>
-                    <span style={{ wordBreak: "break-word" }}>{displayClient}{displayJob ? ` - ${displayJob}` : ""}</span>
+                    <span style={{ wordBreak: "break-word" }}>{formatCrmAlertDisplayTitle(displayClient, displayJob)}</span>
                     {displayType && (
                       <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", background: displayType.toLowerCase().includes("retainer") ? "#e0f2fe" : "#f3e8ff", color: displayType.toLowerCase().includes("retainer") ? "#0284c7" : "#7e22ce", padding: "2px 8px", borderRadius: "12px", whiteSpace: "nowrap" }}>
                         {displayType}
@@ -2185,13 +2186,16 @@ export default function TriageAnalysisView({
                             </tr>
                           </thead>
                           <tbody>
-                            {mismatchedFields.map((f, idx) => (
-                              <tr key={f.name} style={{ borderTop: idx > 0 ? "1px solid #f3e8ff" : "none", backgroundColor: "#faf5ff" }}>
-                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#4c1d95" }}>{f.name}</td>
-                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#111827" }}>{(f.fmtCrm || f.fmt)(f.crm)}</td>
-                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#b45309" }}>{f.fmt(f.sheet)}</td>
-                              </tr>
-                            ))}
+                            {mismatchedFields.map((f, idx) => {
+                              const { crmNode, pulseNode } = renderHighlightedFieldDiffPair((f.fmtCrm || f.fmt)(f.crm), f.fmt(f.sheet));
+                              return (
+                                <tr key={f.name} style={{ borderTop: idx > 0 ? "1px solid #f3e8ff" : "none", backgroundColor: "#faf5ff" }}>
+                                  <td style={{ padding: "6px 10px", fontWeight: "600", color: "#4c1d95" }}>{f.name}</td>
+                                  <td style={{ padding: "6px 10px", fontWeight: "600", color: "#111827" }}>{crmNode}</td>
+                                  <td style={{ padding: "6px 10px", fontWeight: "600", color: "#b45309" }}>{pulseNode}</td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

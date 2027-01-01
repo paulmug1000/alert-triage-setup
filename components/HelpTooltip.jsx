@@ -270,7 +270,7 @@ export default function HelpTooltip({
             onClick={(e) => e.stopPropagation()}
             style={{
               position: "fixed",
-              zIndex: 10050,
+              zIndex: 10130,
               left: `${coords.left}px`,
               width: `${coords.width}px`,
               ...(coords.top !== undefined ? { top: `${coords.top}px` } : {}),

@@ -9,9 +9,11 @@ export default function FormulaOverrideConfirmModal({
   message = "",
   isAdmin = false,
   saving = false,
+  zIndex = 10050,
   onCancel,
   onConfirm,
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   useModalEscape(Boolean(isOpen), () => onCancel?.(), {
     isSaving: Boolean(saving),
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
@@ -40,7 +42,7 @@ export default function FormulaOverrideConfirmModal({
         position: "fixed",
         inset: 0,
         background: "rgba(15, 23, 42, 0.55)",
-        zIndex: 10050,
+        zIndex: overlayZIndex,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

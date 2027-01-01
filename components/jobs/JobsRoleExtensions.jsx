@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import CrmOverrideUnlockModal from "../CrmOverrideUnlockModal";
 import ExternalSheetLinkModal, { ExternalSheetSyncIcon } from "../ExternalSheetLinkModal";
 import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
@@ -413,10 +414,12 @@ export function MarkPipelineAlreadyConfirmedButton({
   clientName = "",
   job = null,
   disabled = false,
+  zIndex = 10050,
   onSuccess,
   onError,
   onRequireUnlock,
 }) {
+  const overlayZIndex = Math.max(10050, Number(zIndex) || 10050);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -500,84 +503,87 @@ export function MarkPipelineAlreadyConfirmedButton({
         Mark as already confirmed
       </button>
 
-      {confirmOpen && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.55)",
-            zIndex: 1450,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !busy) setConfirmOpen(false);
-          }}
-        >
+      {confirmOpen && (() => {
+        const confirmOverlay = (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="mark-already-confirmed-title"
             style={{
-              background: "#ffffff",
-              borderRadius: "12px",
-              padding: "22px 24px",
-              width: "min(92vw, 440px)",
-              boxShadow: "0 20px 60px rgba(15, 23, 42, 0.3)",
-              border: "1px solid #e2e8f0",
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.55)",
+              zIndex: overlayZIndex,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !busy) setConfirmOpen(false);
             }}
           >
-            <h3 id="mark-already-confirmed-title" style={{ margin: "0 0 8px", fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: "700", color: "#0f172a" }}>
-              Mark as already confirmed?
-            </h3>
-            <p style={{ margin: "0 0 18px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
-              This marks <strong>{job.client ? `${job.client} - ` : ""}{job.jobName || "this deal"}</strong> as already confirmed (100% likelihood) and hides it from the pipeline without creating a new confirmed entry.
-            </p>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmOpen(false)}
-                style={{
-                  padding: "8px 14px",
-                  borderRadius: "6px",
-                  border: "1px solid #cbd5e1",
-                  background: "#ffffff",
-                  color: "#334155",
-                  fontSize: "var(--pma-text-base, 13px)",
-                  fontWeight: "600",
-                  cursor: busy ? "not-allowed" : "pointer",
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleConfirm}
-                style={{
-                  padding: "8px 15px",
-                  borderRadius: "6px",
-                  border: "none",
-                  background: "#0284c7",
-                  color: "#ffffff",
-                  fontSize: "var(--pma-text-base, 13px)",
-                  fontWeight: "600",
-                  cursor: busy ? "wait" : "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-              >
-                {busy ? <Spinner size={13} color="#ffffff" /> : null}
-                {busy ? "Updating..." : "Mark as already confirmed"}
-              </button>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mark-already-confirmed-title"
+              style={{
+                background: "#ffffff",
+                borderRadius: "12px",
+                padding: "22px 24px",
+                width: "min(92vw, 440px)",
+                boxShadow: "0 20px 60px rgba(15, 23, 42, 0.3)",
+                border: "1px solid #e2e8f0",
+              }}
+            >
+              <h3 id="mark-already-confirmed-title" style={{ margin: "0 0 8px", fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: "700", color: "#0f172a" }}>
+                Mark as already confirmed?
+              </h3>
+              <p style={{ margin: "0 0 18px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
+                This marks <strong>{job.client ? `${job.client} - ` : ""}{job.jobName || "this deal"}</strong> as already confirmed (100% likelihood) and hides it from the pipeline without creating a new confirmed entry.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmOpen(false)}
+                  style={{
+                    padding: "8px 14px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "var(--pma-text-base, 13px)",
+                    fontWeight: "600",
+                    cursor: busy ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleConfirm}
+                  style={{
+                    padding: "8px 15px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: "#0284c7",
+                    color: "#ffffff",
+                    fontSize: "var(--pma-text-base, 13px)",
+                    fontWeight: "600",
+                    cursor: busy ? "wait" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {busy ? <Spinner size={13} color="#ffffff" /> : null}
+                  {busy ? "Updating..." : "Mark as already confirmed"}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+        return typeof document !== "undefined" ? createPortal(confirmOverlay, document.body) : confirmOverlay;
+      })()}
     </>
   );
 }
@@ -663,9 +669,11 @@ export function RoleModalExtensionsHost({
   onSavedExtLink,
   formulaOverridePrompt = null,
   formulaOverrideSaving = false,
+  subModalZIndex = 10050,
   onCancelFormulaOverride,
   onConfirmFormulaOverride,
 }) {
+  const resolvedSubModalZIndex = Math.max(10050, Number(subModalZIndex) || 10050);
   return (
     <>
       <CrmOverrideUnlockModal
@@ -673,6 +681,7 @@ export function RoleModalExtensionsHost({
         crmDisplayName={crmUnlockPrompt?.crmDisplayName || "CRM"}
         jobLabel={crmUnlockPrompt?.jobLabel || ""}
         isConfirmed={Boolean(crmUnlockPrompt?.isConfirmed)}
+        zIndex={resolvedSubModalZIndex}
         onCancel={onCancelCrmUnlock}
         onConfirm={onConfirmCrmUnlock}
       />
@@ -693,6 +702,7 @@ export function RoleModalExtensionsHost({
           currentLink={extLinkModalTarget.currentLink || null}
           currencySymbol={currencySymbol}
           isAdmin={Boolean(isSysAdmin)}
+          zIndex={resolvedSubModalZIndex}
           onSaved={onSavedExtLink}
         />
       )}
@@ -703,6 +713,7 @@ export function RoleModalExtensionsHost({
         message={formulaOverridePrompt?.message || ""}
         isAdmin={Boolean(isSysAdmin)}
         saving={Boolean(formulaOverrideSaving)}
+        zIndex={resolvedSubModalZIndex}
         onCancel={onCancelFormulaOverride}
         onConfirm={onConfirmFormulaOverride}
       />

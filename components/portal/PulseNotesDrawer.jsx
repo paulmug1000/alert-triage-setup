@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../../utils/pulseNotesKeys";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
@@ -690,12 +692,11 @@ export default function PulseNotesDrawer({
     } else if (filter === "resolved") {
       base = base.filter((n) => n.status === "resolved");
     }
-    const q = searchTerm.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((n) => {
-      const hay = `${n.entityLabel || ""} ${n.entityType || ""} ${n.body || ""} ${n.authorName || ""}`.toLowerCase();
-      return hay.includes(q);
-    });
+    const parsedSearch = compileSearchQuery(searchTerm);
+    if (parsedSearch.isEmpty) return base;
+    return base.filter((n) =>
+      matchesCompiledSearchQuery([n.entityLabel, n.entityType, n.body, n.authorName], parsedSearch)
+    );
   }, [notes, filter, searchTerm]);
 
   if (!isOpen) return null;
@@ -1008,7 +1009,7 @@ export default function PulseNotesDrawer({
     );
   };
 
-  return (
+  const drawerContent = (
     <div
       className="pulse-notes-backdrop"
       style={{
@@ -1020,7 +1021,7 @@ export default function PulseNotesDrawer({
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.38)",
         backdropFilter: "blur(2px)",
-        zIndex: 10050,
+        zIndex: 10120,
         display: "flex",
         justifyContent: "flex-end",
         boxSizing: "border-box",
@@ -1485,6 +1486,11 @@ export default function PulseNotesDrawer({
       `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(drawerContent, document.body);
+  }
+  return drawerContent;
 }
 
 const primaryBtnStyle = {

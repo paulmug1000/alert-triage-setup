@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -672,9 +673,9 @@ export default function CrossCheckView({
 
   const filteredFleetClients = useMemo(() => {
     const list = fleetData?.clients || [];
-    const q = fleetSearch.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(fleetSearch);
     return list.filter((c) => {
-      if (q && !String(c.clientName || "").toLowerCase().includes(q)) return false;
+      if (!parsedSearch.isEmpty && !matchesCompiledSearchQuery(c.clientName || "", parsedSearch)) return false;
       if (fleetFilter === "needs_attention") return c.status === "needs_attention";
       if (fleetFilter === "aligned") return c.status === "aligned";
       if (fleetFilter === "signed_off") return c.status === "signed_off";

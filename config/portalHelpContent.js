@@ -1,3 +1,5 @@
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers.js";
+
 /**
  * Client-safe Pulse Portal Help Content Registry.
  *
@@ -460,12 +462,8 @@ export function getPortalContextLabel(activeView = "month") {
 }
 
 export function searchPortalHelp(query, capabilities = {}) {
-  const tokens = String(query || "")
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (tokens.length === 0) return { articles: [], settings: [] };
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) return { articles: [], settings: [] };
 
   const articles = getPortalVisibleArticles(capabilities).filter((art) => {
     const parts = [
@@ -474,8 +472,7 @@ export function searchPortalHelp(query, capabilities = {}) {
       ...(art.keywords || []),
       ...((art.sections || []).flatMap((s) => [s.heading, s.body, ...(s.bullets || [])])),
     ];
-    const haystack = parts.filter(Boolean).join(" ").toLowerCase();
-    return tokens.every((tok) => haystack.includes(tok));
+    return matchesCompiledSearchQuery(parts, parsed, { matchAll: true, emptyReturnsFalse: true });
   });
 
   return { articles, settings: [] };

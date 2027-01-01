@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
@@ -751,7 +752,7 @@ export function JobAssignmentWorkspace({
 
   // Build adapted & grouped jobs list (optionally including Pipeline jobs)
   const { displayEntries, hiddenZeroRemainingCount, topMatchKey, matchBadgeThreshold } = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     const primaryItem = normalizedItems[0] || null;
     let hiddenZeroCount = 0;
 
@@ -760,10 +761,9 @@ export function JobAssignmentWorkspace({
         if (!j) return false;
         const jIsPipe = String(j.type || j.tabName || "").toLowerCase().includes("pipe");
         if (!searchPipeline && jIsPipe) return false;
-        if (!jIsPipe && !showCompleted && j.isCompleted && !q) return false;
-        if (q) {
-          const hay = `${j.client || ""} ${j.jobName || ""} ${j.displayJobName || ""} ${j.projectCode || ""} ${j.startDate || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+        if (!jIsPipe && !showCompleted && j.isCompleted && parsedSearch.isEmpty) return false;
+        if (!parsedSearch.isEmpty) {
+          if (!matchesCompiledSearchQuery([j.client, j.jobName, j.displayJobName, j.projectCode, j.startDate], parsedSearch)) return false;
         }
         return true;
       })

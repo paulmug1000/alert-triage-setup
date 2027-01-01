@@ -60,14 +60,15 @@ export function resolveJobDualDirectCostsV2({
   let contractorCosts = 0;
   let passthroughCosts = 0;
 
+  if (hasExplicitPassthrough) {
+    passthroughCosts = evalAmt(job.jc_external_costs, jobFormulas.jc_external_costs, 16, jobExact.jc_external_costs);
+  }
+
   if (hasExplicitContractor) {
     contractorCosts = evalAmt(job.jc_contractor_costs, jobFormulas.jc_contractor_costs, 10, jobExact.jc_contractor_costs);
   } else if (dcCfg.useDirectContractorCosts && dcCfg.jobCostingPct > 0 && !readJobCostingOptOut(job)) {
-    contractorCosts = revenue * dcCfg.jobCostingPct;
-  }
-
-  if (hasExplicitPassthrough) {
-    passthroughCosts = evalAmt(job.jc_external_costs, jobFormulas.jc_external_costs, 16, jobExact.jc_external_costs);
+    const netBase = Math.max(0, revenue - Math.max(0, passthroughCosts));
+    contractorCosts = netBase * dcCfg.jobCostingPct;
   }
 
   if (!hasExplicitContractor && !hasExplicitPassthrough && contractorCosts === 0 && passthroughCosts === 0 && baseDirectCosts !== 0 && !readJobCostingOptOut(job)) {

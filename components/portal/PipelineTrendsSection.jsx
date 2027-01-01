@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
@@ -818,14 +819,12 @@ export function PipelineTrendsWeekPopover({
 
   const filteredItems = useMemo(() => {
     const raw = Array.isArray(popover?.items) ? popover.items : [];
-    const q = searchTerm.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     const filtered = raw.filter((it) => {
-      if (!q) return true;
-      return (
-        String(it.customerName || "").toLowerCase().includes(q) ||
-        String(it.jobName || "").toLowerCase().includes(q) ||
-        String(it.productLineLabel || "").toLowerCase().includes(q) ||
-        String(it.leadSourceLabel || "").toLowerCase().includes(q)
+      if (parsedSearch.isEmpty) return true;
+      return matchesCompiledSearchQuery(
+        [it.customerName, it.jobName, it.productLineLabel, it.leadSourceLabel],
+        parsedSearch
       );
     });
     const dirMult = sortDir === "asc" ? 1 : -1;
@@ -859,15 +858,13 @@ export function PipelineTrendsWeekPopover({
 
   const filteredMovements = useMemo(() => {
     if (!movementData) return [];
-    const q = searchTerm.trim().toLowerCase();
+    const parsedSearch = compileSearchQuery(searchTerm);
     return (movementData.movements || []).filter((m) => {
       if (moveFilter !== "all" && m.status !== moveFilter) return false;
-      if (!q) return true;
-      return (
-        String(m.item?.customerName || "").toLowerCase().includes(q) ||
-        String(m.item?.jobName || "").toLowerCase().includes(q) ||
-        String(m.item?.productLineLabel || "").toLowerCase().includes(q) ||
-        String(m.item?.leadSourceLabel || "").toLowerCase().includes(q)
+      if (parsedSearch.isEmpty) return true;
+      return matchesCompiledSearchQuery(
+        [m.item?.customerName, m.item?.jobName, m.item?.productLineLabel, m.item?.leadSourceLabel],
+        parsedSearch
       );
     });
   }, [movementData, moveFilter, searchTerm]);

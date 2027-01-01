@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import Link from "next/link";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
@@ -1338,7 +1339,7 @@ export default function AlertSelectionView({
       acct[0], acct[1], acct[3], acct[5],
       crmD[0], crmD[1], crmD[2],
       shtD[0], shtD[1], shtD[2],
-    ].filter(Boolean).join(" ").toLowerCase();
+    ].filter(Boolean).join("\n").toLowerCase();
   };
 
   const priorityTierCounts = useMemo(() => {
@@ -1389,11 +1390,10 @@ export default function AlertSelectionView({
   const itemMatchesAlertFilters = (item, typeKey) => {
     if (alertTypeFilter !== "all" && typeKey !== alertTypeFilter) return false;
     if (alertPriorityFilter !== "all" && getAlertPriorityTier(typeKey) !== alertPriorityFilter) return false;
-    const q = alertSearchQuery.trim().toLowerCase();
-    if (q) {
+    const parsedSearch = compileSearchQuery(alertSearchQuery);
+    if (!parsedSearch.isEmpty) {
       const typeLabel = PROACTIVE_TYPE_LABELS[typeKey] || getFlagName(typeKey) || typeKey;
-      const hay = `${typeLabel} ${getAlertSearchText(item, typeKey)}`;
-      if (!hay.toLowerCase().includes(q)) return false;
+      if (!matchesCompiledSearchQuery([typeLabel, getAlertSearchText(item, typeKey)], parsedSearch)) return false;
     }
     return true;
   };

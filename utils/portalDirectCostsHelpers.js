@@ -8,6 +8,7 @@ import {
   normalizePeriodDirectCostOverridesMap,
   resolveFixedRetainerPeriodTargetDirectCosts,
 } from "./helpers.js";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "./searchHelpers.js";
 import { isContractorCategoryHeader } from "./contractorCategoriesHelpers.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
 import { resolveExpensePaymentDates, normalizeApPaymentRunConfig } from "./expensePaymentDateEngine.js";
@@ -1331,7 +1332,7 @@ export function assembleUnifiedPortalDirectCosts({
       labelParts.accountName,
       slotDesc,
       jobNamesJoined,
-      ...attachedJobs.map((aj) => `${aj.client} ${aj.jobName} ${aj.dateRangeLabel || ""} ${aj.projectCode}`),
+      ...attachedJobs.flatMap((aj) => [aj.client, aj.jobName, aj.dateRangeLabel || "", aj.projectCode]),
       isUnassigned ? (isPrePulse ? "pre-pulse" : "unassigned") : (isPrePulse ? "pre-pulse" : ""),
       isCreditNote ? "credit note" : "",
       sourceTypeInfo?.isNonBill ? `${sourceTypeInfo.label} not a bill` : "",
@@ -1341,7 +1342,7 @@ export function assembleUnifiedPortalDirectCosts({
       String(grossAmount),
     ]
       .filter(Boolean)
-      .join(" ")
+      .join("\n")
       .toLowerCase();
 
     const rowObj = {
@@ -1403,6 +1404,19 @@ export function assembleUnifiedPortalDirectCosts({
       isOverdueToReceive,
       overdueToReceiveDays,
       attachedJobs,
+      costCategory: (() => {
+        const slotCats = new Set(
+          (jobEntries || []).flatMap((je) => (je?.slots || []).map((sl) => String(sl?.costCategory || "").toLowerCase()).filter(Boolean))
+        );
+        if (slotCats.has("contractor") && slotCats.has("passthrough")) return "both";
+        if (slotCats.has("passthrough")) return "passthrough";
+        if (slotCats.has("contractor")) return "contractor";
+        if (matchedAcct) {
+          const cls = classifyExpenseCategory(matchedAcct.accountName, contractorCategories, passThroughCategories, isPassThroughMode ? "Pass-through" : "Contractors");
+          return cls.expenseCategoryType === "passthrough" ? "passthrough" : "contractor";
+        }
+        return isPassThroughMode ? "passthrough" : "contractor";
+      })(),
       siblingItemIdsByJob: {},
       _searchText: rowSearchText,
     };
@@ -1585,6 +1599,9 @@ export function assembleUnifiedPortalDirectCosts({
   }
 
   const jobEntriesCount = unifiedRows.filter((r) => !r.isUnassigned && r.attachedJobs.length > 0).length;
+  const jobContractorEntriesCount = unifiedRows.filter(
+    (r) => !r.isUnassigned && r.attachedJobs.length > 0 && String(r.costCategory || "contractor").toLowerCase() !== "passthrough"
+  ).length;
   const unassignedCount = unifiedRows.filter((r) => Boolean(r.isUnassigned)).length;
   const hasPrePulseItems = unifiedRows.some((r) => Boolean(r.isPrePulse));
 
@@ -1594,6 +1611,7 @@ export function assembleUnifiedPortalDirectCosts({
       ? contractorOnlyUnassignedRows
       : unifiedRows.filter((r) => Boolean(r.isUnassigned)),
     jobEntriesCount,
+    jobContractorEntriesCount,
     unassignedCount,
     hasPrePulseItems,
   };
@@ -1845,7 +1863,7 @@ export function filterAndSortPortalDirectCosts(
   const windowBounds = widenAllDates
     ? { fromYmd: "", toYmd: "" }
     : resolveDateWindowBounds({ period, from, to, fyStartYmd, fyEndYmd, todayYmd });
-  const qLower = String(q || "").trim().toLowerCase();
+  const parsedQ = compileSearchQuery(q);
 
   const filtered = (items || []).filter((it) => {
     if (!includePrePulse && it?.isPrePulse) return false;
@@ -1853,9 +1871,8 @@ export function filterAndSortPortalDirectCosts(
     if (!widenAllDates && !matchesRecDateRange(it.recDate, windowBounds.fromYmd, windowBounds.toYmd)) {
       return false;
     }
-    if (qLower) {
-      const hay = it._searchText || "";
-      if (!hay.includes(qLower)) return false;
+    if (!parsedQ.isEmpty && !matchesCompiledSearchQuery(it._searchText || "", parsedQ)) {
+      return false;
     }
     return true;
   });

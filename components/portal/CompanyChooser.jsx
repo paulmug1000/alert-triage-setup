@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 
@@ -13,8 +14,9 @@ export default function CompanyChooser({
   const [searchTerm, setSearchTerm] = useState("");
   const [selectingClientName, setSelectingClientName] = useState(null);
 
-  const filteredClients = clients.filter(c =>
-    (c.clientName || "").toLowerCase().includes(searchTerm.toLowerCase().trim())
+  const parsedSearch = compileSearchQuery(searchTerm);
+  const filteredClients = clients.filter((c) =>
+    parsedSearch.isEmpty || matchesCompiledSearchQuery(c.clientName || "", parsedSearch)
   );
 
   return (

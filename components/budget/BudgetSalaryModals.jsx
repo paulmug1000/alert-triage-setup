@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
@@ -1051,9 +1052,9 @@ export function SalaryIncreasesModal({
   );
 
   const filteredEmployees = useMemo(() => {
-    const q = empSearch.trim().toLowerCase();
-    if (!q) return activeEmployees;
-    return activeEmployees.filter((e) => e.name.toLowerCase().includes(q));
+    const parsedSearch = compileSearchQuery(empSearch);
+    if (parsedSearch.isEmpty) return activeEmployees;
+    return activeEmployees.filter((e) => matchesCompiledSearchQuery(e.name, parsedSearch));
   }, [activeEmployees, empSearch]);
 
   const getEmpBaseSalary = useCallback(

@@ -5,8 +5,7 @@
 
 export const INCOME_MODE_COERCIONS = Object.freeze([
   ["customisation.directCostsMode", "Pass-through"],
-  ["customisation.useDirectContractorCosts", "No"],
-  ["jobs.jobCostingPct", "0%"],
+  ["customisation.useDirectPassthroughCosts", "Yes"],
 ]);
 
 /**
@@ -16,12 +15,11 @@ export const INCOME_MODE_COERCIONS = Object.freeze([
 export function getIncomeModeStageWarning(fieldId, nextVal, effectiveRevenueFocus, clientName) {
   const isViolation =
     (fieldId === "customisation.directCostsMode" && nextVal === "Contractors") ||
-    (fieldId === "customisation.useDirectContractorCosts" && nextVal === "Yes") ||
-    (fieldId === "jobs.jobCostingPct" && parseFloat(String(nextVal)) > 0);
+    (fieldId === "customisation.useDirectPassthroughCosts" && nextVal === "No");
   if (!isViolation || effectiveRevenueFocus !== "Income") return "";
   return fieldId === "customisation.directCostsMode"
     ? `${clientName} uses Income focus, which requires Pass-through direct costs.`
-    : `${clientName} uses Income focus, so direct contractor costs and job costing % cannot be enabled.`;
+    : `${clientName} uses Income focus, so direct pass-through costs must be enabled.`;
 }
 
 /**
@@ -48,12 +46,12 @@ export function computeFleetMatrixValidationConflicts(clients, stagedByClient, g
     if (!staged || Object.keys(staged).length === 0) continue;
     if (
       getEffectiveValue(c, "customisation.revenueFocus") === "Income" &&
-      getEffectiveValue(c, "customisation.useDirectContractorCosts") === "Yes"
+      getEffectiveValue(c, "customisation.useDirectPassthroughCosts") === "No"
     ) {
       conflicts.push({
         clientId: c.clientId,
         clientName: c.clientName,
-        message: `${c.clientName}: Direct contractor costs cannot be enabled when Revenue or income focus is set to Income.`,
+        message: `${c.clientName}: Direct pass-through costs must be enabled when Revenue or income focus is set to Income.`,
       });
     }
   }

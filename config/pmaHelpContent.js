@@ -1,3 +1,5 @@
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers.js";
+
 /**
  * Client-safe PMA Help Content Registry (Guides, Setting Explanations, and Context Mapping).
  *
@@ -2655,12 +2657,8 @@ export function getPmaVisibleSettings({ isAdmin = false } = {}) {
 }
 
 export function searchPmaHelp(query, { isAdmin = false } = {}) {
-  const tokens = String(query || "")
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (tokens.length === 0) {
+  const parsed = compileSearchQuery(query);
+  if (parsed.isEmpty) {
     return { articles: [], settings: [] };
   }
 
@@ -2671,8 +2669,7 @@ export function searchPmaHelp(query, { isAdmin = false } = {}) {
       ...(art.keywords || []),
       ...((art.sections || []).flatMap((s) => [s.heading, s.body, ...(s.bullets || [])])),
     ];
-    const haystack = textParts.filter(Boolean).join(" ").toLowerCase();
-    return tokens.every((tok) => haystack.includes(tok));
+    return matchesCompiledSearchQuery(textParts, parsed, { matchAll: true, emptyReturnsFalse: true });
   });
 
   const settings = getPmaVisibleSettings({ isAdmin }).filter((st) => {
@@ -2685,8 +2682,7 @@ export function searchPmaHelp(query, { isAdmin = false } = {}) {
       s.group,
       ...((s.options || []).flatMap((o) => [o.label, o.description])),
     ];
-    const haystack = textParts.filter(Boolean).join(" ").toLowerCase();
-    return tokens.every((tok) => haystack.includes(tok));
+    return matchesCompiledSearchQuery(textParts, parsed, { matchAll: true, emptyReturnsFalse: true });
   });
 
   return { articles, settings };

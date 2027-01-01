@@ -13,7 +13,7 @@
 
 import { classifyExpenseCostCategoryFromCoa, normalizeExpenseCostCategory } from "../utils/directCostCategoryHelper.js";
 import { parseMoney } from "../utils/formatMoney.js";
-import { isPlaceholderExpense } from "../utils/helpers.js";
+import { isDraftExpense, isPlaceholderExpense } from "../utils/helpers.js";
 import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { buildWave10JobRowFormulas } from "./sheetBridge/wave10SheetFormulas.js";
 import {
@@ -99,17 +99,16 @@ export function computeWave10LockedContractorFromExpenses(exps, job, tenantKeyIn
   let contractorBills = 0;
   for (const ex of Array.isArray(exps) ? exps : []) {
     if (!ex) continue;
-    const statusLow = String(ex.status || "").trim().toLowerCase();
-    if (statusLow === "draft" || statusLow === "placeholder") continue;
-    if (ex.is_placeholder || isPlaceholderExpense(ex.external_app_id || ex.appId, ex.description || ex.desc, ex.status)) {
+    if (isDraftExpense(ex) || String(ex.status || "").trim().toLowerCase() === "placeholder") continue;
+    if (ex.is_placeholder || isPlaceholderExpense(ex.external_app_id ?? ex.transactionId ?? ex.appId, ex.description || ex.desc, ex.status)) {
       continue;
     }
     const cat = readExpenseCostCategory(ex, defaultCategory);
     if (cat === "contractor") {
-      contractorBills += Number(ex.amount) || 0;
+      contractorBills += toFiniteOrNull_(ex.amount) ?? 0;
     }
   }
-  const passthroughNum = Math.max(0, Number(job?.jc_external_costs) || 0);
+  const passthroughNum = toFiniteOrNull_(job?.jc_external_costs) ?? 0;
   const nextContractor = ROUND2(contractorBills);
   return {
     nextContractor,
@@ -206,11 +205,15 @@ export function applyWave10JobWriteFields({
 
   const ptNum = toFiniteOrNull_(nextJob?.jc_external_costs) ?? 0;
   const hasExplicitContr =
-    nextJob?.jc_contractor_costs !== null &&
-    nextJob?.jc_contractor_costs !== undefined &&
-    String(nextJob.jc_contractor_costs).trim() !== "";
+    (nextJob?.jc_contractor_costs !== null &&
+      nextJob?.jc_contractor_costs !== undefined &&
+      String(nextJob.jc_contractor_costs).trim() !== "") ||
+    (typeof jobPayload?.field_formulas?.jc_contractor_costs === "string" &&
+      jobPayload.field_formulas.jc_contractor_costs.trim().startsWith("=")) ||
+    (typeof nextJob?.semantic_formulas?.jc_contractor_costs === "string" &&
+      nextJob.semantic_formulas.jc_contractor_costs.trim().startsWith("="));
   const contrNum = hasExplicitContr
-    ? (toFiniteOrNull_(nextJob.jc_contractor_costs) ?? 0)
+    ? (toFiniteOrNull_(nextJob?.jc_contractor_costs) ?? 0)
     : dcCfg.useDirectContractorCosts && dcCfg.jobCostingPct > 0 && !optOut
       ? ROUND2(Math.max(0, revNum - Math.max(0, ptNum)) * dcCfg.jobCostingPct)
       : 0;
@@ -387,16 +390,33 @@ export function stepWave10BillJobBudgetPatch_({
   const priorTot = subtractPrior ? (Number(priorBucket?.total) || 0) : 0;
   const priorC = subtractPrior ? (Number(priorBucket?.contractor) || 0) : 0;
   const priorP = subtractPrior ? (Number(priorBucket?.passthrough) || 0) : 0;
-  const nextDc = ROUND2((Number(workingDc) || 0) - priorTot + (Number(netAmount) || 0));
+  const deltaNet = Number(netAmount) || 0;
   if (!isWave10) {
-    return { nextDc, nextContr: workingContr, nextPt: workingPt, patch: { id: job.id, direct_costs: nextDc } };
+    const nextDc = ROUND2((toFiniteOrNull_(workingDc) ?? 0) - priorTot + deltaNet);
+    return {
+      nextDc,
+      nextContr: workingContr,
+      nextPt: workingPt,
+      clearFormulaKeys: ["direct_costs"],
+      patch: { id: job.id, direct_costs: nextDc },
+    };
   }
-  const nextContr = ROUND2((Number(workingContr) || 0) - priorC + (costCat === "passthrough" ? 0 : (Number(netAmount) || 0)));
-  const nextPt = ROUND2((Number(workingPt) || 0) - priorP + (costCat === "passthrough" ? (Number(netAmount) || 0) : 0));
+  const isPt = costCat === "passthrough";
+  const prevContrNull = workingContr === null || workingContr === undefined;
+  const prevPtNull = workingPt === null || workingPt === undefined;
+  const nextContr = isPt
+    ? (prevContrNull && priorC === 0 ? null : ROUND2((toFiniteOrNull_(workingContr) ?? 0) - priorC))
+    : ROUND2((toFiniteOrNull_(workingContr) ?? 0) - priorC + deltaNet);
+  const nextPt = isPt
+    ? ROUND2((toFiniteOrNull_(workingPt) ?? 0) - priorP + deltaNet)
+    : (prevPtNull && priorP === 0 ? null : ROUND2((toFiniteOrNull_(workingPt) ?? 0) - priorP));
+  const nextDc = ROUND2((nextContr ?? 0) + (nextPt ?? 0));
+  const clearFormulaKeys = isPt ? ["jc_external_costs", "direct_costs"] : ["jc_contractor_costs", "direct_costs"];
   return {
     nextDc,
     nextContr,
     nextPt,
+    clearFormulaKeys,
     patch: { id: job.id, direct_costs: nextDc, jc_contractor_costs: nextContr, jc_external_costs: nextPt },
   };
 }

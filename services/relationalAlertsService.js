@@ -1022,7 +1022,8 @@ const ALERT_ENTITY_FK_COLUMNS = [
 
 function normalizePulseAlertNotNullDefaults_(row) {
   if (!row || typeof row !== "object") return row;
-  for (const col of ["handled_condition_hash", "legacy_fingerprint_hash", "legacy_alert_key", "alert_summary", "ignore_reason", "review_after_date", "task_note", "further_notes", "period_ym", "auto_resolved_reason", "actioned_by_email", "actioned_by_name", "action_kind", "action_taken"]) { if (row[col] == null) row[col] = ""; }
+  for (const col of ["client_name", "condition_hash", "handled_condition_hash", "legacy_fingerprint_hash", "legacy_alert_key", "alert_summary", "ignore_reason", "review_after_date", "task_note", "period_ym", "auto_resolved_reason", "actioned_by_email", "actioned_by_name", "action_kind", "action_taken"]) { if (row[col] == null) row[col] = ""; }
+  if (!Array.isArray(row.further_notes)) row.further_notes = [];
   for (const col of ["beyond_legacy_grid_cap", "was_accepted", "permanently_ignored_in_inbox"]) { if (row[col] == null) row[col] = false; }
   if (row.payload == null) row.payload = {}; if (row.history == null) row.history = [];
   const fb = new Date().toISOString();
@@ -1737,7 +1738,7 @@ export async function reconcileClientPulseAlerts(
   const toUpsert = [];
   const resolvedCount = { autoResolved: 0, woken: 0, revived: 0, created: 0, updated: 0 };
 
-  const supersededNewJobs = collectSupersededNewJobKeys(sweepItems, { clientId, clientName, entityLookups: lookups });
+  const supersededNewJobs = collectSupersededNewJobKeys(sweepItems, { clientId, clientName, entityLookups: lookups }, existingRows);
   const { revenueJobIds, retainerInvoiceJobIds } = supersededNewJobs;
   const effItemsMap = new Map();
   for (const it of filterSupersededNewJobSweepItems(sweepItems, supersededNewJobs, { clientId, clientName, entityLookups: lookups }) || []) {
@@ -2301,7 +2302,7 @@ export async function reconcileClientPulseAlerts(
         } else {
           const migratedKey = migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
           const nextHandled = (existing.status === "ignored" || existing.ignore_reason) ? derived.conditionHash : existing.handled_condition_hash;
-          if (migratedKey || existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash || existing.condition_hash !== derived.conditionHash || existing.handled_condition_hash !== nextHandled) {
+          if (migratedKey || Boolean(existing._consolidatedDirty) || existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash || existing.condition_hash !== derived.conditionHash || existing.handled_condition_hash !== nextHandled) {
             existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
             existing.condition_hash = derived.conditionHash;
             if (existing.status === "ignored" || existing.ignore_reason) existing.handled_condition_hash = derived.conditionHash;
@@ -2382,6 +2383,7 @@ export async function reconcileClientPulseAlerts(
       const migratedKeyActive = migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
       const changed =
         migratedKeyActive ||
+        Boolean(existing._consolidatedDirty) ||
         wokeSnooze ||
         wokePendingAuto ||
         resetPendingDetectedAt ||
@@ -2444,7 +2446,7 @@ export async function reconcileClientPulseAlerts(
   const inPlaceUpdates = [];
   const deduped = [];
   for (const row of bestByKey.values()) {
-    const { id: rowId, _origSubjectKey, ...rawPayload } = row;
+    const { id: rowId, _origSubjectKey, _consolidatedDirty, ...rawPayload } = row;
     const cleanPayload = sanitizeAlertRowFks_(rawPayload, lookups);
     applyCachedOptionsToPulseRow_(
       cleanPayload,
@@ -4108,6 +4110,15 @@ export async function setClientAlertsExecMode(
  * raised during automator runs (e.g. `closed_month_date_change`) appear right
  * away without waiting for the next scheduled proactive sweep.
  */
+async function syncImmediateHandledHashes_(statusByHash) {
+  const keys = statusByHash && typeof statusByHash === "object" ? Object.keys(statusByHash).filter(Boolean) : [];
+  if (keys.length === 0) return;
+  try {
+    const [{ updateHandledAlertHashesBatch }, { getCanonicalAcSheetId }] = await Promise.all([import("./alertMemory.js"), import("./userPermissions.js")]);
+    const acId = getCanonicalAcSheetId();
+    if (acId) await updateHandledAlertHashesBatch(acId, statusByHash);
+  } catch { /* non-fatal cache sync */ }
+}
 export async function upsertImmediateProactivePulseAlert({
   sb: injectedSb = null,
   clientId = null,
@@ -4244,6 +4255,7 @@ export async function upsertImmediateProactivePulseAlert({
         }
       }
     }
+    await syncImmediateHandledHashes_({ [derived.legacyFingerprintHash]: { active: "cached", snoozed: "task", ignored: "ignored", accepted: "accepted", pending_automation: "pending_automation" }[nextStatus] || "cached" });
 
     return { skipped: false, upserted: true, status: nextStatus, subjectKey: derived.subjectKey };
   } catch (err) {
@@ -4272,7 +4284,7 @@ export async function autoResolveProactivePulseAlertsForJob({
 
     const { data: rows, error: selErr } = await sb
       .from("pulse_alerts")
-      .select("id, subject_key, condition_hash, status, history")
+      .select("id, subject_key, condition_hash, legacy_fingerprint_hash, status, history")
       .eq("client_id", clientId)
       .eq("alert_type", alertType)
       .in("status", ["active", "snoozed"])
@@ -4284,7 +4296,7 @@ export async function autoResolveProactivePulseAlertsForJob({
     if (targets.length === 0) {
       const { data: byKey, error: keyErr } = await sb
         .from("pulse_alerts")
-        .select("id, subject_key, condition_hash, status, history")
+        .select("id, subject_key, condition_hash, legacy_fingerprint_hash, status, history")
         .eq("client_id", clientId)
         .eq("alert_type", alertType)
         .in("status", ["active", "snoozed"])
@@ -4299,6 +4311,7 @@ export async function autoResolveProactivePulseAlertsForJob({
     const actorEmail = String(sessionUser?.email || "");
     const actorName = String(sessionUser?.name || "");
     let resolved = 0;
+    const hashPatch = {};
 
     for (const row of targets) {
       const { error: updErr } = await sb
@@ -4322,8 +4335,10 @@ export async function autoResolveProactivePulseAlertsForJob({
         .eq("id", row.id)
         .eq("client_id", clientId);
       if (updErr) throw new Error(updErr.message);
+      if (row.legacy_fingerprint_hash) hashPatch[row.legacy_fingerprint_hash] = "accepted";
       resolved++;
     }
+    await syncImmediateHandledHashes_(hashPatch);
 
     return { skipped: false, resolved };
   } catch (err) {

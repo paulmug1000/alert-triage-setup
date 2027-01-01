@@ -221,14 +221,15 @@ export function hasSemanticCrmDiscrepancyChange(oldPayload, newAlert, alertType)
     dateAdded: 10,
     productLine: 11,
   };
-  const extraOnlyOnConfApp = new Set(["likelihood", "projectRetainer", "leadSource", "dateAdded", "productLine"]);
+  const extraOnlyFields = new Set(["projectRetainer", "leadSource", "dateAdded", "productLine"]);
   for (const [k, oldPair] of Object.entries(oldSnap.fields || {})) {
     const newPair = newSnap.fields?.[k] || { crm: "", dashboard: "" };
     const fIdx = fieldFlagIdx[k];
     const flagOn = fIdx !== undefined && String(newFlags[fIdx] ?? "") === "1";
+    if (extraOnlyFields.has(k) && !hasExtraFlag) continue;
     const zeroIsBlank = (k === "directCosts" || k === "revenue") && !flagOn;
     if (normCmp(oldPair.crm, zeroIsBlank) !== normCmp(newPair.crm, zeroIsBlank)) return true;
-    if (isConfApp && extraOnlyOnConfApp.has(k) && !flagOn && !hasExtraFlag) continue;
+    if (isConfApp && k === "likelihood" && !flagOn && !hasExtraFlag) continue;
     if (normCmp(oldPair.dashboard, zeroIsBlank) !== normCmp(newPair.dashboard, zeroIsBlank)) return true;
   }
 
@@ -257,15 +258,31 @@ const LOG_ERROR_INDICATOR_RE =
   /\berror:|oauth\s+token\s+(?:expired|revoked|invalid)|token\s+refresh\s+failed|http\s+(?:401|403|429|5\d\d)\b|unhandled\s+exception|exception:|fatal:|failed\s+to\s+(?:pull|sync|fetch|refresh|authenticate|connect|write|load)/i;
 
 function parseAutoLogMsLocal_(ts) {
-  if (!ts) return null;
+  if (ts === null || ts === undefined || ts === "") return null;
   if (ts instanceof Date) return Number.isNaN(ts.getTime()) ? null : ts.getTime();
+  if (typeof ts === "number" && Number.isFinite(ts) && ts > 20000 && ts < 80000) {
+    return Math.round((ts - 25569) * 86400000);
+  }
   const s = String(ts).trim();
   if (!s) return null;
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const ser = Number(s);
+    if (ser > 20000 && ser < 80000) return Math.round((ser - 25569) * 86400000);
+  }
   const monMap = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
   const m = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
   if (m && monMap[m[2].toLowerCase()] !== undefined) {
     const yr = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
     return Date.UTC(yr, monMap[m[2].toLowerCase()], parseInt(m[1], 10), parseInt(m[4] || "0", 10), parseInt(m[5] || "0", 10), parseInt(m[6] || "0", 10));
+  }
+  const uk = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (uk) {
+    const yr = uk[3].length === 2 ? 2000 + parseInt(uk[3], 10) : parseInt(uk[3], 10);
+    const mo = parseInt(uk[2], 10);
+    const dy = parseInt(uk[1], 10);
+    if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+      return Date.UTC(yr, mo - 1, dy, parseInt(uk[4] || "0", 10), parseInt(uk[5] || "0", 10), parseInt(uk[6] || "0", 10));
+    }
   }
   const p = Date.parse(s);
   return Number.isNaN(p) ? null : p;
@@ -284,7 +301,7 @@ export function buildCleanCompletionByCategoryMap(entries) {
     if (!CLEAN_COMPLETION_SUMMARY_RE.test(summary)) continue;
     const ms = parseAutoLogMsLocal_(e?.timestamp);
     const prev = map.get(cat);
-    if (!prev || (ms !== null && (prev.ms === null || ms > prev.ms)) || (ms === null && prev.ms === null && i < prev.idx)) {
+    if (!prev || (ms !== null && (prev.ms !== null ? ms > prev.ms : i < prev.idx)) || (ms === null && prev.ms === null && i < prev.idx)) {
       map.set(cat, { ms, idx: i });
     }
   }

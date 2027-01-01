@@ -49,7 +49,7 @@ export function buildSettingsFormState(settings) {
     defaultRetainerDurationMonths: String(s.defaultRetainerDurationMonths || 12),
     defaultCalcBasis: String(s.defaultCalcBasis || "none"),
     defaultRatePct:
-      s.defaultRatePct !== undefined && Number(s.defaultRatePct) > 0
+      s.defaultRatePct !== undefined && s.defaultRatePct !== null && Number.isFinite(Number(s.defaultRatePct)) && Number(s.defaultRatePct) >= 0
         ? String(Math.round(Number(s.defaultRatePct) * 10000) / 100)
         : "10",
     defaultFixedAmount:
@@ -948,7 +948,9 @@ export default function CommissionsSettingsPanel({
                           ? "net of all direct costs"
                           : rule.calcBasis === "pct_gross_margin"
                             ? isWave10Active
-                              ? "net of pass-through costs"
+                              ? (commUseContr && !commUsePt
+                                ? "net of contractor costs"
+                                : "net of pass-through costs")
                               : isJobCostingClient
                                 ? "net of ext. costs"
                                 : "net of direct costs"

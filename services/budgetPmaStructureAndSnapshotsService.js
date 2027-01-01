@@ -1417,11 +1417,12 @@ async function loadBudgetSectionCopySnapshot_({
 
   const nbRow = perFyCtx?.nbRow || null;
   const perFyEnabled = isBudgetPerFyEnabled(existingRows, nbRow?.budget_rollups || null);
-  const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: cleanTargetFyIdx });
-  const fyStartYms = fyCtx.fyStartYms || ["", "", ""];
+  const tgtCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: cleanTargetFyIdx });
+  const srcCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: rawSource });
+  const fyStartYms = tgtCtx.fyStartYms.length >= srcCtx.fyStartYms.length ? tgtCtx.fyStartYms : srcCtx.fyStartYms;
   const fy0StartYm = fyStartYms[0] || "";
-  const sourceFyStartYm = fyStartYms[rawSource] || "";
-  const targetFyStartYm = fyStartYms[cleanTargetFyIdx] || "";
+  const sourceFyStartYm = srcCtx.fyStartYm || "";
+  const targetFyStartYm = tgtCtx.fyStartYm || "";
   if (!sourceFyStartYm || !targetFyStartYm) {
     const err = new Error("Financial year calendar is not configured for this client.");
     err.statusCode = 400;
@@ -1443,8 +1444,8 @@ async function loadBudgetSectionCopySnapshot_({
         ? "contractors"
         : "expense categories";
 
-  const srcStartCol = rawSource === 0 ? 6 : rawSource === 1 ? 21 : 36;
-  const tgtStartCol = cleanTargetFyIdx === 0 ? 6 : cleanTargetFyIdx === 1 ? 21 : 36;
+  const srcStartCol = srcCtx.startCol;
+  const tgtStartCol = tgtCtx.startCol;
 
   // Compute virtual lazy-migrated view in memory first before making any DB mutations
   const lazyMigrationUpdates = [];
@@ -1715,6 +1716,7 @@ async function loadBudgetSectionCopySnapshot_({
     targetFyStartYm,
     sourceFyLabel,
     targetFyLabel,
+    srcCtx, tgtCtx, systemTargetSlots: targetRowsIncludingSystem.filter((r) => isSystemBudgetCommissionExpenseItem(r)).map((r) => Number(r?.sheet_row_num)).filter(Number.isInteger),
     targetFyStartDate,
     sectionNoun,
     srcStartCol,
@@ -1888,11 +1890,8 @@ export async function copyBudgetSectionFromPrevFy({
     sourceFyLabel,
     targetFyLabel,
     sectionNoun,
-    srcStartCol,
-    tgtStartCol,
-    lazyMigrationUpdates,
-    prevRollups,
-    migratedRules,
+    srcStartCol, tgtStartCol, srcCtx, tgtCtx, systemTargetSlots = [],
+    lazyMigrationUpdates, prevRollups, migratedRules,
     allSourceRows,
     isRowHistoricalLeaver,
     targetExistingRows,
@@ -1923,11 +1922,7 @@ export async function copyBudgetSectionFromPrevFy({
       ? []
       : targetExistingRows.map((r) => normalizeBudgetCategoryName(r?.name)).filter(Boolean)
   );
-  const usedTargetSlots = new Set(
-    replaceExisting
-      ? []
-      : targetExistingRows.map((r) => Number(r?.sheet_row_num)).filter(Number.isInteger)
-  );
+  const usedTargetSlots = new Set(replaceExisting ? systemTargetSlots : [...systemTargetSlots, ...targetExistingRows.map((r) => Number(r?.sheet_row_num)).filter(Number.isInteger)]);
   const freeTargetSlots = allCandidateSlots.filter((rn) => !usedTargetSlots.has(rn));
 
   const itemsToClone = [];
@@ -1938,14 +1933,6 @@ export async function copyBudgetSectionFromPrevFy({
     if (norm) existingTargetNorms.add(norm);
   }
 
-  if (itemsToClone.length > freeTargetSlots.length) {
-    const err = new Error(
-      `Only ${freeTargetSlots.length} free ${sectionNoun} slot(s) remaining in ${targetFyLabel} (need ${itemsToClone.length}).`
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-
   const { schemaReady: copyParitySchemaReady } = await checkBudgetSalaryParitySchemaStatus(supabase);
   const toInsert = [];
   const oldIdToNew = new Map();
@@ -1954,9 +1941,10 @@ export async function copyBudgetSectionFromPrevFy({
 
   for (let i = 0; i < itemsToClone.length; i++) {
     const src = itemsToClone[i];
-    const targetRowNum = freeTargetSlots[i];
+    const targetRowNum = i < freeTargetSlots.length ? freeTargetSlots[i] : null;
+    const targetSortOrder = targetRowNum !== null ? targetRowNum : 1000 + i;
     const newId = crypto.randomUUID();
-    const r0 = targetRowNum - 1;
+    const r0 = targetRowNum !== null ? targetRowNum - 1 : 0;
     const rawName = stripSheetTextEscape(String(src?.name || "").trim());
     const safeName = sanitizeFormulaInput(rawName);
     const delFrac = Math.max(0, Math.min(1, parseDeliveryFraction_(src?.delivery_pct, cleanSection === "contractor" ? 1 : 0)));
@@ -1983,7 +1971,7 @@ export async function copyBudgetSectionFromPrevFy({
       applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Budget", r0, 3, endFormatted);
 
       toInsert.push({
-        ...buildEmptyBudgetRowPayload(sbCtx, targetRowNum, "salary", targetFyStartYm),
+        ...buildEmptyBudgetRowPayload(sbCtx, targetRowNum, "salary", targetFyStartYm, targetSortOrder),
         id: newId,
         fy_start_ym: targetFyStartYm,
         name: rawName,
@@ -2003,19 +1991,26 @@ export async function copyBudgetSectionFromPrevFy({
       if (normName && !normNameToNew.has(normName)) normNameToNew.set(normName, metaObj);
     } else {
       const tgtMonthly = {};
+      const monthlyYm = {};
       if (includeMonthlyAmounts) {
+        const srcYmMap = src?.monthly_ym_values && typeof src.monthly_ym_values === "object" ? src.monthly_ym_values : {};
         const srcMonthly = resolveSemanticMonthlyColMap_(src, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
         for (let m = 0; m < 12; m++) {
-          const val = round2(parseNumericOrDefault_(srcMonthly[String(srcStartCol + m)], 0));
+          const srcYm = srcCtx?.monthYms?.[m];
+          const tgtYm = tgtCtx?.monthYms?.[m];
+          const rawSrc = srcYm && Object.prototype.hasOwnProperty.call(srcYmMap, srcYm)
+            ? srcYmMap[srcYm]
+            : (srcCtx && !srcCtx.isBeyondBridgeWindow ? srcMonthly[String(srcCtx.monthCols[m])] : 0);
+          const val = round2(parseNumericOrDefault_(rawSrc, 0));
           if (cleanSection === "expense" || Math.abs(val) > 0.005) {
-            tgtMonthly[String(tgtStartCol + m)] = val;
+            if (tgtYm) monthlyYm[tgtYm] = val;
+            if (tgtCtx && !tgtCtx.isBeyondBridgeWindow && tgtCtx.monthCols[m] !== undefined) tgtMonthly[String(tgtCtx.monthCols[m])] = val;
           }
         }
       }
-      const monthlyYm = convertColMapToYmMap(tgtMonthly, ymLookups.Budget.colToYm);
 
       toInsert.push({
-        ...buildEmptyBudgetRowPayload(sbCtx, targetRowNum, cleanSection, targetFyStartYm),
+        ...buildEmptyBudgetRowPayload(sbCtx, targetRowNum, cleanSection, targetFyStartYm, targetSortOrder),
         id: newId,
         fy_start_ym: targetFyStartYm,
         name: rawName,

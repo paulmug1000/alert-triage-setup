@@ -3,6 +3,7 @@ import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchH
 import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import FleetSettingsReviewModal from "./globalSettings/FleetSettingsReviewModal";
+import FleetMatrixUnsavedModal from "./globalSettings/FleetMatrixUnsavedModal";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
 import {
@@ -129,10 +130,34 @@ export default function FleetClientSettingsMatrixView({
     return () => loadAbortRef.current?.abort();
   }, [loadMatrix]);
 
+  const effectiveStagedByClient = useMemo(() => {
+    const merged = {};
+    for (const [cid, changes] of Object.entries(stagedByClient)) {
+      if (changes && typeof changes === "object") merged[cid] = { ...changes };
+    }
+    const clientById = new Map(clients.map((c) => [c.clientId, c]));
+    for (const [k, raw] of Object.entries(cellTextDrafts)) {
+      const sep = k.indexOf(":");
+      if (sep <= 0) continue;
+      const cid = k.slice(0, sep);
+      const sid = k.slice(sep + 1);
+      const c = clientById.get(cid);
+      const f = FLEET_SETTINGS_BY_ID[sid];
+      if (!c || !f) continue;
+      const normVal = normalizeFleetSettingValue(f, raw, c.values?.[f.id]);
+      const baseVal = c.values?.[f.id] ?? "";
+      if (!merged[cid]) merged[cid] = {};
+      if (String(normVal) === String(baseVal)) delete merged[cid][sid];
+      else merged[cid][sid] = normVal;
+      if (Object.keys(merged[cid]).length === 0) delete merged[cid];
+    }
+    return merged;
+  }, [clients, stagedByClient, cellTextDrafts]);
+
   const stagedGroups = useMemo(() => {
     const clientById = new Map(clients.map((c) => [c.clientId, c]));
     const groups = [];
-    for (const [clientId, changes] of Object.entries(stagedByClient)) {
+    for (const [clientId, changes] of Object.entries(effectiveStagedByClient)) {
       const client = clientById.get(clientId);
       if (!client || !changes || typeof changes !== "object") continue;
       const diffs = [];
@@ -147,17 +172,17 @@ export default function FleetClientSettingsMatrixView({
       }
     }
     return groups.sort((a, b) => a.clientName.localeCompare(b.clientName));
-  }, [clients, stagedByClient]);
+  }, [clients, effectiveStagedByClient]);
 
-  const pendingTextDraftCount = useMemo(() => Object.entries(cellTextDrafts).filter(([k, raw]) => {
-    const [cid, sid] = [k.slice(0, k.indexOf(":")), k.slice(k.indexOf(":") + 1)];
-    const c = clients.find((x) => x.clientId === cid);
-    const f = FLEET_SETTINGS_BY_ID[sid];
-    return Boolean(c && f && String(normalizeFleetSettingValue(f, raw, c.values?.[f.id])) !== String(stagedByClient[c.clientId]?.[f.id] ?? c.values?.[f.id] ?? ""));
-  }).length, [cellTextDrafts, clients, stagedByClient]);
-  const totalStagedChanges = useMemo(() => stagedGroups.reduce((s, g) => s + g.diffs.length, 0) + pendingTextDraftCount, [stagedGroups, pendingTextDraftCount]);
+  const totalStagedChanges = useMemo(() => stagedGroups.reduce((s, g) => s + g.diffs.length, 0), [stagedGroups]);
   const hasRecalcChanges = useMemo(() => stagedGroups.some((g) => g.diffs.some((d) => Number(FLEET_SETTINGS_BY_ID[d.settingId]?.tier) === 2)), [stagedGroups]);
   const isDirty = totalStagedChanges > 0;
+
+  useEffect(() => {
+    if (!isDirty && showStagedOnly) {
+      setShowStagedOnly(false);
+    }
+  }, [isDirty, showStagedOnly]);
 
   useEffect(() => {
     if (isDirty) {
@@ -273,11 +298,28 @@ export default function FleetClientSettingsMatrixView({
       const stageWarn = getIncomeModeStageWarning(field.id, nextVal, getEffectiveValue(client, "customisation.revenueFocus"), client.clientName);
       if (stageWarn) { toast.warning(stageWarn, { id: "fleet-matrix-guard", duration: 5000 }); return; }
 
+      const effJobPctRaw = getEffectiveValue(client, "jobs.jobCostingPct");
+      const effJobPct = parseFloat(String(effJobPctRaw ?? "0").replace(/[%\s,]/g, "")) || 0;
+      if (field.id === "customisation.useDirectContractorCosts" && String(nextVal) === "No" && effJobPct > 0) {
+        toast.warning(`${client.clientName}: Direct contractor costs cannot be set to No while job costing % is above 0%.`, { id: "fleet-matrix-guard", duration: 5000 });
+        return;
+      }
+
       setStagedByClient((prev) => {
         const prevClient = prev[client.clientId] ? { ...prev[client.clientId] } : {};
         if (String(nextVal) === String(baseVal)) delete prevClient[field.id];
         else prevClient[field.id] = nextVal;
         if (field.id === "customisation.revenueFocus" && nextVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, client.values);
+        if (field.id === "jobs.jobCostingPct") {
+          const nextPct = parseFloat(String(nextVal ?? "0").replace(/[%\s,]/g, "")) || 0;
+          if (nextPct > 0) {
+            if (String(client.values?.["customisation.useDirectContractorCosts"] ?? "") !== "Yes") {
+              prevClient["customisation.useDirectContractorCosts"] = "Yes";
+            } else {
+              delete prevClient["customisation.useDirectContractorCosts"];
+            }
+          }
+        }
         const next = { ...prev };
         if (Object.keys(prevClient).length === 0) {
           delete next[client.clientId];
@@ -658,6 +700,8 @@ export default function FleetClientSettingsMatrixView({
     const displayText =
       cellTextDrafts[draftKey] !== undefined ? cellTextDrafts[draftKey] : String(effVal);
     const isIncomeClient = getEffectiveValue(client, "customisation.revenueFocus") === "Income";
+    const effJobPctNum = parseFloat(String(getEffectiveValue(client, "jobs.jobCostingPct") ?? "0").replace(/[%\s,]/g, "")) || 0;
+    const isContrBlockedByJobPct = field.id === "customisation.useDirectContractorCosts" && effJobPctNum > 0;
     const isJobPctDisabled = isReadOnly;
 
     return (
@@ -694,9 +738,10 @@ export default function FleetClientSettingsMatrixView({
               const val = isObj ? opt.value : opt;
               const lbl = isObj ? opt.label : (field.optionLabels?.[opt] || opt);
               const optDisabled =
-                isIncomeClient &&
-                field.id === "customisation.useDirectPassthroughCosts" &&
-                String(val) === "No";
+                (isIncomeClient &&
+                  field.id === "customisation.useDirectPassthroughCosts" &&
+                  String(val) === "No") ||
+                (isContrBlockedByJobPct && String(val) === "No");
               return (
                 <option key={String(val)} value={val} disabled={optDisabled}>
                   {lbl}
@@ -848,13 +893,37 @@ export default function FleetClientSettingsMatrixView({
             type="button"
             disabled={!isDirty || isReadOnly || saving}
             onClick={() => {
+              const clientById = new Map(clients.map((x) => [x.clientId, x]));
+              let nextDiffCount = 0;
+              const flushed = {};
+              for (const [cid, ch] of Object.entries(stagedByClient)) {
+                if (ch && typeof ch === "object") flushed[cid] = { ...ch };
+              }
               Object.entries(cellTextDrafts).forEach(([k, raw]) => {
-                const c = clients.find((x) => x.clientId === k.slice(0, k.indexOf(":")));
-                const f = FLEET_SETTINGS_BY_ID[k.slice(k.indexOf(":") + 1)];
-                if (c && f) stageClientValue(c, f, raw);
+                const sep = k.indexOf(":");
+                if (sep <= 0) return;
+                const c = clientById.get(k.slice(0, sep));
+                const f = FLEET_SETTINGS_BY_ID[k.slice(sep + 1)];
+                if (!c || !f) return;
+                stageClientValue(c, f, raw);
+                const nv = normalizeFleetSettingValue(f, raw, c.values?.[f.id]);
+                const bv = c.values?.[f.id] ?? "";
+                if (!flushed[c.clientId]) flushed[c.clientId] = {};
+                if (String(nv) === String(bv)) delete flushed[c.clientId][f.id];
+                else flushed[c.clientId][f.id] = nv;
               });
+              for (const [cid, ch] of Object.entries(flushed)) {
+                const c = clientById.get(cid);
+                if (!c || !ch) continue;
+                for (const [sid, nv] of Object.entries(ch)) {
+                  if (String(c.values?.[sid] ?? "") !== String(nv)) nextDiffCount++;
+                }
+              }
               if (Object.keys(cellTextDrafts).length > 0) setCellTextDrafts({});
-              setReviewError(""); setShowReviewModal(true);
+              if (nextDiffCount > 0) {
+                setReviewError("");
+                setShowReviewModal(true);
+              }
             }}
             style={{
               padding: "7px 16px",
@@ -1382,84 +1451,21 @@ export default function FleetClientSettingsMatrixView({
         onConfirm={handleConfirmSave}
       />
 
-      {showUnsavedModal && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.55)",
-            zIndex: 9999,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding:
-              "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))",
-            boxSizing: "border-box",
-          }}
-        >
-          <div
-            style={{
-              background: "#FFFFFF",
-              borderRadius: "12px",
-              border: "1px solid #E2E8F0",
-              maxWidth: "460px",
-              width: "100%",
-              padding: "24px",
-              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)",
-            }}
-          >
-            <h3 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", color: "#0F172A" }}>
-              Discard staged matrix changes?
-            </h3>
-            <p style={{ margin: "0 0 18px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
-              You have {totalStagedChanges} unsaved staged {totalStagedChanges === 1 ? "change" : "changes"} in the client settings matrix.
-            </p>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowUnsavedModal(false);
-                  setPendingNavAction(null);
-                }}
-                style={{
-                  padding: "8px 14px",
-                  borderRadius: "6px",
-                  border: "1px solid #CBD5E1",
-                  background: "#F1F5F9",
-                  color: "#475569",
-                  fontSize: "var(--pma-text-base, 13px)",
-                  fontWeight: "600",
-                  cursor: "pointer",
-                }}
-              >
-                Stay here
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleDiscardAll();
-                  setShowUnsavedModal(false);
-                  const fn = pendingNavAction;
-                  setPendingNavAction(null);
-                  fn?.();
-                }}
-                style={{
-                  padding: "8px 14px",
-                  borderRadius: "6px",
-                  border: "1px solid #FCA5A5",
-                  background: "#FEF2F2",
-                  color: "#DC2626",
-                  fontSize: "var(--pma-text-base, 13px)",
-                  fontWeight: "600",
-                  cursor: "pointer",
-                }}
-              >
-                Discard changes
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <FleetMatrixUnsavedModal
+        isOpen={showUnsavedModal}
+        totalStagedChanges={totalStagedChanges}
+        onStay={() => {
+          setShowUnsavedModal(false);
+          setPendingNavAction(null);
+        }}
+        onDiscard={() => {
+          handleDiscardAll();
+          setShowUnsavedModal(false);
+          const fn = pendingNavAction;
+          setPendingNavAction(null);
+          fn?.();
+        }}
+      />
     </div>
   );
 }

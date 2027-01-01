@@ -2263,7 +2263,7 @@ export default function PortalJobsView({
   const serializeAmountForSave = (val) => {
     if (val === undefined || val === null) return "";
     const s = String(val).trim();
-    if (!s || s === "—" || s === "-" || s.startsWith("=")) return "";
+    if (!s || s === "—" || s === "-") return "";
     if (s.startsWith("=")) return isSysAdmin ? s : "";
     const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
     return Number.isFinite(num) ? String(num) : "";
@@ -2483,24 +2483,28 @@ export default function PortalJobsView({
       (isPersistedEditingJob && editingJob.originalIsVariableRetainer)
     );
     const isJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
-    const realAttachedBills = sumRealReceivedJobExpenses(editingJob.directExpenses || []);
+    const isDualV2 = Boolean(editingJob.isDualDirectCostsV2 || data?.isDualDirectCostsV2);
+    const jcPct = Number(editingJob?.jobCostingPct ?? data?.jobCostingPct) || 0;
+    const defaultBucket = Boolean(editingJob.useDirectContractorCosts ?? data?.useDirectContractorCosts) ? "contractor" : "passthrough";
+    const realAttachedBills = isDualV2
+      ? sumRealReceivedJobExpenses((editingJob.directExpenses || []).filter((exp) => exp && (exp.costCategory || exp.cost_category || defaultBucket) === "contractor"))
+      : sumRealReceivedJobExpenses(editingJob.directExpenses || []);
     const jobRevNum = parseMoney(editingJob?.revenue, thousandsSeparator) || 0;
+    const extCostsNum = parseMoney(editingJob?.externalCosts, thousandsSeparator) || 0;
     const rawContractorStr = String(editingJob?.contractorCosts ?? "").trim();
     const hasContractorOverride = rawContractorStr !== "";
     const manualContractorNum = hasContractorOverride ? (parseMoney(rawContractorStr, thousandsSeparator) || 0) : 0;
-    const equivDays = hasContractorOverride
-      ? (contractorDayRate > 0 ? manualContractorNum / contractorDayRate : 0)
-      : (standardChargeOutRate > 0 ? jobRevNum / standardChargeOutRate : 0);
-    const equivContractorCosts = equivDays * contractorDayRate;
-    const extCostsNum = parseMoney(editingJob?.externalCosts, thousandsSeparator) || 0;
-    const currentContractorNum = hasContractorOverride ? manualContractorNum : equivContractorCosts;
+    const autoContractorNum = isDualV2
+      ? (jcPct > 0 && !editingJob?.jobCostingOptOut ? Math.round(Math.max(0, jobRevNum - Math.max(0, extCostsNum)) * jcPct * 100) / 100 : 0)
+      : (standardChargeOutRate > 0 ? (jobRevNum / standardChargeOutRate) * contractorDayRate : 0);
+    const currentContractorNum = hasContractorOverride ? manualContractorNum : autoContractorNum;
     const contractorMatchTarget = computeMatchBilledContractorCostsTarget({
       isConfirmed,
       isRetainer: isRet,
       isVariableRetainer: isVar,
       isJobCostingStyle: isJc,
       contractorCosts: currentContractorNum,
-      externalCosts: extCostsNum,
+      externalCosts: isDualV2 ? 0 : extCostsNum,
       legacyPropSuccFeeAmt: 0,
       realAttachedBills,
       isContractorCostsBlank: !hasContractorOverride,
@@ -2526,7 +2530,7 @@ export default function PortalJobsView({
       contractorMatchTarget,
       directCostsMatchTarget,
     };
-  }, [editingJob, isConvertingExistingToVar, isPersistedEditingJob, isClientJobCosting, thousandsSeparator, contractorDayRate, standardChargeOutRate]);
+  }, [editingJob, isConvertingExistingToVar, isPersistedEditingJob, isClientJobCosting, thousandsSeparator, contractorDayRate, standardChargeOutRate, data?.isDualDirectCostsV2, data?.jobCostingPct, data?.useDirectContractorCosts]);
 
   const overAllocationWarnings = useMemo(() => {
     if (!editingJob) return { invoicesOver: false, expensesOver: false, invoicesMessage: "", expensesMessage: "" };

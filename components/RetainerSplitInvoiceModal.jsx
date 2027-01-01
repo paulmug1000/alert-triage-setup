@@ -4,6 +4,7 @@ import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { formatMoney } from "../utils/formatMoney";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function RetainerSplitInvoiceModal({
@@ -24,10 +25,12 @@ export default function RetainerSplitInvoiceModal({
     : Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
 
   const effectiveClientName = clientName || alertMeta?.clientName || "";
-  const resolvedClientId = clientId
-    || alertMeta?.pulseClientId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientId);
+  const clientRecord = (effectiveClientName && allClientsMap?.[effectiveClientName])
+    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase()));
+  const resolvedClientId = clientId || alertMeta?.pulseClientId || clientRecord?.clientId;
+  const currencySymbol = clientRecord?.currencySymbol || alertMeta?.currencySymbol || undefined;
+  const thousandsSeparator = clientRecord?.thousandsSeparator || alertMeta?.thousandsSeparator || undefined;
+  const fmtAmt = (v) => formatMoney(Number(v) || 0, 2, currencySymbol, thousandsSeparator);
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
 
@@ -79,6 +82,7 @@ export default function RetainerSplitInvoiceModal({
           possibleMatchVatAmount: alertMeta?.possibleMatchVatAmount,
           possibleMatchStatus: alertMeta?.possibleMatchStatus,
           possibleMatchConfirmedRow: alertMeta?.possibleMatchConfirmedRow,
+          ...(alertMeta?.possibleMatchJobUuid ? { possibleMatchJobUuid: alertMeta.possibleMatchJobUuid } : {}),
         }),
       });
       clearTimeout(timeoutId);
@@ -110,6 +114,7 @@ export default function RetainerSplitInvoiceModal({
     alertMeta?.endClientName,
     alertMeta?.jobName,
     alertMeta?.jobUuid,
+    alertMeta?.possibleMatchJobUuid,
     alertMeta?.retainerSeriesId,
     alertMeta?.retainerPeriodId,
     alertMeta?.confirmedRow,
@@ -309,11 +314,11 @@ export default function RetainerSplitInvoiceModal({
               <div style={{ marginTop: "8px", padding: "10px", background: "#ecfeff", border: "1px solid #a5f3fc", borderRadius: "6px" }}>
                 {preview.difference > 0 ? (
                   <>
-                    Invoice #{preview.altInvoiceNo} (sent {preview.altSentDate}) is for <strong>£{preview.altAmount.toFixed(2)}</strong> vs the standard monthly fee of <strong>£{preview.standardMonthlyAmount.toFixed(2)}</strong> — an excess of <strong>+£{preview.difference.toFixed(2)}</strong>.
+                    Invoice #{preview.altInvoiceNo} (sent {preview.altSentDate}) is for <strong>{fmtAmt(preview.altAmount)}</strong> vs the standard monthly fee of <strong>{fmtAmt(preview.standardMonthlyAmount)}</strong> — an excess of <strong>+{fmtAmt(preview.difference)}</strong>.
                   </>
                 ) : (
                   <>
-                    The retainer&apos;s <strong>{preview.missingRowPeriodLabel}</strong> invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""} will be recorded at the standard <strong>£{preview.standardMonthlyAmount.toFixed(2)}</strong>, using invoice #{preview.altInvoiceNo} sent {preview.altSentDate}.
+                    The retainer&apos;s <strong>{preview.missingRowPeriodLabel}</strong> invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""} will be recorded at the standard <strong>{fmtAmt(preview.standardMonthlyAmount)}</strong>, using invoice #{preview.altInvoiceNo} sent {preview.altSentDate}.
                   </>
                 )}
               </div>
@@ -321,7 +326,7 @@ export default function RetainerSplitInvoiceModal({
               {preview.difference > 0 ? (
                 <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
                   <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569" }}>
-                    Choose how to handle the +£{preview.difference.toFixed(2)} difference:
+                    Choose how to handle the +{fmtAmt(preview.difference)} difference:
                   </div>
 
                   <label style={{ display: "flex", gap: "8px", alignItems: "flex-start", padding: "10px", borderRadius: "6px", border: `1px solid ${splitMode === "extra_revenue" ? "#0891b2" : "#e2e8f0"}`, background: splitMode === "extra_revenue" ? "#f0fdff" : "#fff", cursor: "pointer" }}>
@@ -337,11 +342,11 @@ export default function RetainerSplitInvoiceModal({
                     <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", lineHeight: "1.45" }}>
                       <div style={{ fontWeight: "600", color: "#0f172a" }}>Create extra revenue job</div>
                       <div style={{ color: "#475569", marginTop: "2px" }}>
-                        Records <strong>£{preview.standardMonthlyAmount.toFixed(2)}</strong> on the <strong>{preview.missingRowPeriodLabel}</strong> retainer invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""}.{" "}
+                        Records <strong>{fmtAmt(preview.standardMonthlyAmount)}</strong> on the <strong>{preview.missingRowPeriodLabel}</strong> retainer invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""}.{" "}
                         {preview.existingJobInfo ? (
-                          <>Applies +£{preview.difference.toFixed(2)} to the existing job{isAdmin ? <> on row <strong>{preview.existingJobInfo.confirmedRow}</strong></> : ""} ({preview.existingJobInfo.jobName}), renamed to <strong>&quot;{preview.extraJobName}&quot;</strong>.</>
+                          <>Applies +{fmtAmt(preview.difference)} to the existing job{isAdmin ? <> on row <strong>{preview.existingJobInfo.confirmedRow}</strong></> : ""} ({preview.existingJobInfo.jobName}), renamed to <strong>&quot;{preview.extraJobName}&quot;</strong>.</>
                         ) : (
-                          <>Creates a standalone job called <strong>&quot;{preview.extraJobName}&quot;</strong> with revenue £{preview.difference.toFixed(2)}.</>
+                          <>Creates a standalone job called <strong>&quot;{preview.extraJobName}&quot;</strong> with revenue {fmtAmt(preview.difference)}.</>
                         )}
                       </div>
                     </div>
@@ -360,7 +365,7 @@ export default function RetainerSplitInvoiceModal({
                     <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", lineHeight: "1.45", flex: 1 }}>
                       <div style={{ fontWeight: "600", color: "#0f172a" }}>Record excess as recharged expenses on this invoice</div>
                       <div style={{ color: "#475569", marginTop: "2px" }}>
-                        Records the full <strong>£{preview.altAmount.toFixed(2)}</strong> on the <strong>{preview.missingRowPeriodLabel}</strong> retainer invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""}, marks <strong>£{preview.difference.toFixed(2)}</strong> as recharged expenses, and adds £{preview.difference.toFixed(2)} to the retainer&apos;s recharged expenses budget (fee revenue stays £{preview.standardMonthlyAmount.toFixed(2)}/mo).
+                        Records the full <strong>{fmtAmt(preview.altAmount)}</strong> on the <strong>{preview.missingRowPeriodLabel}</strong> retainer invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""}, marks <strong>{fmtAmt(preview.difference)}</strong> as recharged expenses, and adds {fmtAmt(preview.difference)} to the retainer&apos;s recharged expenses budget (fee revenue stays {fmtAmt(preview.standardMonthlyAmount)}/mo).
                       </div>
                       {splitMode === "recharged_expense" && (
                         <div style={{ marginTop: "8px" }} onClick={e => e.stopPropagation()}>
@@ -385,11 +390,11 @@ export default function RetainerSplitInvoiceModal({
                 </div>
               ) : (
                 <div style={{ marginTop: "8px", padding: "10px", background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: "6px" }}>
-                  The invoice was actually for <strong>£{preview.altAmount.toFixed(2)}</strong> - a difference of <strong>£{preview.difference.toFixed(2)}</strong>.{" "}
+                  The invoice was actually for <strong>{fmtAmt(preview.altAmount)}</strong> - a difference of <strong>{fmtAmt(preview.difference)}</strong>.{" "}
                   {preview.existingJobInfo ? (
-                    <>This will be applied to the existing job{isAdmin ? <> on row <strong>{preview.existingJobInfo.confirmedRow}</strong></> : ""} ({preview.existingJobInfo.jobName}), which will be renamed to <strong>&quot;{preview.extraJobName}&quot;</strong> and its revenue set to {preview.difference >= 0 ? "" : "-"}£{Math.abs(preview.difference).toFixed(2)}.</>
+                    <>This will be applied to the existing job{isAdmin ? <> on row <strong>{preview.existingJobInfo.confirmedRow}</strong></> : ""} ({preview.existingJobInfo.jobName}), which will be renamed to <strong>&quot;{preview.extraJobName}&quot;</strong> and its revenue set to {fmtAmt(preview.difference)}.</>
                   ) : (
-                    <>A new standalone job called <strong>&quot;{preview.extraJobName}&quot;</strong> will be created, with revenue {preview.difference >= 0 ? "" : "-"}£{Math.abs(preview.difference).toFixed(2)}.</>
+                    <>A new standalone job called <strong>&quot;{preview.extraJobName}&quot;</strong> will be created, with revenue {fmtAmt(preview.difference)}.</>
                   )}
                 </div>
               )}

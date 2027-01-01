@@ -2338,9 +2338,6 @@ function TriageSystemContent({
 
     // ── OUTGOINGS / CONTRACTORS SCREEN ──────────────────────────────────────────
     if (activeNav === "outgoings") {
-      if (isContractorsFallbackToPassThrough) {
-        return <OutgoingsView key="passthrough-fallback" screenMode="passthrough" allOutgoingsClients={allOutgoingsClients} styles={styles} withModal={withModal} isAdmin={isAdmin} managedClient={managedClient} onClearManagedClient={handleClearManagedClient} initialClient={outgoingsInitialClient || editStickyClient} onSelectClient={(c) => { setEditStickyClient(c); if (!c) setOutgoingsInitialClient(null); }} />;
-      }
       return (
         <OutgoingsView
           key="contractors"

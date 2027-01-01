@@ -520,8 +520,15 @@ export default function ClientSettingsView({
     setHighlightedSettingId(item.id);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     setTimeout(() => {
-      const target = document.querySelector(`[data-setting-id="${item.id}"]`);
+      const target =
+        document.querySelector(`[data-setting-id="${item.id}"]`) ||
+        (item.id === "setting-jobs-jobCostingPct"
+          ? document.querySelector(`[data-setting-id="setting-main-useDirectContractorCosts"]`)
+          : null);
       if (target) {
+        if (target.getAttribute("data-setting-id") && target.getAttribute("data-setting-id") !== item.id) {
+          setHighlightedSettingId(target.getAttribute("data-setting-id"));
+        }
         target.scrollIntoView({ behavior: "smooth", block: "center" });
       }
     }, 60);
@@ -1869,17 +1876,20 @@ export default function ClientSettingsView({
       alert("Maximum 6 non-cash bank accounts allowed.");
       return;
     }
-    if (currentList.includes(trimmed)) {
+    const key = normalizeBankKey(trimmed);
+    if (currentList.some((n) => normalizeBankKey(n) === key)) {
       alert("This non-cash account is already in the list.");
       return;
     }
     const currentDetails = settings?.accounting?.nonCashBankAccountDetails || [];
+    const newDetails = [...currentDetails, { name: trimmed, id: "" }];
     updateSettingsField(prev => ({
       ...prev,
       accounting: {
         ...prev.accounting,
         nonCashBankAccounts: [...currentList, trimmed],
-        nonCashBankAccountDetails: [...currentDetails, { name: trimmed, id: "" }]
+        nonCashBankAccountIds: newDetails.map((d) => String(d.id || "").trim()),
+        nonCashBankAccountDetails: newDetails
       }
     }));
     setNewManualNonCashAccountName("");
@@ -1888,12 +1898,16 @@ export default function ClientSettingsView({
   const handleRemoveNonCashBankAccount = (index) => {
     const currentList = [...(settings?.accounting?.nonCashBankAccounts || [])];
     const removedName = currentList.splice(index, 1)[0];
-    const currentDetails = [...(settings?.accounting?.nonCashBankAccountDetails || [])].filter(d => d.name !== removedName);
+    const removedKey = normalizeBankKey(removedName);
+    const currentDetails = [...(settings?.accounting?.nonCashBankAccountDetails || [])].filter(
+      (d) => normalizeBankKey(d.name) !== removedKey
+    );
     updateSettingsField(prev => ({
       ...prev,
       accounting: {
         ...prev.accounting,
         nonCashBankAccounts: currentList,
+        nonCashBankAccountIds: currentDetails.map((d) => String(d.id || "").trim()),
         nonCashBankAccountDetails: currentDetails
       }
     }));
@@ -1902,9 +1916,10 @@ export default function ClientSettingsView({
   const handleUpdateNonCashBankAccountName = (index, newName) => {
     const currentList = [...(settings?.accounting?.nonCashBankAccounts || [])];
     const oldName = currentList[index];
+    const oldKey = normalizeBankKey(oldName);
     currentList[index] = newName;
     const currentDetails = [...(settings?.accounting?.nonCashBankAccountDetails || [])].map(d => {
-      if (d.name === oldName) return { ...d, name: newName };
+      if (d.name === oldName || normalizeBankKey(d.name) === oldKey) return { ...d, name: newName };
       return d;
     });
     updateSettingsField(prev => ({
@@ -1912,6 +1927,7 @@ export default function ClientSettingsView({
       accounting: {
         ...prev.accounting,
         nonCashBankAccounts: currentList,
+        nonCashBankAccountIds: currentDetails.map((d) => String(d.id || "").trim()),
         nonCashBankAccountDetails: currentDetails
       }
     }));
@@ -1924,7 +1940,8 @@ export default function ClientSettingsView({
     currentList.splice(toIdx, 0, item);
     const details = settings?.accounting?.nonCashBankAccountDetails || [];
     const newDetails = currentList.map(name => {
-      const match = details.find(d => d.name === name);
+      const key = normalizeBankKey(name);
+      const match = details.find(d => d.name === name || normalizeBankKey(d.name) === key);
       return match || { name, id: "" };
     });
     updateSettingsField(prev => ({
@@ -1932,6 +1949,7 @@ export default function ClientSettingsView({
       accounting: {
         ...prev.accounting,
         nonCashBankAccounts: currentList,
+        nonCashBankAccountIds: newDetails.map((d) => String(d.id || "").trim()),
         nonCashBankAccountDetails: newDetails
       }
     }));

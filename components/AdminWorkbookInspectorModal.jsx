@@ -168,14 +168,14 @@ export default function AdminWorkbookInspectorModal({
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !isSysAdmin) return;
     if (sheetRole === "executions") {
       loadTabGrid("executions", "GasExecLogs");
     } else if (selectedTab) {
       loadTabGrid(sheetRole, selectedTab);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, clientName, sheetRole, selectedTab]);
+  }, [isOpen, isSysAdmin, clientName, sheetRole, selectedTab]);
 
   const activeGrid = viewMode === "formulas" ? gridData.formulasGrid : gridData.valuesGrid;
 
@@ -275,7 +275,7 @@ export default function AdminWorkbookInspectorModal({
             : gridData.valuesGrid?.[selectedCell.r]?.[selectedCell.c] ?? ""
         );
 
-  useModalEscape(Boolean(isOpen), onClose, {
+  useModalEscape(Boolean(isOpen && isSysAdmin), onClose, {
     isSaving: Boolean(savingCell || runningSyncType),
     hasUnsavedChanges: Boolean(!loading && sheetRole !== "executions" && editValue !== originalSelectedCellVal),
   });

@@ -27,7 +27,7 @@ export default function EditClientSelector({
 
   const sortedClients = useMemo(() => {
     return [...clients].sort((a, b) =>
-      (a.clientName || "").localeCompare(b.clientName || "")
+      (a.clientName || a.name || "").localeCompare(b.clientName || b.name || "")
     );
   }, [clients]);
 
@@ -35,7 +35,7 @@ export default function EditClientSelector({
     const parsedSearch = compileSearchQuery(search);
     if (parsedSearch.isEmpty) return sortedClients;
     return sortedClients.filter((c) =>
-      matchesCompiledSearchQuery(c.clientName || "", parsedSearch)
+      matchesCompiledSearchQuery(c.clientName || c.name || "", parsedSearch)
     );
   }, [sortedClients, search]);
 

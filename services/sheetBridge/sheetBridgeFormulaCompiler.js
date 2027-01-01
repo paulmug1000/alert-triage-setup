@@ -27,7 +27,7 @@ import {
   MAX_FORMULA_LENGTH,
 } from "../semanticFormulaService.js";
 import { formulaRefsExternalOrCustomTab_ } from "../formulaOverrideHelper.js";
-import { isWave10DirectCostsV2Active } from "../calcEngine/wave10DirectCostsVersion.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "../calcEngine/wave10DirectCostsVersion.js";
 import { toSheetDateFormat } from "../../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -912,7 +912,8 @@ export function evaluateJobSemanticFormulasInMemory({
   const invByOrder = indexSemanticItemsByOrder_(nextInvoices);
   const expByOrder = indexSemanticItemsByOrder_(nextExpenses);
 
-  const isJobCosting = Boolean(nextJob.is_job_costing);
+  const dcSettings = resolveDirectCostsSettings(tenantKeyInfo);
+  const isJobCosting = Boolean(nextJob.is_job_costing) || dcSettings.wave10Active;
   const primaryScope = { job: nextJob, invByOrder, expByOrder, isJobCosting };
   const getScopeForJobId_ = (ownerJobId) => {
     if (!ownerJobId || String(ownerJobId) === String(nextJob.id || "")) return primaryScope;
@@ -925,7 +926,7 @@ export function evaluateJobSemanticFormulasInMemory({
       job: pJob,
       invByOrder: pInvByOrder,
       expByOrder: pExpByOrder,
-      isJobCosting: pJob ? Boolean(pJob.is_job_costing) : isJobCosting,
+      isJobCosting: (pJob ? Boolean(pJob.is_job_costing) : isJobCosting) || dcSettings.wave10Active,
     };
   };
 
@@ -974,6 +975,9 @@ export function evaluateJobSemanticFormulasInMemory({
     if (parts.some((p) => PROTOTYPE_KEYS.has(p))) return 0;
 
     if (parts[0] === "keyinfo" && parts.length === 2) {
+      if (parts[1] === "job_costing_pct") return dcSettings.jobCostingPct;
+      if (parts[1] === "use_direct_contractor_costs") return dcSettings.useDirectContractorCosts ? "Yes" : "No";
+      if (parts[1] === "use_direct_passthrough_costs") return dcSettings.useDirectPassthroughCosts ? "Yes" : "No";
       return coerceMetricScalar_(tenantKeyInfo?.[parts[1]], parts[1]);
     }
     if (parts[0] === "job" && parts.length === 2) {
@@ -1141,10 +1145,15 @@ export function evaluateJobSemanticFormulasInMemory({
       const fullNum = Math.round(rawVal * 1e12) / 1e12;
       const isPct = /pct|likelihood/i.test(fieldName);
       const sqlVal = isPct ? Math.round(fullNum * 1e6) / 1e6 : Math.round(fullNum * 100) / 100;
+      const contrSem = String(targetObj?.semantic_formulas?.jc_contractor_costs || "").replace(/\s+/g, "").toLowerCase();
+      const isCanonicalAutoOrLegacyContrFormula =
+        contrSem.includes("@{keyinfo.job_costing_pct}") ||
+        contrSem.includes("@{keyinfo.contractor_day_rate}") ||
+        contrSem.includes("@{keyinfo.standard_charge_out_rate}");
       if (
         entityKind === "job" &&
         fieldName === "jc_contractor_costs" &&
-        typeof targetObj?.semantic_formulas?.jc_contractor_costs === "string" &&
+        isCanonicalAutoOrLegacyContrFormula &&
         Math.abs(sqlVal) <= 1e-9
       ) {
         if (targetObj.jc_contractor_costs !== null) {

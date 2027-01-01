@@ -15,7 +15,7 @@
  */
 
 import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
-import { isWave10DirectCostsV2Active } from "./wave10DirectCostsVersion.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./wave10DirectCostsVersion.js";
 import { CASH_ROW_TO_SEMANTIC, compileA1FormulaToSemantic, evaluateSemanticFormula } from "../semanticFormulaService.js";
 import {
   blanks36,
@@ -97,6 +97,7 @@ export function computePerformance({
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
   const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const v10Active = isWave10DirectCostsV2Active(tenantKeyInfo);
+  const dcCfgStmt = v10Active ? resolveDirectCostsSettings(tenantKeyInfo) : null;
 
   const actualMonthFlags = normalizeN_(perfMeta.actualMonthFlags, totalMonths, /** @type {any} */ ("Forecast"));
   const manual = perfMeta.manualRows || {};
@@ -179,7 +180,7 @@ export function computePerformance({
     const v58 = v57 * rate55;
     const v60 = v47 - v58;
     const pipeTotalDcV10 = v10Active ? toNumOrZero(c.pipeline_direct_costs) : v14;
-    const pipeContrForTax = v10Active ? toNumOrZero(c.pipeline_contractor_costs) : 0;
+    const pipeContrForTax = v10Active && dcCfgStmt.useDirectContractorCosts ? toNumOrZero(c.pipeline_contractor_costs) : 0;
     const v63 = (v57 - (isIncome ? toNumOrZero(v22) - pipeContrForTax : v6 - pipeTotalDcV10)) * rate55;
 
     const rate72 = taxRateDisplayByFy[fy] ?? 0.19;

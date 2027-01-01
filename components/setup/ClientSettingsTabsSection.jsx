@@ -1411,7 +1411,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         Bank accounts
                       </h4>
                       <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
-                        Configure cash bank accounts for cashflow reconciliation, tax reserve accounts for Transfers-mode tax pot tracking, and non-cash accounts (such as corporate credit cards) for automated P&amp;L clearing.
+                        Configure cash bank accounts for cashflow reconciliation, tax reserve accounts for Transfers-mode tax pot tracking, and non-cash accounts (such as corporate credit cards) for automated reporting classification.
                       </p>
                     </div>
 
@@ -2218,9 +2218,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                             const showPt = w10
                               ? settings.customisation?.useDirectPassthroughCosts === "Yes"
                               : ((settings.customisation?.revenueFocus || "Revenue") === "Income" || settings.customisation?.directCostsMode === "Pass-through");
-                            if (showContr && showPt) return "Select categories from your Chart of Accounts to track contractors and other pass-through outgoings.";
-                            if (showPt) return "Select categories from your Chart of Accounts to track other pass-through outgoings.";
-                            if (showContr) return "Select categories from your Chart of Accounts to track contractor outgoings.";
+                            if (showContr && showPt) return "Select categories from your chart of accounts to track contractors and other pass-through outgoings.";
+                            if (showPt) return "Select categories from your chart of accounts to track other pass-through outgoings.";
+                            if (showContr) return "Select categories from your chart of accounts to track contractor outgoings.";
                             return "Enable direct contractor or pass-through costs in main settings to map manual tracking categories.";
                           })()}
                         </p>
@@ -2249,7 +2249,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {fetchingCoa ? (
                           <>
                             <span style={{ display: "inline-block", width: "11px", height: "11px", border: "2px solid #0066CC", borderTopColor: "transparent", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
-                            <span>Fetching Chart of Accounts...</span>
+                            <span>Fetching chart of accounts...</span>
                           </>
                         ) : (
                           <>
@@ -2596,9 +2596,28 @@ export function ClientSettingsTabsSection({ ctx }) {
                     </div>
 
                     {/* Unified Horizontal Mapping Header + Live Data Table */}
+                    {(() => {
+                      const w10Crm = Boolean(settings.customisation?.wave10DirectCostsActive);
+                      const useContrCrm = settings.customisation?.useDirectContractorCosts === "Yes";
+                      const usePtCrm = settings.customisation?.useDirectPassthroughCosts === "Yes";
+                      const activeCrmPulseFields = CRM_PULSE_FIELDS.filter((f) => {
+                        if (!w10Crm) return f.key !== "directContractorCosts" && f.key !== "directPassthroughCosts";
+                        if (f.key === "directCosts") return false;
+                        if (f.key === "directContractorCosts") return useContrCrm;
+                        if (f.key === "directPassthroughCosts") return usePtCrm;
+                        return true;
+                      });
+                      const totalPreviewCols = activeCrmPulseFields.length + CRM_COMMISSION_FIELDS.length;
+                      const LEGACY_FIELD_IDX = {
+                        client: 0, job: 1, projectCode: 2, revenue: 3, directCosts: 4,
+                        startDate: 5, endDate: 6, likelihood: 7, status: 8, projectRetainer: 9,
+                        leadSource: 10, dateAddedToPipeline: 11, productLine: 12,
+                      };
+                      return (
+                        <>
                     <div className="mobile-table-scroll-hint">
                       <span>⇄</span>
-                      <span>Swipe horizontally to view and configure all 16 fields</span>
+                      <span>Swipe horizontally to view and configure all {totalPreviewCols} fields</span>
                     </div>
                     <div style={{
                       border: "1px solid #CBD5E1",
@@ -2608,10 +2627,10 @@ export function ClientSettingsTabsSection({ ctx }) {
                       background: "#FFFFFF",
                       position: "relative"
                     }}>
-                      <table style={{ width: "100%", minWidth: "3560px", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
+                      <table style={{ width: "100%", minWidth: `${Math.max(1200, totalPreviewCols * 222)}px`, borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
                         <thead style={{ position: "sticky", top: 0, zIndex: 5, background: "#F8FAFC", boxShadow: "0 2px 4px rgba(0,0,0,0.06)" }}>
                           <tr>
-                            {CRM_PULSE_FIELDS.map((f, idx) => {
+                            {activeCrmPulseFields.map((f, idx) => {
                               const isJobCostingMode = settings?.jobs?.jobCostingStyle === "JobCosting";
                               const displayFieldLabel = isJobCostingMode && f.key === "directCosts" ? "External costs" : f.label;
                               const mapping = (settings.crm?.fieldMappings || []).find(m => m.key === f.key) || {
@@ -2950,7 +2969,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         <tbody>
                           {displayedMappedJobs.length === 0 ? (
                             <tr>
-                              <td colSpan={16} style={{ padding: "36px", textAlign: "center", color: crmPreviewLoading ? "#0066CC" : "#94A3B8", fontStyle: crmPreviewLoading ? "normal" : "italic" }}>
+                              <td colSpan={totalPreviewCols} style={{ padding: "36px", textAlign: "center", color: crmPreviewLoading ? "#0066CC" : "#94A3B8", fontStyle: crmPreviewLoading ? "normal" : "italic" }}>
                                 {crmPreviewLoading ? (
                                   <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontWeight: "600" }}>
                                     <Spinner size={14} color="#0066CC" /> Loading CRM preview data...
@@ -2964,21 +2983,35 @@ export function ClientSettingsTabsSection({ ctx }) {
                             displayedMappedJobs.map((row, rIdx) => {
                               const rawRowIdx = typeof row[13] === "number" ? row[13] : rIdx;
                               const rawRow = Array.isArray(settings.crm?.rawCrmRows) ? settings.crm.rawCrmRows[rawRowIdx] : null;
+                              const getRawMappedCell = (fieldKey) => {
+                                const mp = (settings.crm?.fieldMappings || []).find((m) => m.key === fieldKey);
+                                const hdr = String(mp?.crmField || "").trim().toLowerCase();
+                                const rawColIdx = hdr ? crmRawHeaderIndexMap.get(hdr) : undefined;
+                                const val = rawColIdx !== undefined && rawRow ? rawRow[rawColIdx] : "";
+                                return val !== undefined && val !== null ? String(val).trim() : "";
+                              };
                               return (
                               <tr key={rIdx} style={{ borderBottom: "1px solid #F1F5F9", background: rIdx % 2 === 0 ? "#FFFFFF" : "#FBFCFD" }}>
-                                {Array.from({ length: 13 }).map((_, cIdx) => {
-                                  let cellVal = row[cIdx];
-                                  if ((cIdx === 5 || cIdx === 6 || cIdx === 11) && cellVal) {
+                                {activeCrmPulseFields.map((f) => {
+                                  const isDateCol = f.key === "startDate" || f.key === "endDate" || f.key === "dateAddedToPipeline";
+                                  let cellVal = "";
+                                  if (f.key === "directContractorCosts" || f.key === "directPassthroughCosts") {
+                                    cellVal = getRawMappedCell(f.key);
+                                  } else {
+                                    const legacyIdx = LEGACY_FIELD_IDX[f.key];
+                                    cellVal = legacyIdx !== undefined ? row[legacyIdx] : "";
+                                  }
+                                  if (isDateCol && cellVal) {
                                     cellVal = formatExcelOrStringDate(cellVal) || cellVal;
                                   }
                                   return (
                                     <td
-                                      key={cIdx}
+                                      key={f.key}
                                       style={{
                                         padding: "7px 12px",
                                         borderRight: "1px solid #F1F5F9",
-                                        color: cIdx === 0 ? "#0F172A" : "#334155",
-                                        fontWeight: cIdx === 0 ? "600" : "normal",
+                                        color: f.key === "client" ? "#0F172A" : "#334155",
+                                        fontWeight: f.key === "client" ? "600" : "normal",
                                         whiteSpace: "nowrap",
                                         overflow: "hidden",
                                         textOverflow: "ellipsis",
@@ -3033,6 +3066,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                         </tbody>
                       </table>
                     </div>
+                        </>
+                      );
+                    })()}
                   </div>
 
                   {/* ── Subsection 2: Confirmed / pipeline job definitions (CRMList!DD2, DF2, DH2, EE2) ── */}
@@ -4095,9 +4131,17 @@ export function ClientSettingsTabsSection({ ctx }) {
                   accountingTool={settings.accounting?.toolInUse || "None"}
                   crmDrives={settings.crm?.crmDrives || "Pipeline"}
                   crmTool={settings.crm?.toolInUse || "None"}
-                  isJobCosting={settings.jobs?.jobCostingStyle === "JobCosting"}
+                  isJobCosting={
+                    settings.customisation?.wave10DirectCostsActive
+                      ? Number(settings.jobs?.jobCostingPct) > 0
+                      : settings.jobs?.jobCostingStyle === "JobCosting"
+                  }
                   invoiceMethod="Whole"
-                  directCostsMode={settings.customisation?.directCostsMode || "Contractors"}
+                  directCostsMode={
+                    settings.customisation?.wave10DirectCostsActive
+                      ? (settings.customisation?.useDirectPassthroughCosts === "Yes" ? "Pass-through" : "Contractors")
+                      : (settings.customisation?.directCostsMode || "Contractors")
+                  }
                   revenueFocus={settings.customisation?.revenueFocus || "Revenue"}
                   crmFieldMappings={settings.crm?.fieldMappings || []}
                   productLineMappings={settings.jobs?.productLineMappings || null}

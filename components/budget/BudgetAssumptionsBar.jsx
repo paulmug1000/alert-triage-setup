@@ -33,6 +33,7 @@ export default function BudgetAssumptionsBar({
   const [dcPtPct, setDcPtPct] = useState(String(assumedDirectCostsConfig?.passthroughPctOfRevenue ?? ""));
   const hasBothBuckets = Boolean(useDirectContractorCosts && useDirectPassthroughCosts);
   const isPassThroughOnly = Boolean(!useDirectContractorCosts && useDirectPassthroughCosts);
+  const isContractorOnly = Boolean(useDirectContractorCosts && !useDirectPassthroughCosts);
   const showDcCard = Boolean(useDirectContractorCosts || useDirectPassthroughCosts || assumedDirectCostsConfig?.enabled);
   const isDualDcMode = hasBothBuckets;
   const dcCostLabelLower = hasBothBuckets ? "direct costs" : isPassThroughOnly ? "pass-through costs" : "contractor costs";
@@ -76,7 +77,9 @@ export default function BudgetAssumptionsBar({
       String(
         isPassThroughOnly && assumedDirectCostsConfig?.passthroughPctOfRevenue !== undefined && assumedDirectCostsConfig?.passthroughPctOfRevenue !== null && assumedDirectCostsConfig?.passthroughPctOfRevenue !== ""
           ? assumedDirectCostsConfig.passthroughPctOfRevenue
-          : (assumedDirectCostsConfig?.pctOfRevenue ?? 0)
+          : isContractorOnly && assumedDirectCostsConfig?.contractorPctOfRevenue !== undefined && assumedDirectCostsConfig?.contractorPctOfRevenue !== null && assumedDirectCostsConfig?.contractorPctOfRevenue !== ""
+            ? assumedDirectCostsConfig.contractorPctOfRevenue
+            : (assumedDirectCostsConfig?.pctOfRevenue ?? 0)
       )
     );
     setDcContrPct(String(assumedDirectCostsConfig?.contractorPctOfRevenue ?? ""));
@@ -84,7 +87,7 @@ export default function BudgetAssumptionsBar({
     setDcMonthlyOv({ ...(assumedDirectCostsConfig?.monthlyPctOverrides || {}) });
     setDcError("");
     setDcShowMonthly(Object.keys(assumedDirectCostsConfig?.monthlyPctOverrides || {}).length > 0);
-  }, [resetSyncKey, assumedDirectCostsConfig, isPassThroughOnly]);
+  }, [resetSyncKey, assumedDirectCostsConfig, isPassThroughOnly, isContractorOnly]);
 
   useEffect(() => {
     setCommEnabled(Boolean(commissionsConfig?.enabled));
@@ -121,6 +124,14 @@ export default function BudgetAssumptionsBar({
     try {
       const cNum = isDualDcMode ? parseFloat(String(dcContrPct || "0").replace(/%/g, "")) : 0;
       const pNum = isDualDcMode ? parseFloat(String(dcPtPct || "0").replace(/%/g, "")) : 0;
+      if (dcEnabled && isDualDcMode) {
+        if (!Number.isFinite(cNum) || cNum < 0 || cNum > 100) {
+          throw new Error("Assumed direct contractor costs percentage must be between 0% and 100%.");
+        }
+        if (!Number.isFinite(pNum) || pNum < 0 || pNum > 100) {
+          throw new Error("Assumed direct pass-through costs percentage must be between 0% and 100%.");
+        }
+      }
       const parsedPct = isDualDcMode
         ? ((Number.isFinite(cNum) ? cNum : 0) + (Number.isFinite(pNum) ? pNum : 0))
         : parseFloat(String(dcPct || "0").replace(/%/g, ""));
@@ -161,7 +172,12 @@ export default function BudgetAssumptionsBar({
                     contractorPctOfRevenue: 0,
                     passthroughPctOfRevenue: pctRounded,
                   }
-                : {}),
+                : isContractorOnly
+                  ? {
+                      contractorPctOfRevenue: pctRounded,
+                      passthroughPctOfRevenue: 0,
+                    }
+                  : {}),
             monthlyPctOverrides: cleanMonthly,
           },
         }),
@@ -498,7 +514,7 @@ export default function BudgetAssumptionsBar({
                   }}
                 >
                   {dcSaving && <Spinner size={12} color="#ffffff" />}
-                  <span>{isPassThroughOnly ? "Save pass-through costs" : "Save direct costs"}</span>
+                  <span>Save {dcCostLabelLower}</span>
                 </button>
               </div>
             </form>

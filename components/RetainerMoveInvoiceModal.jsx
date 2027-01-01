@@ -80,6 +80,7 @@ export default function RetainerMoveInvoiceModal({
           possibleMatchVatAmount: alertMeta?.possibleMatchVatAmount,
           possibleMatchStatus: alertMeta?.possibleMatchStatus,
           possibleMatchConfirmedRow: alertMeta?.possibleMatchConfirmedRow,
+          ...(alertMeta?.possibleMatchJobUuid ? { possibleMatchJobUuid: alertMeta.possibleMatchJobUuid } : {}),
         }),
       });
       clearTimeout(timeoutId);
@@ -109,6 +110,7 @@ export default function RetainerMoveInvoiceModal({
     alertMeta?.endClientName,
     alertMeta?.jobName,
     alertMeta?.jobUuid,
+    alertMeta?.possibleMatchJobUuid,
     alertMeta?.retainerSeriesId,
     alertMeta?.retainerPeriodId,
     alertMeta?.confirmedRow,

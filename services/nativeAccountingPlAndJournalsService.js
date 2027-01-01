@@ -1572,6 +1572,19 @@ function extractDashboardRevenueDataFromMonthlyGrid_(monthlyGrid = [], targetDat
 
 const RELATIONAL_REV_MONTH_NAMES_SHORT_ = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+function pickEntityCell_(typedVal, rawVal, isNumeric = false) {
+  const hasTyped = typedVal !== undefined && typedVal !== null && String(typedVal).trim() !== "";
+  if (!hasTyped) return rawVal ?? "";
+  if (isNumeric && rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "") {
+    const tNum = revToNumOrZero_(typedVal);
+    const rNum = revToNumOrZero_(rawVal);
+    if (Number.isFinite(tNum) && Number.isFinite(rNum) && Math.abs(Math.round(rNum * 100) - Math.round(tNum * 100)) < 1e-4) {
+      return rawVal;
+    }
+  }
+  return typedVal;
+}
+
 function revToNumOrZero_(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : 0;
   if (v === null || v === undefined || v === "" || v === false) return 0;
@@ -1865,13 +1878,13 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
               for (let k = 0; k < span; k++) {
                 for (const { item: invSlot } of placedInvs.byOff.get(bOff + k) || []) {
                   if (!invSlot) continue;
-                  const sAmt = revToNumOrZero_(invSlot.amount ?? invSlot.raw_cells?.[0]);
-                  const sRech = revToNumOrZero_(invSlot.of_which_recharged ?? invSlot.raw_cells?.[5]);
+                  const sAmt = revToNumOrZero_(pickEntityCell_(invSlot.amount, invSlot.raw_cells?.[0], true));
+                  const sRech = revToNumOrZero_(pickEntityCell_(invSlot.of_which_recharged, invSlot.raw_cells?.[5], true));
                   AP += sAmt;
                   AU += sRech;
                   const sNet = sAmt - sRech;
                   if (sNet > 0) posAp += sNet;
-                  const sSer = revToSerialOrBlank_(invSlot.send_date ?? invSlot.raw_cells?.[2]);
+                  const sSer = revToSerialOrBlank_(pickEntityCell_(invSlot.send_date, invSlot.raw_cells?.[2]));
                   if (typeof sSer === "number" && sSer > 0 && (earliestSlotSendSerial === null || sSer < earliestSlotSendSerial)) {
                     earliestSlotSendSerial = sSer;
                   }
@@ -1884,13 +1897,13 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       if (!isPeriodOverflowRow && AP === 0 && AU === 0 && posAp === 0) {
         for (const { item: invSlot } of offInvs) {
           if (!invSlot) continue;
-          const sAmt = revToNumOrZero_(invSlot.amount ?? invSlot.raw_cells?.[0]);
-          const sRech = revToNumOrZero_(invSlot.of_which_recharged ?? invSlot.raw_cells?.[5]);
+          const sAmt = revToNumOrZero_(pickEntityCell_(invSlot.amount, invSlot.raw_cells?.[0], true));
+          const sRech = revToNumOrZero_(pickEntityCell_(invSlot.of_which_recharged, invSlot.raw_cells?.[5], true));
           AP += sAmt;
           AU += sRech;
           const sNet = sAmt - sRech;
           if (sNet > 0) posAp += sNet;
-          const sSer = revToSerialOrBlank_(invSlot.send_date ?? invSlot.raw_cells?.[2]);
+          const sSer = revToSerialOrBlank_(pickEntityCell_(invSlot.send_date, invSlot.raw_cells?.[2]));
           if (typeof sSer === "number" && sSer > 0 && (earliestSlotSendSerial === null || sSer < earliestSlotSendSerial)) {
             earliestSlotSendSerial = sSer;
           }
@@ -1913,7 +1926,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
         for (let k = 0; k < spanForExp; k++) {
           for (const { item: expSlot } of placedExps.byOff.get(off + k) || []) {
             if (!expSlot) continue;
-            expTotal += revToNumOrZero_(expSlot.amount ?? expSlot.raw_cells?.[1]);
+            expTotal += revToNumOrZero_(pickEntityCell_(expSlot.amount, expSlot.raw_cells?.[1], true));
           }
         }
       }
@@ -1928,15 +1941,15 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       if (curRechClient) {
         for (const { item: invSlot, slot: sIdx } of placedInvs.byOff.get(off) || []) {
           if (!invSlot) continue;
-          const rechAmt = revToNumOrZero_(invSlot.of_which_recharged ?? invSlot.raw_cells?.[5]);
+          const rechAmt = revToNumOrZero_(pickEntityCell_(invSlot.of_which_recharged, invSlot.raw_cells?.[5], true));
           if (Math.abs(rechAmt) <= 0.005) continue;
-          const refStr = String(invSlot.invoice_ref ?? invSlot.raw_cells?.[1] ?? "").trim();
-          const rawStatus = invSlot.status ?? invSlot.raw_cells?.[4] ?? "";
+          const refStr = String(pickEntityCell_(invSlot.invoice_ref, invSlot.raw_cells?.[1]) ?? "").trim();
+          const rawStatus = pickEntityCell_(invSlot.status, invSlot.raw_cells?.[4]);
           const stLower = String(rawStatus || "").trim().toLowerCase();
           if (!refStr || invSlot.is_placeholder || isPlaceholderInvoice(refStr, rawStatus)) continue;
           if (stLower.includes("draft") || stLower.includes("unsent") || stLower.includes("placeholder")) continue;
 
-          const sentVal = invSlot.send_date ?? invSlot.raw_cells?.[2];
+          const sentVal = pickEntityCell_(invSlot.send_date, invSlot.raw_cells?.[2]);
           let dateMatches = false;
           if (typeof sentVal === "number" && sentVal > 30000 && sentVal < 60000) {
             const d = new Date(Math.round((sentVal - 25569) * 86400 * 1000));

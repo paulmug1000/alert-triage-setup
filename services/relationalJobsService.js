@@ -3447,16 +3447,21 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
   const desiredPeriodKeys = new Set(dedupedDesiredPeriods.map((p) => `${p.job_id}:${p.period_index}`));
   const allAffectedPeriodJobIds = [...new Set([...dedupedDesiredPeriods.map((p) => p.job_id), ...(existingPeriods || []).map((ep) => ep.job_id)].filter(Boolean))];
   const liveExistingPeriods = [...(existingPeriods || [])];
-  const seenPeriodIds = new Set(liveExistingPeriods.map((ep) => ep?.id).filter(Boolean));
+  const livePeriodIdxById = new Map();
+  for (let idx = 0; idx < liveExistingPeriods.length; idx++) if (liveExistingPeriods[idx]?.id) livePeriodIdxById.set(liveExistingPeriods[idx].id, idx);
   for (let i = 0; i < allAffectedPeriodJobIds.length; i += 200) {
     try {
       const res = await fetchAllPagedRows((from, to) => supabase.from("pulse_retainer_periods").select("id, job_id, period_index, period_ym").eq("client_id", ctx.clientId).in("job_id", allAffectedPeriodJobIds.slice(i, i + 200)).order("id", { ascending: true }).range(from, to));
-      if (!res?.error) for (const r of res?.data || []) { if (r?.id && !seenPeriodIds.has(r.id)) { seenPeriodIds.add(r.id); liveExistingPeriods.push(r); } }
+      if (!res?.error) for (const r of res?.data || []) {
+        if (!r?.id) continue;
+        if (livePeriodIdxById.has(r.id)) liveExistingPeriods[livePeriodIdxById.get(r.id)] = r;
+        else { livePeriodIdxById.set(r.id, liveExistingPeriods.length); liveExistingPeriods.push(r); }
+      }
     } catch (_) { }
   }
   const obsoletePeriodIds = liveExistingPeriods.filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`)).map((ep) => ep.id);
   for (let i = 0; i < obsoletePeriodIds.length; i += 200) {
-    const { error: delPerErr } = await supabase.from("pulse_retainer_periods").delete().in("id", obsoletePeriodIds.slice(i, i + 200));
+    const { error: delPerErr } = await supabase.from("pulse_retainer_periods").delete().eq("client_id", ctx.clientId).in("id", obsoletePeriodIds.slice(i, i + 200));
     if (delPerErr) throw new Error(`Failed deleting obsolete pulse_retainer_periods (${ctx.clientName}): ${delPerErr.message}`);
   }
   // Clear colliding non-empty period_ym on surviving shifted rows before upserting (uq_pulse_retainer_periods_job_ym)

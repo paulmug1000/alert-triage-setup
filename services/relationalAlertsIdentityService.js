@@ -1138,7 +1138,21 @@ export function consolidateSingletonAlertCandidates({
   }
 
   const ts = nowIso || new Date().toISOString();
-  const winner = candidates[0];
+  const statusRank_ = (st) => {
+    const s = String(st || "").toLowerCase();
+    if (s === "accepted" || s === "ignored" || s === "snoozed") return 3;
+    if (s === "active") return 2;
+    if (s === "pending_automation") return 1;
+    return 0;
+  };
+  const rankedCandidates = [...candidates].filter(Boolean).sort((a, b) => {
+    const rDiff = statusRank_(b.status) - statusRank_(a.status);
+    if (rDiff !== 0) return rDiff;
+    const exactDiff = (b.subject_key === canonicalSubjectKey ? 1 : 0) - (a.subject_key === canonicalSubjectKey ? 1 : 0);
+    if (exactDiff !== 0) return exactDiff;
+    return (Date.parse(String(b.last_seen_at || "")) || 0) - (Date.parse(String(a.last_seen_at || "")) || 0);
+  });
+  const winner = rankedCandidates[0];
   const canonicalRow = candidates.find((r) => r && r.subject_key === canonicalSubjectKey) || null;
   const extraSuperseded = [];
   const supersededSet = new Set();
@@ -1192,6 +1206,7 @@ export function consolidateSingletonAlertCandidates({
     canonicalRow.first_seen_at = earliestFirstSeen;
     canonicalRow.auto_resolved_reason = "";
     canonicalRow.history = mergedHistory;
+    canonicalRow._consolidatedDirty = true;
 
     winner.status = "auto_resolved";
     winner.auto_resolved_reason = `Consolidated onto canonical ${canonicalSubjectKey} row`;
@@ -1225,9 +1240,26 @@ export function consolidateSingletonAlertCandidates({
   return { winner: effectiveWinner, extraSuperseded };
 }
 
-export function collectSupersededNewJobKeys(sweepItems, { clientId, clientName, entityLookups }) {
+export function collectSupersededNewJobKeys(sweepItems, { clientId, clientName, entityLookups }, existingRows = []) {
   const revenueJobIds = new Set();
   const retainerInvoiceJobIds = new Set();
+  const datedRe = /\|(?:dates|period):/i;
+  const baseKeyOf_ = (sk, ec, jn) => {
+    const cleanSk = String(sk || "").trim().toLowerCase();
+    if (cleanSk) return cleanSk.replace(/\|(?:dates|period):.*$/i, "").trim();
+    const e = String(ec || "").trim().toLowerCase();
+    const j = String(jn || "").trim().toLowerCase();
+    return e && j ? `${e}|${j}` : "";
+  };
+  const recordKey_ = (target, { alertType, jobId, seriesId, sk, ec, jn }) => {
+    if (jobId) target.add(jobId);
+    if (seriesId) target.add(`series:${String(seriesId).trim().toLowerCase()}`);
+    if (sk) target.add(`sk:${String(sk).trim().toLowerCase()}`);
+    if (alertType === "retainer_invoice" || !datedRe.test(String(sk || ""))) {
+      const base = baseKeyOf_(sk, ec, jn);
+      if (base) target.add(`base:${base}`);
+    }
+  };
   for (const item of sweepItems || []) {
     if (item?.alertType !== "uninvoiced_revenue" && item?.alertType !== "retainer_invoice") continue;
     const target = item.alertType === "uninvoiced_revenue" ? revenueJobIds : retainerInvoiceJobIds;
@@ -1239,10 +1271,30 @@ export function collectSupersededNewJobKeys(sweepItems, { clientId, clientName, 
         categoryOverride: item.category,
         entityLookups,
       });
-      if (d.entityFks.job_id) target.add(d.entityFks.job_id);
-      const sk = a?.stableJobKey || a?.metadata?.stableJobKey;
-      if (sk) target.add(`sk:${sk}`);
+      recordKey_(target, {
+        alertType: item.alertType,
+        jobId: d.entityFks.job_id,
+        seriesId: d.entityFks.retainer_series_id || a?.retainerSeriesId || a?.metadata?.retainerSeriesId,
+        sk: a?.stableJobKey || a?.metadata?.stableJobKey,
+        ec: a?.endClientName || a?.metadata?.endClientName || a?.jobClient || a?.metadata?.jobClient,
+        jn: a?.jobName || a?.metadata?.jobName,
+      });
     }
+  }
+  for (const row of existingRows || []) {
+    if (!row || (row.alert_type !== "uninvoiced_revenue" && row.alert_type !== "retainer_invoice")) continue;
+    if (row.status !== "active" && row.status !== "accepted" && row.status !== "snoozed") continue;
+    const target = row.alert_type === "uninvoiced_revenue" ? revenueJobIds : retainerInvoiceJobIds;
+    const pl = row.payload && typeof row.payload === "object" ? row.payload : {};
+    const pm = pl.metadata && typeof pl.metadata === "object" ? pl.metadata : {};
+    recordKey_(target, {
+      alertType: row.alert_type,
+      jobId: row.job_id,
+      seriesId: row.retainer_series_id || pl.retainerSeriesId || pm.retainerSeriesId,
+      sk: pl.stableJobKey || pm.stableJobKey,
+      ec: pl.endClientName || pm.endClientName || pl.jobClient || pm.jobClient,
+      jn: pl.jobName || pm.jobName,
+    });
   }
   return { revenueJobIds, retainerInvoiceJobIds };
 }
@@ -1250,14 +1302,25 @@ export function collectSupersededNewJobKeys(sweepItems, { clientId, clientName, 
 export function filterSupersededNewJobSweepItems(sweepItems, supersededKeys, deriveOpts) {
   const { revenueJobIds, retainerInvoiceJobIds } = supersededKeys || {};
   if (!revenueJobIds?.size && !retainerInvoiceJobIds?.size) return sweepItems;
+  const hitSet_ = (set, jobId, seriesId, sk, base) =>
+    Boolean(
+      set?.size &&
+        ((jobId && set.has(jobId)) ||
+          (seriesId && set.has(`series:${String(seriesId).trim().toLowerCase()}`)) ||
+          (sk && set.has(`sk:${String(sk).trim().toLowerCase()}`)) ||
+          (base && set.has(`base:${base}`)))
+    );
   return (sweepItems || []).map((it) => {
     if (it?.alertType !== "uninvoiced_new_job") return it;
     const filtered = (it.alerts || []).filter((a) => {
       const d = deriveAlertSubjectAndCondition(a, { ...deriveOpts, alertTypeOverride: it.alertType, categoryOverride: it.category });
       const sk = a?.stableJobKey || a?.metadata?.stableJobKey;
-      const hitRev = (d.entityFks.job_id && revenueJobIds.has(d.entityFks.job_id)) || (sk && revenueJobIds.has(`sk:${sk}`));
-      const hitRet = (d.entityFks.job_id && retainerInvoiceJobIds.has(d.entityFks.job_id)) || (sk && retainerInvoiceJobIds.has(`sk:${sk}`));
-      return !hitRev && !hitRet;
+      const cleanSk = String(sk || "").trim().toLowerCase();
+      const ec = String(a?.endClientName || a?.metadata?.endClientName || a?.jobClient || a?.metadata?.jobClient || "").trim().toLowerCase();
+      const jn = String(a?.jobName || a?.metadata?.jobName || "").trim().toLowerCase();
+      const base = cleanSk ? cleanSk.replace(/\|(?:dates|period):.*$/i, "").trim() : (ec && jn ? `${ec}|${jn}` : "");
+      const seriesId = d.entityFks.retainer_series_id || a?.retainerSeriesId || a?.metadata?.retainerSeriesId;
+      return !hitSet_(revenueJobIds, d.entityFks.job_id, seriesId, sk, base) && !hitSet_(retainerInvoiceJobIds, d.entityFks.job_id, seriesId, sk, base);
     });
     return filtered.length === (it.alerts || []).length ? it : { ...it, alerts: filtered };
   });

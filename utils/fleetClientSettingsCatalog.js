@@ -70,6 +70,33 @@ function readNestedPath_(obj, pathStr) {
 }
 
 /**
+ * Formats a Job costing % value into canonical display form (`0%..1000%`, 6 decimals)
+ * matching `formatJobCostingPctDisplay`. Numbers are treated as decimal ratios (0..10),
+ * `%`-suffixed strings are converted from ratio to percentage points, and unsuffixed
+ * numeric strings (e.g. `"0.5"`, `"1"`) are treated as percentage points (`0.5%`, `1%`).
+ * @param {any} raw
+ * @param {string} [fallback="0%"]
+ * @returns {string}
+ */
+export function formatFleetJobCostingPercentCanonical(raw, fallback = "0%") {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw < 0) return fallback;
+    const ratio = raw > 1 ? raw / 100 : raw;
+    const clampedRatio = Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
+    return `${Math.round(clampedRatio * 1e8) / 1e6}%`;
+  }
+  const str = String(sanitizeFormulaInput(String(raw))).trim();
+  if (!str) return fallback;
+  const hasPct = str.endsWith("%");
+  const parsed = parseAccountingFloat(str, { stripPercent: hasPct, strict: true });
+  if (parsed === null || !Number.isFinite(parsed) || parsed < 0) return fallback;
+  const pctVal = hasPct ? parsed * 100 : parsed;
+  const clamped = Math.max(0, Math.min(1000, pctVal));
+  return `${Math.round(clamped * 1e6) / 1e6}%`;
+}
+
+/**
  * Formats a numeric/decimal ratio or percentage string into canonical display form (e.g. "20%").
  * @param {any} raw
  * @param {string} [fallback="0%"]
@@ -133,7 +160,9 @@ export function normalizeFleetSettingValue(field, rawValue, fallbackValue = unde
     return rawValue === undefined || rawValue === null ? "" : String(rawValue);
   }
   if (field.kind === "percent") {
-    return formatFleetPercentCanonical(rawValue, fb || "0%");
+    return field.id === "jobs.jobCostingPct"
+      ? formatFleetJobCostingPercentCanonical(rawValue, fb || "0%")
+      : formatFleetPercentCanonical(rawValue, fb || "0%");
   }
   if (field.kind === "number") {
     return formatFleetNumberCanonical_(rawValue, false, fb || "0", field);

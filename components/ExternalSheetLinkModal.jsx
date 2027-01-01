@@ -377,10 +377,11 @@ export default function ExternalSheetLinkModal({
           width: "100%",
           maxWidth: "520px",
           maxHeight: "100%",
+          overflowX: "hidden",
           overflowY: "auto",
+          WebkitOverflowScrolling: "touch",
           boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",
           border: "1px solid #e2e8f0",
-          overflow: "hidden",
         }}
       >
         <div

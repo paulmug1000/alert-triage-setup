@@ -222,7 +222,7 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
         ffDirty = true;
       }
       if (isLegacyDayRateColKFormula(sf.jc_contractor_costs)) {
-        sf.jc_contractor_costs = "=IF(@{job.revenue}=\"\",\"\",@{job.revenue}*@{keyinfo.job_costing_pct})";
+        sf.jc_contractor_costs = "=IF(@{job.revenue}=\"\",\"\",MAX(0,@{job.revenue}-MAX(0,N(@{job.jc_external_costs})))*@{keyinfo.job_costing_pct})";
         sfDirty = true;
       }
       // Repair corrupted Wave 10 KeyInfo!$D$12 semantic formulas compiled as standard_charge_out_rate (2750) instead of job_costing_pct
@@ -250,9 +250,12 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
         const revNum = Number(j.revenue) || 0;
         const extNum = Number(j.jc_external_costs) || 0;
         const kFormNorm = String(cf["0:10"] || ff.jc_contractor_costs || "").trim().replace(/\s+/g, "").toLowerCase();
-        const isAutoColK = kFormNorm === `=if(ag${rowNum}="","",ag${rowNum}*keyinfo!$d$12)`;
+        const isAutoColK =
+          kFormNorm === `=if(ag${rowNum}="","",ag${rowNum}*keyinfo!$d$12)` ||
+          kFormNorm === `=if(ag${rowNum}="","",max(0,ag${rowNum}-n(q${rowNum}))*keyinfo!$d$12)` ||
+          kFormNorm === `=if(ag${rowNum}="","",max(0,ag${rowNum}-max(0,n(q${rowNum})))*keyinfo!$d$12)`;
         if (isAutoColK && jcPct > 0) {
-          const fixedK = Math.round(revNum * jcPct * 100) / 100;
+          const fixedK = Math.round(Math.max(0, revNum - Math.max(0, extNum)) * jcPct * 100) / 100;
           update.jc_contractor_costs = fixedK;
           update.direct_costs = Math.round((fixedK + extNum) * 100) / 100;
           formulaRewrites++;
@@ -328,11 +331,11 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
           delete rs["10"];
           rsDirty = true;
         }
-      } else if (Object.prototype.hasOwnProperty.call(rs, "10") && Math.abs(Number(rs["10"]) - Number(effK)) > 0.01) {
+      } else if (Object.prototype.hasOwnProperty.call(rs, "10") && (!Number.isFinite(Number(rs["10"])) || Math.abs(Number(rs["10"]) - Number(effK)) > 0.01)) {
         rs["10"] = effK;
         rsDirty = true;
       }
-      if (effDc !== null && effDc !== undefined && Object.prototype.hasOwnProperty.call(rs, "33") && Math.abs(Number(rs["33"]) - Number(effDc)) > 0.01) {
+      if (effDc !== null && effDc !== undefined && Object.prototype.hasOwnProperty.call(rs, "33") && (!Number.isFinite(Number(rs["33"])) || Math.abs(Number(rs["33"]) - Number(effDc)) > 0.01)) {
         rs["33"] = effDc;
         rsDirty = true;
       }

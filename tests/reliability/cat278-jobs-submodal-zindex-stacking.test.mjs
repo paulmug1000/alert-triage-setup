@@ -69,6 +69,30 @@ test("Cat278.4: PortalJobEditModal derives subModalZIndex strictly above modalZI
     /const subModalZIndex = Math\.max\(10050,\s*resolvedModalZIndex \+ 10\);/
   );
 
+  const extractJsxOpeningTag = (source, startIdx) => {
+    let i = startIdx;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < source.length) {
+      const ch = source[i];
+      if (quote) {
+        if (ch === "\\") { i += 2; continue; }
+        if (ch === quote) quote = null;
+      } else {
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{") braceDepth++;
+        else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+        else if (braceDepth === 0 && ch === "/" && source[i + 1] === ">") {
+          return source.slice(startIdx, i + 2);
+        } else if (braceDepth === 0 && ch === ">") {
+          return source.slice(startIdx, i + 1);
+        }
+      }
+      i++;
+    }
+    return source.slice(startIdx);
+  };
+
   for (const snippet of [
     "<MarkPipelineAlreadyConfirmedButton",
     "<InvoicesNewJobModal",
@@ -80,8 +104,7 @@ test("Cat278.4: PortalJobEditModal derives subModalZIndex strictly above modalZI
   ]) {
     const idx = editSrc.indexOf(snippet);
     assert.ok(idx >= 0, `PortalJobEditModal must render ${snippet}`);
-    const tagEnd = editSrc.indexOf("/>", idx);
-    const block = editSrc.slice(idx, tagEnd + 2);
+    const block = extractJsxOpeningTag(editSrc, idx);
     if (snippet === "<RoleModalExtensionsHost") {
       assert.match(block, /subModalZIndex=\{subModalZIndex\}/, `${snippet} must receive subModalZIndex`);
     } else if (snippet === "<JobCommissionsModal") {

@@ -621,14 +621,18 @@ export async function getSsrInitialPmaData(sessionUser) {
                     if (sRaw) {
                       try {
                         const cfg = JSON.parse(sRaw);
-                        const revFocus = String(cfg.revenueFocus || "Revenue").trim();
-                        const rawDcMode = String(cfg.directCostsMode || "Contractors").trim();
-                        copy.directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+                        if (cfg.revenueFocus !== undefined || cfg.directCostsMode !== undefined) {
+                          const revFocus = String(cfg.revenueFocus ?? copy.revenueFocus ?? "Revenue").trim();
+                          const rawDcMode = String(cfg.directCostsMode ?? copy.directCostsMode ?? "Contractors").trim();
+                          copy.directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+                        }
                         if (cfg.accountingTool) copy.accountingTool = cfg.accountingTool;
                         if (cfg.crmTool) copy.crmTool = cfg.crmTool;
                         if (cfg.crmDrives) copy.crmDrives = cfg.crmDrives;
-                        copy.setupMode = Boolean(cfg.setupMode);
-                        copy.pulseLive = Boolean(cfg.pulseLive) || !copy.setupMode;
+                        if (cfg.setupMode !== undefined) copy.setupMode = Boolean(cfg.setupMode);
+                        if (cfg.pulseLive !== undefined || cfg.setupMode !== undefined) {
+                          copy.pulseLive = Boolean(cfg.pulseLive) || !copy.setupMode;
+                        }
                       } catch { }
                     }
                     return copy;

@@ -277,7 +277,7 @@ export async function allocateSupplierBillAcrossTargets({
   if (accountingDirectCostId) {
     const { data, error } = await supabase
       .from("accounting_direct_costs")
-      .select("id, client_id, external_id, supplier_name, description, account_name, account_code, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_rate, bill_details")
+      .select("id, client_id, external_id, supplier_name, description, account_name, account_code, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_code, currency_rate, bill_details")
       .eq("client_id", cid)
       .eq("id", accountingDirectCostId)
       .maybeSingle();
@@ -286,7 +286,7 @@ export async function allocateSupplierBillAcrossTargets({
   } else if (externalAppId) {
     const { data, error } = await supabase
       .from("accounting_direct_costs")
-      .select("id, client_id, external_id, supplier_name, description, account_name, account_code, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_rate, bill_details")
+      .select("id, client_id, external_id, supplier_name, description, account_name, account_code, txn_date, due_date, paid_date, status, source_type, net_amount, vat_amount, gross_amount, currency_code, currency_rate, bill_details")
       .eq("client_id", cid)
       .eq("external_id", String(externalAppId).trim())
       .limit(1);
@@ -328,7 +328,7 @@ export async function allocateSupplierBillAcrossTargets({
     if (Math.abs(netAmt) < 0.01) {
       throw new Error(`Allocation leg ${i + 1} must have a non-zero net amount.`);
     }
-    if (Math.abs(billTotals.netGbp) > 0.01 && Math.sign(netAmt) !== Math.sign(billTotals.netGbp)) {
+    if (allocations.length === 1 && Math.abs(billTotals.netGbp) > 0.01 && Math.sign(netAmt) !== Math.sign(billTotals.netGbp)) {
       throw new Error(`Allocation leg ${i + 1} sign must match the bill direction.`);
     }
     const lineIds = normalizeDirectCostLineIds(raw.accountingLineIds || []);
@@ -339,11 +339,16 @@ export async function allocateSupplierBillAcrossTargets({
       seenLineIds.add(lid);
     }
     const vatApp = String(raw.vatApplicable || (billTotals.hasVat ? "Yes" : "No")).trim().toLowerCase() === "no" ? "No" : "Yes";
-    const explicitVatAmt =
-      raw.vatAmount !== undefined && raw.vatAmount !== null && raw.vatAmount !== "" && Number.isFinite(Number(raw.vatAmount))
-        ? ROUND2(Number(raw.vatAmount))
-        : null;
-    const vatAmt = vatApp === "Yes" ? (explicitVatAmt !== null ? explicitVatAmt : ROUND2(netAmt * billVatRate)) : 0;
+    const hasExplicitVat = raw.vatAmount !== undefined && raw.vatAmount !== null && String(raw.vatAmount).trim() !== "";
+    const explicitVatAmt = hasExplicitVat ? ROUND2(parseMoneyNum(raw.vatAmount)) : null;
+    const proratedVatAmt =
+      billTotals.hasVat && Math.abs(billTotals.netGbp) > 0.005
+        ? ROUND2(billTotals.vatGbp * (netAmt / billTotals.netGbp))
+        : ROUND2(netAmt * billVatRate);
+    const vatAmt = vatApp === "Yes" ? (explicitVatAmt !== null ? explicitVatAmt : proratedVatAmt) : 0;
+    if (vatAmt !== 0 && Math.sign(vatAmt) !== Math.sign(netAmt)) {
+      throw new Error(`Allocation leg ${i + 1} VAT amount sign must match the net amount direction.`);
+    }
     const grossAmt = ROUND2(netAmt + vatAmt);
     const explicitYm = String(raw.periodYm || "").trim();
     const periodYm =
@@ -393,9 +398,7 @@ export async function allocateSupplierBillAcrossTargets({
       matchAcctOrUnlinkedExt_(
         supabase
           .from("pulse_job_expenses")
-          .select(dcV2St?.jobExpensesReady
-            ? "id, job_id, amount, cost_category, external_app_id, accounting_direct_cost_id, field_notes"
-            : "id, job_id, amount, external_app_id, accounting_direct_cost_id, field_notes")
+          .select("*")
           .eq("client_id", cid)
       )
         .order("id", { ascending: true })
@@ -405,7 +408,7 @@ export async function allocateSupplierBillAcrossTargets({
       matchAcctOrUnlinkedExt_(
         supabase
           .from("pulse_contractor_entries")
-          .select("id, outgoing_item_id, period_ym, amount, external_app_id, accounting_direct_cost_id")
+          .select("*")
           .eq("client_id", cid)
       )
         .order("id", { ascending: true })
@@ -416,7 +419,7 @@ export async function allocateSupplierBillAcrossTargets({
           matchAcctOrUnlinkedExt_(
             supabase
               .from("pulse_direct_cost_allocations")
-              .select("id, target_domain, net_amount, outgoing_item_id, period_ym, job_expense_id, contractor_entry_id")
+              .select("*")
               .eq("client_id", cid)
           )
             .order("id", { ascending: true })
@@ -454,7 +457,7 @@ export async function allocateSupplierBillAcrossTargets({
       if (!targetJobsById.has(leg.jobUuid)) {
         const { data: job, error: jobErr } = await supabase
           .from("pulse_jobs")
-          .select("id, customer_name, job_name, direct_costs, jc_contractor_costs, jc_external_costs, tab_type")
+          .select("id, customer_name, job_name, direct_costs, jc_contractor_costs, jc_external_costs, tab_type, field_formulas, semantic_formulas, custom_formulas")
           .eq("client_id", cid)
           .eq("id", leg.jobUuid)
           .eq("tab_type", "confirmed")
@@ -507,6 +510,9 @@ export async function allocateSupplierBillAcrossTargets({
       direct_costs: parseMoneyNum(jRow.direct_costs),
       jc_contractor_costs: jRow.jc_contractor_costs ?? null,
       jc_external_costs: jRow.jc_external_costs ?? null,
+      field_formulas: jRow.field_formulas && typeof jRow.field_formulas === "object" ? { ...jRow.field_formulas } : {},
+      semantic_formulas: jRow.semantic_formulas && typeof jRow.semantic_formulas === "object" ? { ...jRow.semantic_formulas } : {},
+      custom_formulas: jRow.custom_formulas && typeof jRow.custom_formulas === "object" ? { ...jRow.custom_formulas } : {},
     });
   }
   const origOutgYmById = new Map();
@@ -589,7 +595,12 @@ export async function allocateSupplierBillAcrossTargets({
           const orig = origJobDcById.get(jId);
           const rbPatch = isWave10Tenant
             ? orig
-            : { direct_costs: orig.direct_costs };
+            : {
+                direct_costs: orig.direct_costs,
+                field_formulas: orig.field_formulas,
+                semantic_formulas: orig.semantic_formulas,
+                custom_formulas: orig.custom_formulas,
+              };
           const { error: e } = await supabase.from("pulse_jobs").update(rbPatch).eq("client_id", cid).eq("id", jId);
           if (e) console.warn("[billLineAllocationService] Rollback job direct_costs warning:", e.message);
         }
@@ -690,8 +701,8 @@ export async function allocateSupplierBillAcrossTargets({
     const rpcJobPtWorking = new Map();
     for (const [jId, jRow] of targetJobsById.entries()) {
       rpcJobDcWorking.set(jId, parseMoneyNum(jRow.direct_costs));
-      rpcJobContrWorking.set(jId, parseMoneyNum(jRow.jc_contractor_costs));
-      rpcJobPtWorking.set(jId, parseMoneyNum(jRow.jc_external_costs));
+      rpcJobContrWorking.set(jId, jRow.jc_contractor_costs ?? null);
+      rpcJobPtWorking.set(jId, jRow.jc_external_costs ?? null);
     }
     const rpcOutgYmWorking = new Map();
     for (const [oId, oRow] of targetOutgoingsById.entries()) {
@@ -750,6 +761,7 @@ export async function allocateSupplierBillAcrossTargets({
           amount: leg.netAmount,
           vat_applicable: leg.vatApplicable,
           received_date: billSheetRec,
+          original_received_date: billSheetRec,
           days_to_pay: billDaysToPay,
           status: billStatus,
           external_app_id: canonicalExtId,
@@ -764,6 +776,7 @@ export async function allocateSupplierBillAcrossTargets({
             canonicalExtId,
           ],
           accounting_line_ids: Array.isArray(linePatch.accounting_line_ids) ? linePatch.accounting_line_ids : leg.accountingLineIds,
+          ...(linePatch.field_notes ? { field_notes: { ...linePatch.field_notes } } : {}),
         }, legCostCat, { jobExpensesReady: Boolean(dcV2St?.jobExpensesReady) });
         rpcJobExps.push(expRowPayload);
         if (leg.updateJobBudget && Math.abs(leg.netAmount) > 0.005) {
@@ -773,16 +786,27 @@ export async function allocateSupplierBillAcrossTargets({
             netAmount: leg.netAmount,
             priorBucket: priorJobAllocByJobId.get(job.id) || null,
             subtractPrior: replaceExistingAllocations && !rpcSubtractedJobs.has(job.id),
-            workingDc: rpcJobDcWorking.get(job.id) || 0,
-            workingContr: rpcJobContrWorking.get(job.id) || 0,
-            workingPt: rpcJobPtWorking.get(job.id) || 0,
+            workingDc: rpcJobDcWorking.get(job.id) ?? 0,
+            workingContr: rpcJobContrWorking.get(job.id) ?? null,
+            workingPt: rpcJobPtWorking.get(job.id) ?? null,
             isWave10: isWave10Tenant,
           });
           rpcSubtractedJobs.add(job.id);
           rpcJobDcWorking.set(job.id, step.nextDc);
           rpcJobContrWorking.set(job.id, step.nextContr);
           rpcJobPtWorking.set(job.id, step.nextPt);
-          rpcJobBudgetPatches.set(job.id, step.patch);
+          const prevJobPatch = rpcJobBudgetPatches.get(job.id) || {};
+          const nextFf = { ...(prevJobPatch.field_formulas || (job.field_formulas && typeof job.field_formulas === "object" ? job.field_formulas : {})) };
+          const nextSf = { ...(prevJobPatch.semantic_formulas || (job.semantic_formulas && typeof job.semantic_formulas === "object" ? job.semantic_formulas : {})) };
+          const nextCf = { ...(prevJobPatch.custom_formulas || (job.custom_formulas && typeof job.custom_formulas === "object" ? job.custom_formulas : {})) };
+          for (const fk of step.clearFormulaKeys || []) {
+            delete nextFf[fk];
+            delete nextSf[fk];
+            if (fk === "jc_contractor_costs") delete nextCf["0:10"];
+            if (fk === "jc_external_costs") delete nextCf["0:16"];
+            if (fk === "direct_costs") delete nextCf["0:33"];
+          }
+          rpcJobBudgetPatches.set(job.id, { ...prevJobPatch, ...step.patch, field_formulas: nextFf, semantic_formulas: nextSf, custom_formulas: nextCf });
         }
         rpcAllocs.push({
           id: crypto.randomUUID(),
@@ -1054,6 +1078,7 @@ export async function allocateSupplierBillAcrossTargets({
             amount: leg.netAmount,
             vat_applicable: leg.vatApplicable,
             received_date: billSheetRec,
+            original_received_date: billSheetRec,
             days_to_pay: billDaysToPay,
             status: billStatus,
             external_app_id: canonicalExtId,
@@ -1074,19 +1099,33 @@ export async function allocateSupplierBillAcrossTargets({
             priorBucket: priorJobAllocByJobId.get(job.id) || null,
             subtractPrior: replaceExistingAllocations && !subtractedJobBudgets.has(job.id),
             workingDc: parseMoneyNum(job.direct_costs),
-            workingContr: parseMoneyNum(job.jc_contractor_costs),
-            workingPt: parseMoneyNum(job.jc_external_costs),
+            workingContr: job.jc_contractor_costs ?? null,
+            workingPt: job.jc_external_costs ?? null,
             isWave10: isWave10Tenant,
           });
           subtractedJobBudgets.add(job.id);
+          const nextFf = { ...(job.field_formulas && typeof job.field_formulas === "object" ? job.field_formulas : {}) };
+          const nextSf = { ...(job.semantic_formulas && typeof job.semantic_formulas === "object" ? job.semantic_formulas : {}) };
+          const nextCf = { ...(job.custom_formulas && typeof job.custom_formulas === "object" ? job.custom_formulas : {}) };
+          for (const fk of step.clearFormulaKeys || []) {
+            delete nextFf[fk];
+            delete nextSf[fk];
+            if (fk === "jc_contractor_costs") delete nextCf["0:10"];
+            if (fk === "jc_external_costs") delete nextCf["0:16"];
+            if (fk === "direct_costs") delete nextCf["0:33"];
+          }
           const { id: _ignoredId, ...budUpdate } = step.patch;
+          const fullBudUpdate = { ...budUpdate, field_formulas: nextFf, semantic_formulas: nextSf, custom_formulas: nextCf };
           const { error: budErr } = await supabase
             .from("pulse_jobs")
-            .update(budUpdate)
+            .update(fullBudUpdate)
             .eq("client_id", cid)
             .eq("id", job.id);
           if (budErr) throw new Error(`Failed updating job direct cost budget: ${budErr.message}`);
           job.direct_costs = step.nextDc;
+          job.field_formulas = nextFf;
+          job.semantic_formulas = nextSf;
+          job.custom_formulas = nextCf;
           if (isWave10Tenant) {
             job.jc_contractor_costs = step.nextContr;
             job.jc_external_costs = step.nextPt;

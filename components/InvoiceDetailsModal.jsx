@@ -623,8 +623,10 @@ export default function InvoiceDetailsModal({
   invoicesClient = undefined,
   surface = "pma",
   isAdmin,
+  zIndex = 10100,
   onClose,
 }) {
+  const overlayZIndex = Math.max(10100, Number(zIndex) || 10100);
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const bodyRef = useRef(null);
   const close = useCallback(() => {
@@ -661,7 +663,7 @@ export default function InvoiceDetailsModal({
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
-        zIndex: 10100,
+        zIndex: overlayZIndex,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",

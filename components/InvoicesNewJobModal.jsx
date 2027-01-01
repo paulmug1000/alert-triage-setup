@@ -7,6 +7,8 @@ import { extractSplitMonths } from "../services/splitHelper";
 import Spinner from "./Spinner";
 import { stripCurrency, parseSheetDate, toSheetDateFormat, calculatePaymentDate, validateDateRange, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useAuth } from "../hooks/useAuth";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
+import { resolveDirectCostsUiState } from "../utils/directCostsUiVisibility";
 import DateInput from "./DateInput";
 import { useCustomerPaymentStatsHint } from "../utils/useCustomerPaymentStatsHint";
 
@@ -30,10 +32,21 @@ export default function InvoicesNewJobModal({
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
   const { inv } = newJobData;
-  const showNewJobDc = !(invoicesClient?.wave10DirectCostsActive && !invoicesClient?.useDirectContractorCosts && !invoicesClient?.useDirectPassthroughCosts);
-  const newJobDcLabel = invoicesClient?.wave10DirectCostsActive
-    ? (invoicesClient.useDirectContractorCosts && invoicesClient.useDirectPassthroughCosts ? "Direct costs" : invoicesClient.useDirectContractorCosts ? "Contractor costs" : "Pass-through costs")
-    : "Direct costs";
+  const appGlobals = useOptionalAppGlobals();
+  const fullClientRecord = useMemo(() => {
+    const map = appGlobals?.allClientsMap;
+    if (!map || !invoicesClient) return invoicesClient || null;
+    const byName = invoicesClient.clientName ? map[invoicesClient.clientName] : null;
+    const byId = !byName && invoicesClient.clientId
+      ? Object.values(map).find((c) => c?.clientId === invoicesClient.clientId)
+      : null;
+    const base = byName || byId || null;
+    return base ? { ...base, ...invoicesClient } : invoicesClient;
+  }, [appGlobals?.allClientsMap, invoicesClient]);
+  const { showJobDirectCosts: showNewJobDc, jobDirectCostsLabel: newJobDcLabel } = useMemo(
+    () => resolveDirectCostsUiState(fullClientRecord || {}),
+    [fullClientRecord]
+  );
   const invAmountNum = parseFloat(stripCurrency(inv?.amount)) || 0;
 
   const defaultDaysFallback = typeof invoicesClient?.defaultDaysToPay === "number" && !isNaN(invoicesClient.defaultDaysToPay)
@@ -266,7 +279,7 @@ export default function InvoicesNewJobModal({
         projectCode: projectCode.trim(),
         revenue: parseFloat(revenue) || 0,
         revenueManuallyEdited: Boolean(revenueManuallyEdited),
-        directCosts: parseFloat(directCosts) || 0,
+        directCosts: showNewJobDc ? (parseFloat(directCosts) || 0) : 0,
         hasRechargedExpenses: Boolean(hasRechargedExpenses && Math.abs(rechNum) > 0.005),
         rechargedExpenses: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
         ofWhichRechgd: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
@@ -295,7 +308,7 @@ export default function InvoicesNewJobModal({
           ...(invoicesClient?.clientId ? { clientId: invoicesClient.clientId } : {}),
           clientName: invoicesClient?.clientName || invoicesClient?.name || "",
           jobName: jobName.trim(), projectCode: projectCode.trim(),
-          revenue: parseFloat(revenue) || 0, directCosts: parseFloat(directCosts) || 0,
+          revenue: parseFloat(revenue) || 0, directCosts: showNewJobDc ? (parseFloat(directCosts) || 0) : 0,
           rechargedExpenses: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
           vatYesNo, projectType, startDate,
           endDate: isRetainerNoEnd ? "31-Dec-2050" : endDate,
@@ -328,7 +341,7 @@ export default function InvoicesNewJobModal({
         jobName: jobName.trim(),
         projectCode: projectCode.trim(),
         revenue: parseFloat(revenue) || 0,
-        directCosts: parseFloat(directCosts) || 0,
+        directCosts: showNewJobDc ? (parseFloat(directCosts) || 0) : 0,
         rechargedExpenses: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
         ofWhichRechgd: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : "",
         costMonth: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? String(costMonth || "").trim() : "",
@@ -473,7 +486,7 @@ export default function InvoicesNewJobModal({
             </div>
             )}
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: showNewJobDc ? "1fr 1fr" : "1fr", gap: "10px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
               <label style={labelStyle}>VAT?{isAdmin ? " (col AI)" : ""}</label>
               <select style={inputStyle} value={vatYesNo} onChange={e => setVatYesNo(e.target.value)}>
@@ -502,7 +515,7 @@ export default function InvoicesNewJobModal({
               </select>
             </div>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: showNewJobDc ? "1fr 1fr" : "1fr", gap: "10px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
               <label style={labelStyle}>Start date{isAdmin ? " (col AL)" : ""}</label>
               <DateInput style={inputStyle} value={startDate} onChange={e => setStartDate(e.target.value)} />

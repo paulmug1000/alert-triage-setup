@@ -340,7 +340,11 @@ export function applyCoreRowShiftOpsToTabBaseline_(baseTab, opsForTab = []) {
   };
 
   for (const item of opsForTab || []) {
-    const req = item?.req || item;
+    const req = item?.req !== undefined ? item.req : item;
+    if (Number.isInteger(item?.clearStart0) && Number.isInteger(item?.clearEnd0) && item.clearEnd0 > item.clearStart0) {
+      for (let r0 = item.clearStart0; r0 < item.clearEnd0 && r0 < nextVals.length; r0++) nextVals[r0] = [];
+      remapNotes((oldR0) => (oldR0 >= item.clearStart0 && oldR0 < item.clearEnd0 ? -1 : oldR0));
+    }
     if (!req) continue;
     if (req.insertDimension?.range?.dimension === "ROWS") {
       const rng = req.insertDimension.range;
@@ -1045,24 +1049,24 @@ export async function checkAndSyncClientSheetBridge(
               if (!opsByTabForBaseline[op.tabName]) opsByTabForBaseline[op.tabName] = [];
               opsByTabForBaseline[op.tabName].push(normalized.baselineOp);
             }
-            preDiffCoreBatch.push(...normalized.requests);
-            if (normalized.formulaSeedRanges.length > 0) {
+            const seedReqs_ = async (rngs) => {
+              if (!rngs?.length) return [];
               const tmpl = await getPreShiftJobTabTemplates_(op.tabName);
-              for (const rng of normalized.formulaSeedRanges) {
-                preDiffCoreBatch.push(
-                  ...buildCanonicalInsertedRowFormulaRequests_({
-                    tabName: op.tabName,
-                    sheetId: realGid,
-                    startIndex: rng.startIndex,
-                    endIndex: rng.endIndex,
-                    isJobCosting: Boolean(tmpl?.isJobCosting),
-                    isWave10DirectCosts: Boolean(tmpl?.isWave10DirectCosts),
-                    commissionsEnabled: bridgeCommissionsEnabled,
-                    canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
-                    canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
-                  })
-                );
-              }
+              return rngs.flatMap((rng) => buildCanonicalInsertedRowFormulaRequests_({ tabName: op.tabName, sheetId: realGid, startIndex: rng.startIndex, endIndex: rng.endIndex, isJobCosting: Boolean(tmpl?.isJobCosting), isWave10DirectCosts: Boolean(tmpl?.isWave10DirectCosts), commissionsEnabled: bridgeCommissionsEnabled, canonicalBwTemplate: tmpl?.canonicalBwTemplate || null, canonicalDcTemplate: tmpl?.canonicalDcTemplate || null }));
+            };
+            const preReqs = await seedReqs_(normalized.preMoveFormulaSeedRanges);
+            const mvIdx = preReqs.length ? normalized.requests.findIndex((r) => Boolean(r?.moveDimension)) : -1;
+            if (mvIdx >= 0) preDiffCoreBatch.push(...normalized.requests.slice(0, mvIdx), ...preReqs, ...normalized.requests.slice(mvIdx));
+            else preDiffCoreBatch.push(...normalized.requests, ...preReqs);
+            if (normalized.formulaSeedRanges.length > 0) preDiffCoreBatch.push(...(await seedReqs_(normalized.formulaSeedRanges)));
+            const bReq = normalized.baselineOp?.req;
+            const curLast0 = lastPopulatedRow0ByTab[op.tabName] || 0;
+            if (Number.isInteger(normalized.baselineOp?.clearStart0) && normalized.baselineOp.clearEnd0 <= curLast0) {
+              lastPopulatedRow0ByTab[op.tabName] = Math.max(0, curLast0 - (normalized.baselineOp.clearEnd0 - normalized.baselineOp.clearStart0));
+            } else if (bReq?.moveDimension?.source?.dimension === "ROWS") {
+              const { startIndex: ms, endIndex: me } = bReq.moveDimension.source;
+              const md = Number(bReq.moveDimension.destinationIndex ?? 0);
+              if (ms > md && md <= curLast0) lastPopulatedRow0ByTab[op.tabName] = curLast0 + (me - ms);
             }
             preRowCountByTab[op.tabName] = normalized.nextCurRows;
             if (calcTabName && normalized.nextCalcRowCount !== null) {
@@ -1699,33 +1703,19 @@ export async function checkAndSyncClientSheetBridge(
           const postRows = effectiveRowCountByTab[tName] || Math.max(1, Number(props.rowCount || 0));
           const reqMaxRow = maxTargetRowByTab[tName] || 0;
           if (reqMaxRow > postRows) {
-            postShiftExpandBatch.push({
-              insertDimension: { // tail-capacity-append-only
-                range: {
-                  sheetId: props.sheetId,
-                  dimension: "ROWS",
-                  startIndex: postRows,
-                  endIndex: reqMaxRow + 15,
-                },
-                inheritFromBefore: true,
-              },
-            });
+            const added = reqMaxRow + 15 - postRows;
+            const insAt = isFixedPoolJobTab(tName) ? Math.max(1, postRows - 1) : postRows;
+            postShiftExpandBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: props.sheetId, dimension: "ROWS", startIndex: insAt, endIndex: insAt + added }, inheritFromBefore: true } });
+            const calcProps = isFixedPoolJobTab(tName) ? sheetBundle?.sheetPropsByTitle?.[JOB_TAB_TO_CALC_TAB[tName]] : null;
+            if (calcProps && (effectiveRowCountByTab[JOB_TAB_TO_CALC_TAB[tName]] || calcProps.rowCount || 0) < reqMaxRow + 35) {
+              const cRows = Math.max(1, effectiveRowCountByTab[JOB_TAB_TO_CALC_TAB[tName]] || calcProps.rowCount || 0);
+              postShiftExpandBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: calcProps.sheetId, dimension: "ROWS", startIndex: Math.max(1, cRows - 1), endIndex: Math.max(1, cRows - 1) + (reqMaxRow + 35 - cRows) }, inheritFromBefore: true } });
+              effectiveRowCountByTab[JOB_TAB_TO_CALC_TAB[tName]] = reqMaxRow + 35;
+            }
             if (tName === "Confirmed" || tName === "Pipeline") {
               const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
               const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
-              postShiftExpandBatch.push(
-                ...buildCanonicalInsertedRowFormulaRequests_({
-                  tabName: tName,
-                  sheetId: props.sheetId,
-                  startIndex: postRows,
-                  endIndex: reqMaxRow + 15,
-                  isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []),
-                  isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []),
-                  commissionsEnabled: bridgeCommissionsEnabled,
-                  canonicalBwTemplate: tmpl.canonicalBwTemplate,
-                  canonicalDcTemplate: tmpl.canonicalDcTemplate,
-                })
-              );
+              postShiftExpandBatch.push(...buildCanonicalInsertedRowFormulaRequests_({ tabName: tName, sheetId: props.sheetId, startIndex: insAt, endIndex: insAt + added, isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), commissionsEnabled: bridgeCommissionsEnabled, canonicalBwTemplate: tmpl.canonicalBwTemplate, canonicalDcTemplate: tmpl.canonicalDcTemplate }));
             }
             effectiveRowCountByTab[tName] = reqMaxRow + 15;
           }
@@ -2964,33 +2954,18 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
       if (PROTOTYPE_KEYS.has(tName)) continue;
       const reqMaxRow = maxTargetRowByTab[tName] || 0;
       if (props && reqMaxRow > props.rowCount) {
-        structuralBatch.push({
-          insertDimension: { // tail-capacity-append-only
-            range: {
-              sheetId: props.sheetId,
-              dimension: "ROWS",
-              startIndex: props.rowCount,
-              endIndex: reqMaxRow + 15,
-            },
-            inheritFromBefore: true,
-          },
-        });
+        const added = reqMaxRow + 15 - props.rowCount;
+        const insAt = isFixedPoolJobTab(tName) ? Math.max(1, props.rowCount - 1) : props.rowCount;
+        structuralBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: props.sheetId, dimension: "ROWS", startIndex: insAt, endIndex: insAt + added }, inheritFromBefore: true } });
+        const calcProps = isFixedPoolJobTab(tName) ? sheetBundle?.sheetPropsByTitle?.[JOB_TAB_TO_CALC_TAB[tName]] : null;
+        if (calcProps && (calcProps.rowCount || 0) < reqMaxRow + 35) {
+          const cRows = Math.max(1, Number(calcProps.rowCount || 0));
+          structuralBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: calcProps.sheetId, dimension: "ROWS", startIndex: Math.max(1, cRows - 1), endIndex: Math.max(1, cRows - 1) + (reqMaxRow + 35 - cRows) }, inheritFromBefore: true } });
+        }
         if (tName === "Confirmed" || tName === "Pipeline") {
           const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
           const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
-          structuralBatch.push(
-            ...buildCanonicalInsertedRowFormulaRequests_({
-              tabName: tName,
-              sheetId: props.sheetId,
-              startIndex: props.rowCount,
-              endIndex: reqMaxRow + 15,
-              isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []),
-              isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []),
-              commissionsEnabled: pushCommissionsEnabled,
-              canonicalBwTemplate: tmpl.canonicalBwTemplate,
-              canonicalDcTemplate: tmpl.canonicalDcTemplate,
-            })
-          );
+          structuralBatch.push(...buildCanonicalInsertedRowFormulaRequests_({ tabName: tName, sheetId: props.sheetId, startIndex: insAt, endIndex: insAt + added, isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), commissionsEnabled: pushCommissionsEnabled, canonicalBwTemplate: tmpl.canonicalBwTemplate, canonicalDcTemplate: tmpl.canonicalDcTemplate }));
         }
       }
       const reqMaxCol = maxTargetColByTab[tName] || 0;

@@ -22,6 +22,7 @@ export default function JobDualDirectCostsFields({
   onToggleOptOut,
   readOnly = false,
   isSysAdmin = false,
+  pmaMode = false,
 }) {
   const cNum = Number(contractorCosts) || 0;
   const pNum = Number(passthroughCosts) || 0;
@@ -42,7 +43,7 @@ export default function JobDualDirectCostsFields({
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
               <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155" }}>
                 Contractor costs
-                {isSysAdmin ? <span style={{ marginLeft: "6px", fontSize: "10px", color: "#94A3B8" }}>Col K</span> : null}
+                {isSysAdmin && pmaMode ? <span style={{ marginLeft: "6px", fontSize: "10px", color: "#94A3B8" }}>Col K</span> : null}
               </label>
               {Number(jobCostingPct) > 0 && !readOnly && (
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
@@ -72,7 +73,7 @@ export default function JobDualDirectCostsFields({
           <div>
             <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
               Pass-through costs
-              {isSysAdmin ? <span style={{ marginLeft: "6px", fontSize: "10px", color: "#94A3B8" }}>Col Q</span> : null}
+              {isSysAdmin && pmaMode ? <span style={{ marginLeft: "6px", fontSize: "10px", color: "#94A3B8" }}>Col Q</span> : null}
             </label>
             <input
               type="number"

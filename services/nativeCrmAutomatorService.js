@@ -223,12 +223,22 @@ export function findColumnIndexes_(sectionHeaders, columnHeaders, config) {
   return results;
 }
 
-export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ, { textOnly = false } = {}) {
+export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ, { textOnly = false, numericOnly = false } = {}) {
   const v1 = val1 === null || val1 === undefined ? "" : val1;
   const v2 = val2 === null || val2 === undefined ? "" : val2;
   if (v1 === v2) return false;
 
   if (!textOnly) {
+    const parseNum_ = (v) =>
+      typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" && !Number.isNaN(Number(v)) ? Number(v) : NaN;
+    if (numericOnly) {
+      const n1 = parseNum_(v1);
+      const n2 = parseNum_(v2);
+      if (!Number.isNaN(n1) && !Number.isNaN(n2)) {
+        return Math.abs(n1 - n2) > 0.005;
+      }
+    }
+
     const toSafeYmd = (v) => {
       if (v === null || v === undefined || v === "") return null;
       return normalizeDateToYmd_(v, timeZone) || null;
@@ -240,8 +250,8 @@ export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ, { textOnl
     if (ymd1 && ymd2) return ymd1 !== ymd2;
     if (ymd1 || ymd2) return true;
 
-    const n1 = typeof v1 === "number" ? v1 : typeof v1 === "string" && v1.trim() !== "" && !Number.isNaN(Number(v1)) ? Number(v1) : NaN;
-    const n2 = typeof v2 === "number" ? v2 : typeof v2 === "string" && v2.trim() !== "" && !Number.isNaN(Number(v2)) ? Number(v2) : NaN;
+    const n1 = parseNum_(v1);
+    const n2 = parseNum_(v2);
     if (!Number.isNaN(n1) && !Number.isNaN(n2)) {
       return Math.abs(n1 - n2) > 0.005;
     }
@@ -545,7 +555,20 @@ export function getCrmColumnIndices_(headers) {
   let statusIdx = normHeaders.findIndex((h) => /^(?:status|stage|milestone)$/i.test(h));
   if (statusIdx === -1) statusIdx = normHeaders.findIndex((h) => /(?:status|stage|milestone)/i.test(h));
 
-  return { idIdx, clientIdx, jobIdx, valueIdx, statusIdx };
+  let codeIdx = normHeaders.findIndex((h) => /^(?:(?:project|job|deal)\s*)?code$/i.test(h));
+  if (codeIdx === -1) codeIdx = normHeaders.findIndex((h) => /\bcode\b/i.test(h));
+
+  return { idIdx, clientIdx, jobIdx, codeIdx, valueIdx, statusIdx };
+}
+
+export function hasPopulatedCrmRowIdentity_(row, crmColIndices) {
+  if (!Array.isArray(row) || !crmColIndices) return false;
+  const { idIdx = -1, clientIdx = -1, jobIdx = -1, codeIdx = -1 } = crmColIndices;
+  const isPop = (i) => i >= 0 && row[i] !== null && row[i] !== undefined && String(row[i]).trim() !== "";
+  if (clientIdx >= 0 || jobIdx >= 0 || codeIdx >= 0) {
+    return isPop(clientIdx) || isPop(jobIdx) || isPop(codeIdx);
+  }
+  return row.some((_, i) => i !== idIdx && isPop(i));
 }
 
 export function formatLogLikelihood_(val) {

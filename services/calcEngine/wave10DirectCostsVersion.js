@@ -49,9 +49,39 @@ export function normalizeJobCostingPct(rawVal, fallback = 0) {
   return Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
 }
 
+/**
+ * Parses a UI job costing percentage input (e.g. `"125%"`, `"125"`, `125`, `"1"`, `"0.5%"`)
+ * into a stored decimal ratio (`0..10`, rounded to `1e-8`).
+ */
+export function parseJobCostingPctInput(rawVal, fallback = 0) {
+  if (rawVal === undefined || rawVal === null || rawVal === "") return fallback;
+  if (typeof rawVal === "number") {
+    if (!Number.isFinite(rawVal) || rawVal < 0) return fallback;
+    return Math.max(0, Math.min(10, Math.round((rawVal / 100) * 1e8) / 1e8));
+  }
+  const str = String(rawVal).trim();
+  if (!str) return fallback;
+  const parsed = parseAccountingFloat(str, { stripPercent: true, strict: true });
+  if (parsed === null || !Number.isFinite(parsed) || parsed < 0) return fallback;
+  const ratio = str.endsWith("%") ? parsed : parsed / 100;
+  return Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
+}
+
 export function formatJobCostingPctDisplay(rawRatio) {
-  const ratio = normalizeJobCostingPct(rawRatio, 0);
-  const pct = Math.round(ratio * 1e8) / 1e6;
+  if (rawRatio === undefined || rawRatio === null || rawRatio === "") return "0%";
+  let ratio;
+  if (typeof rawRatio === "number") {
+    if (!Number.isFinite(rawRatio) || rawRatio < 0) return "0%";
+    ratio = rawRatio;
+  } else {
+    const str = String(rawRatio).trim();
+    if (!str) return "0%";
+    const parsed = parseAccountingFloat(str, { stripPercent: true, strict: true });
+    if (parsed === null || !Number.isFinite(parsed) || parsed < 0) return "0%";
+    ratio = parsed;
+  }
+  const clamped = Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
+  const pct = Math.round(clamped * 1e8) / 1e6;
   return `${pct}%`;
 }
 
@@ -75,18 +105,30 @@ export function isWave10DirectCostsV2Active(tenantKeyInfoOrMeta) {
   if (tplVer && WAVE10_OR_NEWER_TEMPLATE_RE.test(tplVer)) {
     return true;
   }
+  if (tplVer && /^v[1-9]\./i.test(tplVer)) {
+    return false;
+  }
 
-  const hasExplicitFlags =
-    tenantKeyInfoOrMeta.use_direct_contractor_costs !== undefined ||
-    tenantKeyInfoOrMeta.use_direct_passthrough_costs !== undefined ||
+  const hasExplicitCamelFlags =
     tenantKeyInfoOrMeta.useDirectContractorCosts !== undefined ||
     tenantKeyInfoOrMeta.useDirectPassthroughCosts !== undefined ||
-    extra.use_direct_contractor_costs !== undefined ||
-    extra.use_direct_passthrough_costs !== undefined ||
+    tenantKeyInfoOrMeta.jobCostingPct !== undefined ||
     extra.useDirectContractorCosts !== undefined ||
-    extra.useDirectPassthroughCosts !== undefined;
+    extra.useDirectPassthroughCosts !== undefined ||
+    extra.jobCostingPct !== undefined;
 
-  if (hasExplicitFlags) {
+  if (hasExplicitCamelFlags) {
+    return true;
+  }
+
+  const rawContr = tenantKeyInfoOrMeta.use_direct_contractor_costs ?? extra.use_direct_contractor_costs;
+  const rawPt = tenantKeyInfoOrMeta.use_direct_passthrough_costs ?? extra.use_direct_passthrough_costs;
+  const rawPct = tenantKeyInfoOrMeta.job_costing_pct ?? extra.job_costing_pct;
+  if (
+    normalizeYesNoFlag(rawContr, "No") === "Yes" ||
+    normalizeYesNoFlag(rawPt, "No") === "Yes" ||
+    normalizeJobCostingPct(rawPct, 0) > 0
+  ) {
     return true;
   }
 

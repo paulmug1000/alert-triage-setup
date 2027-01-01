@@ -184,7 +184,7 @@ test("Cat126.2 (Issues 2 & 3): relinkCommissionsForJobTransition and propagateCo
           job_id: oldJobId,
           scheduled_ym: "2026-04",
           effective_amount: 500,
-          status: "forecast",
+          status: "scheduled",
         },
       ],
     },

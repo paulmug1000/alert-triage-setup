@@ -1596,7 +1596,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             <select
                                               value={currentChoice}
                                               onChange={(e) => setSelectedClassifications(prev => ({ ...prev, [alert.alertKey]: e.target.value }))}
-                                              disabled={isApplying}
+                                              disabled={isApplying || Boolean(currentUser?.isReadOnly)}
                                               style={{
                                                 padding: "6px 10px",
                                                 fontSize: "var(--pma-text-sm, 12px)",
@@ -1620,7 +1620,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             <button
                                               className="triage-btn"
                                               onClick={() => handleApplyPLClassification(alert)}
-                                              disabled={isApplying}
+                                              disabled={isApplying || Boolean(currentUser?.isReadOnly)}
                                               style={{
                                                 background: "#7c3aed",
                                                 color: "#fff",

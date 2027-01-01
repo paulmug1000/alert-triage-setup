@@ -90,19 +90,27 @@ export function scanDiscardedDeferredCommitResult(sf, relPath) {
   /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
   const violations = [];
   const hasResultObjectReturn = (fnNode) => {
+    const isResultObjLiteral = (expr) => {
+      let cur = expr;
+      while (cur && ts.isParenthesizedExpression(cur)) cur = cur.expression;
+      if (!cur || !ts.isObjectLiteralExpression(cur)) return false;
+      for (const prop of cur.properties) {
+        const name = prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : "";
+        if (name === "success" || name === "error" || name === "statusCode") return true;
+      }
+      return false;
+    };
+    if (fnNode.body && !ts.isBlock(fnNode.body)) {
+      return isResultObjLiteral(fnNode.body);
+    }
     let found = false;
     const visitFn = (n) => {
       if (found) return;
       // Do not descend into nested functions inside the callback
       if (n !== fnNode && (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n))) return;
-      if (ts.isReturnStatement(n) && n.expression && ts.isObjectLiteralExpression(n.expression)) {
-        for (const prop of n.expression.properties) {
-          const name = prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : "";
-          if (name === "success" || name === "error" || name === "statusCode") {
-            found = true;
-            return;
-          }
-        }
+      if (ts.isReturnStatement(n) && n.expression && isResultObjLiteral(n.expression)) {
+        found = true;
+        return;
       }
       ts.forEachChild(n, visitFn);
     };
@@ -510,16 +518,17 @@ export function buildSweepGuardRatchetBaseline(appRoot) {
 const RAW_CELLS_OVER_TYPED_RE =
   /(?:hasRaw|rawCells\.length)\s*\?\s*\(?\s*rawCells\[\d+\][^:\n]*:\s*\(?\s*(?:inv|exp|invSlot|expSlot)\??\.(?:amount|status|invoice_ref|send_date|days_to_pay|of_which_recharged|cost_month|description|vat_applicable|received_date|external_app_id)\b|(?:rawCells\[\d+\]|raw_cells\??\.\[\d+\])\s*\?\?\s*(?:inv|exp|invSlot|expSlot|[A-Za-z_]\w*)\??\.(?:amount|status|invoice_ref|send_date|days_to_pay|of_which_recharged|cost_month|description|vat_applicable|received_date|external_app_id)\b/;
 
-const ALLOWED_TAIL_START_INDEX_RE = /^(?:curRows|currentMaxRows|sheetRowCount|postRows|props\.rowCount|calcTabMeta\.rowCount|calcCurRows|Math\.max\(\s*1\s*,\s*Number\(calcTabMeta\.rowCount)/;
+const ALLOWED_TAIL_START_INDEX_RE = /^(?:curRows|currentMaxRows|sheetRowCount|postRows|props\.rowCount|calcTabMeta\.rowCount|calcCurRows|safeCurRows\s*-\s*1|Math\.max\(\s*1\s*,\s*(?:safeCurRows\s*-\s*1|Number\(calcTabMeta\.rowCount\)\s*-\s*1)\s*\))$/;
 
 /**
  * Flags mid-sheet `insertDimension` or `deleteDimension` calls on ROWS inside
- * `services/` so pre-allocated job tabs (`Confirmed` = 5,002, `Pipeline` = 1,000)
- * strictly obey the `moveDimension`-only blank row pool invariant (`v3.243`).
+ * `services/` or `pages/api/` so pre-allocated job tabs (`Confirmed` = 5,002,
+ * `Pipeline` = 1,000) strictly obey the `moveDimension`-only blank row pool
+ * invariant (`v3.243`).
  */
 export function scanForbiddenMidSheetInsertDeleteDimension(sf, src, relPath) {
   const out = [];
-  if (!sf || !relPath.startsWith("services/")) return out;
+  if (!sf || (!relPath.startsWith("services/") && !relPath.startsWith("pages/api/"))) return out;
   const srcLines = String(src || "").split(/\r?\n/);
 
   const getObjProp = (objLit, propName) => {
@@ -649,7 +658,7 @@ export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCac
         relPath.endsWith("Modal.jsx") &&
         src.includes("resolve_proactive_alert");
       const needsDimensionAst =
-        relPath.startsWith("services/") &&
+        (relPath.startsWith("services/") || relPath.startsWith("pages/api/")) &&
         (src.includes("insertDimension") || src.includes("deleteDimension"));
       if (needsDateInputAst || needsPagedAst || needsDeferredCommitAst || needsRecalcLoopAst || needsModalResolveFetchAst || needsDimensionAst) {
         const sf = getOrParseAst(absPath, src, astCache);

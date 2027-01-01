@@ -103,14 +103,16 @@ function buildTailCapacityRequests_({
 }) {
   const requests = [];
   let nextCalcRowCount = calcTabMeta?.rowCount ?? null;
-  if (neededRows > curRows) {
+  const addedRows = neededRows - curRows;
+  if (addedRows > 0) {
+    const insAt = Math.max(1, curRows - 1);
     requests.push({
       insertDimension: { // tail-capacity-append-only
         range: {
           sheetId: realGid,
           dimension: "ROWS",
-          startIndex: curRows,
-          endIndex: neededRows,
+          startIndex: insAt,
+          endIndex: insAt + addedRows,
         },
         inheritFromBefore: true,
       },
@@ -123,13 +125,16 @@ function buildTailCapacityRequests_({
     calcTabMeta.sheetId !== undefined &&
     Number(calcTabMeta.rowCount || 0) < desiredCalcRows
   ) {
+    const calcCurRows = Math.max(1, Number(calcTabMeta.rowCount || 0));
+    const calcAdded = desiredCalcRows - calcCurRows;
+    const calcInsAt = Math.max(1, calcCurRows - 1);
     requests.push({
       insertDimension: { // tail-capacity-append-only
         range: {
           sheetId: calcTabMeta.sheetId,
           dimension: "ROWS",
-          startIndex: Math.max(1, Number(calcTabMeta.rowCount || 0)),
-          endIndex: desiredCalcRows,
+          startIndex: calcInsAt,
+          endIndex: calcInsAt + calcAdded,
         },
         inheritFromBefore: true,
       },
@@ -166,6 +171,7 @@ export function normalizeJobTabStructuralOpForPool({
   const safeLastPop0 = Math.max(0, Math.trunc(Number(lastPopulatedRow0) || 0));
   const baseResult = {
     requests: [rewrittenReq],
+    preMoveFormulaSeedRanges: [],
     formulaSeedRanges: [],
     baselineOp: op,
     nextCurRows: safeCurRows,
@@ -188,6 +194,7 @@ export function normalizeJobTabStructuralOpForPool({
     if (count <= 0) {
       return {
         requests: [],
+        preMoveFormulaSeedRanges: [],
         formulaSeedRanges: [],
         baselineOp: null,
         nextCurRows: safeCurRows,
@@ -204,9 +211,11 @@ export function normalizeJobTabStructuralOpForPool({
         neededRows: targetRows,
         calcTabMeta,
       });
+      const tailInsAt = Math.max(1, safeCurRows - 1);
       return {
         requests,
-        formulaSeedRanges: [{ startIndex: safeCurRows, endIndex: targetRows }],
+        preMoveFormulaSeedRanges: targetRows > safeCurRows ? [{ startIndex: tailInsAt, endIndex: tailInsAt + (targetRows - safeCurRows) }] : [],
+        formulaSeedRanges: [],
         baselineOp: op,
         nextCurRows: targetRows,
         nextCalcRowCount,
@@ -221,6 +230,7 @@ export function normalizeJobTabStructuralOpForPool({
     const srcStart0 = effectiveRows - 1 - count;
     const srcEnd0 = effectiveRows - 1;
     const requests = [];
+    const preMoveFormulaSeedRanges = [];
     const formulaSeedRanges = [];
     let nextCalcRowCount = calcTabMeta?.rowCount ?? null;
 
@@ -234,7 +244,8 @@ export function normalizeJobTabStructuralOpForPool({
       requests.push(...cap.requests);
       nextCalcRowCount = cap.nextCalcRowCount;
       if (effectiveRows > safeCurRows) {
-        formulaSeedRanges.push({ startIndex: safeCurRows, endIndex: effectiveRows });
+        const tailInsAt = Math.max(1, safeCurRows - 1);
+        preMoveFormulaSeedRanges.push({ startIndex: tailInsAt, endIndex: tailInsAt + (effectiveRows - safeCurRows) });
       }
     }
 
@@ -266,6 +277,7 @@ export function normalizeJobTabStructuralOpForPool({
 
     return {
       requests,
+      preMoveFormulaSeedRanges,
       formulaSeedRanges,
       baselineOp: { ...op, req: moveReq },
       nextCurRows: effectiveRows,
@@ -282,6 +294,7 @@ export function normalizeJobTabStructuralOpForPool({
     if (count <= 0) {
       return {
         requests: [],
+        preMoveFormulaSeedRanges: [],
         formulaSeedRanges: [],
         baselineOp: null,
         nextCurRows: safeCurRows,
@@ -302,6 +315,7 @@ export function normalizeJobTabStructuralOpForPool({
 
     const neededMax = Math.max(srcEnd0, dest0);
     const requests = [];
+    const preMoveFormulaSeedRanges = [];
     const formulaSeedRanges = [];
     let effectiveRows = safeCurRows;
     let nextCalcRowCount = calcTabMeta?.rowCount ?? null;
@@ -316,7 +330,8 @@ export function normalizeJobTabStructuralOpForPool({
       });
       requests.push(...cap.requests);
       nextCalcRowCount = cap.nextCalcRowCount;
-      formulaSeedRanges.push({ startIndex: safeCurRows, endIndex: targetRows });
+      const tailInsAt = Math.max(1, safeCurRows - 1);
+      preMoveFormulaSeedRanges.push({ startIndex: tailInsAt, endIndex: tailInsAt + (targetRows - safeCurRows) });
       effectiveRows = targetRows;
     }
 
@@ -367,6 +382,7 @@ export function normalizeJobTabStructuralOpForPool({
 
     return {
       requests,
+      preMoveFormulaSeedRanges,
       formulaSeedRanges,
       baselineOp: { ...op, req: remappedMoveReq },
       nextCurRows: effectiveRows,
@@ -378,10 +394,12 @@ export function normalizeJobTabStructuralOpForPool({
   if (delRange?.dimension === "ROWS") {
     const delStart = Math.max(0, Math.trunc(Number(delRange.startIndex ?? 0)));
     const delEnd = Math.max(delStart, Math.trunc(Number(delRange.endIndex ?? delStart + 1)));
-    const count = delEnd - delStart;
+    const clampedEnd = safeCurRows > 1 ? Math.min(delEnd, safeCurRows - 1) : delEnd;
+    const count = clampedEnd - delStart;
     if (count <= 0) {
       return {
         requests: [],
+        preMoveFormulaSeedRanges: [],
         formulaSeedRanges: [],
         baselineOp: null,
         nextCurRows: safeCurRows,
@@ -389,25 +407,15 @@ export function normalizeJobTabStructuralOpForPool({
       };
     }
 
-    const dest0 = Math.max(delEnd + 1, safeCurRows > 0 ? safeCurRows - 1 : delEnd + 1);
-    const moveReq = {
-      moveDimension: {
-        source: {
-          sheetId: realGid,
-          dimension: "ROWS",
-          startIndex: delStart,
-          endIndex: delEnd,
-        },
-        destinationIndex: dest0,
-      },
-    };
+    const canMoveToPool = safeCurRows > 1 && clampedEnd < safeCurRows - 1;
+    /** @type {any[]} */
     const requests = [
       {
         repeatCell: {
           range: {
             sheetId: realGid,
             startRowIndex: delStart,
-            endRowIndex: delEnd,
+            endRowIndex: clampedEnd,
           },
           cell: { userEnteredValue: {}, note: "" },
           fields: "userEnteredValue,note",
@@ -419,19 +427,44 @@ export function normalizeJobTabStructuralOpForPool({
             sheetId: realGid,
             dimension: "ROWS",
             startIndex: delStart,
-            endIndex: delEnd,
+            endIndex: clampedEnd,
           },
           properties: { hiddenByUser: false },
           fields: "hiddenByUser",
         },
       },
-      moveReq,
     ];
+
+    if (!canMoveToPool) {
+      return {
+        requests,
+        preMoveFormulaSeedRanges: [],
+        formulaSeedRanges: [{ startIndex: delStart, endIndex: clampedEnd }],
+        baselineOp: { ...op, req: null, clearStart0: delStart, clearEnd0: clampedEnd },
+        nextCurRows: safeCurRows,
+        nextCalcRowCount: calcTabMeta?.rowCount ?? null,
+      };
+    }
+
+    const dest0 = safeCurRows - 1;
+    const moveReq = {
+      moveDimension: {
+        source: {
+          sheetId: realGid,
+          dimension: "ROWS",
+          startIndex: delStart,
+          endIndex: clampedEnd,
+        },
+        destinationIndex: dest0,
+      },
+    };
+    requests.push(moveReq);
 
     return {
       requests,
-      formulaSeedRanges: [],
-      baselineOp: { ...op, req: moveReq },
+      preMoveFormulaSeedRanges: [],
+      formulaSeedRanges: [{ startIndex: Math.max(1, dest0 - count), endIndex: dest0 }],
+      baselineOp: { ...op, req: moveReq, clearStart0: delStart, clearEnd0: clampedEnd },
       nextCurRows: safeCurRows,
       nextCalcRowCount: calcTabMeta?.rowCount ?? null,
     };

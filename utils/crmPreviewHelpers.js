@@ -159,6 +159,31 @@ export function formatExcelOrStringDate(raw) {
 }
 
 /**
+ * Extracts Wave 10 mapped direct contractor and pass-through cost strings
+ * from a raw positional CRM row without altering `transformCrmRows` positional indices.
+ */
+export function extractMappedCrmDirectCostValues(rawRow = [], fieldMappings = [], headerIndexMap = null) {
+  if (!Array.isArray(rawRow) || !Array.isArray(fieldMappings)) {
+    return { directContractorCosts: "", directPassthroughCosts: "" };
+  }
+  const readByKey = (fieldKey) => {
+    const mapping = fieldMappings.find((m) => m?.key === fieldKey);
+    const fieldHeader = mapping?.crmField ? String(mapping.crmField).trim().toLowerCase() : "";
+    if (!fieldHeader || !headerIndexMap) return "";
+    const idx = headerIndexMap instanceof Map
+      ? headerIndexMap.get(fieldHeader)
+      : headerIndexMap[fieldHeader];
+    if (idx === undefined || idx === -1) return "";
+    const val = rawRow[idx];
+    return val !== undefined && val !== null ? String(val).trim() : "";
+  };
+  return {
+    directContractorCosts: readByKey("directContractorCosts"),
+    directPassthroughCosts: readByKey("directPassthroughCosts"),
+  };
+}
+
+/**
  * Transforms raw positional CRM rows into mapped, confirmed, and pipeline preview arrays.
  */
 export function transformCrmRows({

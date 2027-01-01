@@ -577,29 +577,35 @@ export async function resolveSupabaseSheetContext({
     );
   };
 
+  const isVirtualId_ = (v) => /^sb-(?:client|master|recon)-/i.test(v);
   const trimmedClientId = asCleanString(clientId);
-  if (trimmedClientId && UUID_REGEX_CTX.test(trimmedClientId)) {
+  let resolvedEntry = null;
+  if (trimmedClientId && !isVirtualId_(trimmedClientId)) {
     const matchedById = _sheetContextCache.byClientId?.get(trimmedClientId.toLowerCase());
-    if (matchedById) {
-      return hasValidClientNameClaim_(matchedById) ? matchedById : null;
-    }
+    if (!matchedById || !hasValidClientNameClaim_(matchedById)) return null;
+    resolvedEntry = matchedById;
   }
-  const effectiveSpreadsheetId = asCleanString(spreadsheetId) || asCleanString(clientSheetId) || asCleanString(masterSheetId) || asCleanString(reconSheetId);
-  if (effectiveSpreadsheetId) {
-    const trimmedSp = effectiveSpreadsheetId;
-    if (trimmedSp) {
-      if (UUID_REGEX_CTX.test(trimmedSp)) {
-        const matchedById = _sheetContextCache.byClientId?.get(trimmedSp.toLowerCase());
-        if (matchedById) {
-          return hasValidClientNameClaim_(matchedById) ? matchedById : null;
-        }
-      }
+  const sheetIdCandidates = [spreadsheetId, clientSheetId, masterSheetId, reconSheetId]
+    .map((v) => asCleanString(v))
+    .filter((v) => v && !isVirtualId_(v));
+  for (const trimmedSp of sheetIdCandidates) {
+    let matched = null;
+    if (UUID_REGEX_CTX.test(trimmedSp)) {
+      matched = _sheetContextCache.byClientId?.get(trimmedSp.toLowerCase()) || null;
+    } else {
       const cleanId = extractSheetIdFromUrl(trimmedSp) || trimmedSp;
-      const matched = _sheetContextCache.bySheetId.get(cleanId);
-      if (matched) {
-        return hasValidClientNameClaim_(matched) ? matched : null;
-      }
+      matched = _sheetContextCache.bySheetId.get(cleanId) || null;
     }
+    if (!matched || !hasValidClientNameClaim_(matched)) return null;
+    if (resolvedEntry && matched.clientId !== resolvedEntry.clientId) return null;
+    if (!resolvedEntry) resolvedEntry = matched;
+  }
+  if (resolvedEntry) return resolvedEntry;
+  const fallbackSheetId = asCleanString(spreadsheetId) || asCleanString(clientSheetId) || asCleanString(masterSheetId) || asCleanString(reconSheetId);
+  if (fallbackSheetId) {
+    const cleanId = extractSheetIdFromUrl(fallbackSheetId) || fallbackSheetId;
+    const matched = _sheetContextCache.bySheetId.get(cleanId);
+    if (matched) return hasValidClientNameClaim_(matched) ? matched : null;
   }
   const cleanName = asCleanString(clientName).toLowerCase();
   if (cleanName) {

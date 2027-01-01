@@ -434,6 +434,7 @@ export function parseMoney(val, customThousandsSep) {
   if (typeof val === "number") return isNaN(val) ? 0 : val;
   if (!val && val !== 0) return 0;
   const rawStr = String(val).trim();
+  if (rawStr.startsWith("=")) return 0;
   if (!rawStr || rawStr === "—" || rawStr === "–" || rawStr === "-") return 0;
 
   const isNeg = rawStr.includes("-") || (rawStr.startsWith("(") && rawStr.endsWith(")"));

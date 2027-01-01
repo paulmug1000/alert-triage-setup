@@ -1,5 +1,5 @@
 import React from "react";
-import { useModalEscape } from "../../../hooks/useModalEscape";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../../../services/deepDiveHelper";
 
 function formatMoney(val, currencySymbol = "£", thousandsSeparator = ",") {
@@ -22,7 +22,7 @@ export default function ClosedMonthDateChangeModal({
     () => {
       if (!isSaving) onCancel?.();
     },
-    { isSaving, label: "closed-month date change dialog" }
+    { priority: MODAL_ESCAPE_PRIORITY.CONFIRM, isSaving, label: "closed-month date change dialog" }
   );
 
   if (!prompt) return null;
@@ -117,8 +117,8 @@ export default function ClosedMonthDateChangeModal({
                   >
                     <span style={{ fontWeight: 600, color: "#0f172a" }}>{m.label || m.periodYm}</span>
                     <span>
-                      Previous: {formatMoney(m.prevRevenue, currencySymbol)} · Even spread:{" "}
-                      {formatMoney(m.evenRevenue, currencySymbol)}
+                      Previous: {formatMoney(m.prevRevenue, currencySymbol, thousandsSeparator)} · Even spread:{" "}
+                      {formatMoney(m.evenRevenue, currencySymbol, thousandsSeparator)}
                     </span>
                   </div>
                 ))}
@@ -165,12 +165,12 @@ export default function ClosedMonthDateChangeModal({
                 </span>
               </div>
               <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, color: "#475569" }}>
-                Spreads {formatMoney(impact.totalRevenue, currencySymbol)} revenue
+                Spreads {formatMoney(impact.totalRevenue, currencySymbol, thousandsSeparator)} revenue
                 {Number(impact.totalDirectCosts) > 0
-                  ? ` and ${formatMoney(impact.totalDirectCosts, currencySymbol)} direct costs`
+                  ? ` and ${formatMoney(impact.totalDirectCosts, currencySymbol, thousandsSeparator)} direct costs`
                   : ""}{" "}
                 evenly across all {impact.totalMonthsCount || evenAll.totalMonthsCount || 0} months (approx.{" "}
-                {formatMoney(evenAll.monthlyRevenue, currencySymbol)}/month), updating closed and open months alike.
+                {formatMoney(evenAll.monthlyRevenue, currencySymbol, thousandsSeparator)}/month), updating closed and open months alike.
               </div>
             </div>
           </label>

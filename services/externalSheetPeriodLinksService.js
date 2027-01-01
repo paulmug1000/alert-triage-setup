@@ -30,7 +30,7 @@ import { invalidateClientRelationalFinancialsCache } from "./relationalFinancial
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import { assertExternalCrmSpreadsheet, hasForbiddenInternalPulseTabs } from "./googleSheetService.js";
-import { isCrmDeal } from "../utils/helpers.js";
+import { isCrmDeal, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { formatYmShortLabel } from "../utils/retainerLifecycleEngine.js";
 import {
   buildQuotedA1Range,
@@ -185,11 +185,12 @@ export async function linkRetainerPeriodFieldToExternalSheet({
     throw Object.assign(new Error("External sheet linking is disabled on fields synced with your CRM."), { statusCode: 400 });
   }
 
+  const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const preview = await previewExternalSheetCell({
     spreadsheetUrl,
     sheetName,
     cellRef,
-    isSysAdmin: true,
+    isSysAdmin,
     sheets: sheetsApi,
   });
   if (!preview.ok) {
@@ -666,7 +667,7 @@ export async function syncAllExternalSheetPeriodLinks({
       }
     } catch (periodErr) {
       errors++;
-      const errMsg = periodErr?.message || String(periodErr);
+      const errMsg = sanitizeSpreadsheetTerms(periodErr?.message || String(periodErr));
       const errLinks = { ...prevLinks };
       const targetFields = pendingOkFields.length > 0
         ? pendingOkFields.filter((i) => i.willWrite).map((i) => i.fType)

@@ -1414,7 +1414,8 @@ export async function buildPortalKeyDataPayload({
     const weightedPipeRev = pipelineJobs.reduce((acc, j) => acc + (Number(j?.weightedRevenue) || 0), 0);
     const jobsWave10Tki = jobsCrmTki || preloadedRelBundle?.tenantKeyInfo || null;
     const jobsDcCfg = resolveDirectCostsSettings(jobsWave10Tki);
-    const jobsWave10Meta = { isDualDirectCostsV2: isWave10DirectCostsV2Active(jobsWave10Tki), useDirectContractorCosts: jobsDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: jobsDcCfg.useDirectPassthroughCosts, jobCostingPct: jobsDcCfg.jobCostingPct, revenueOrIncomeMode: String(jobsWave10Tki?.revenue_or_income_mode || mode || "Revenue").trim().toLowerCase() === "income" ? "Income" : "Revenue" };
+    const jobsIsV10 = isWave10DirectCostsV2Active(jobsWave10Tki);
+    const jobsWave10Meta = { isDualDirectCostsV2: jobsIsV10, wave10DirectCostsActive: jobsIsV10, useDirectContractorCosts: jobsDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: jobsDcCfg.useDirectPassthroughCosts, jobCostingPct: jobsDcCfg.jobCostingPct, revenueOrIncomeMode: String(jobsWave10Tki?.revenue_or_income_mode || mode || "Revenue").trim().toLowerCase() === "income" ? "Income" : "Revenue", customisation: { wave10DirectCostsActive: jobsIsV10, useDirectContractorCosts: jobsDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: jobsDcCfg.useDirectPassthroughCosts, jobCostingPct: jobsDcCfg.jobCostingPct } };
 
     return {
       _jobsOnlyV: 1,
@@ -1491,6 +1492,7 @@ export async function buildPortalKeyDataPayload({
         invoiceNumberFormatting: String(jobsAutoCfg.invoiceNumberFormatting || "Full").trim() || "Full",
         isJobCosting,
         jobCostingStyle,
+        ...jobsWave10Meta,
         standardChargeOutRate,
         contractorDayRate,
         commissionsEnabled: jobsCommEnabled,
@@ -3088,7 +3090,8 @@ export async function buildPortalKeyDataPayload({
 
   const fullWave10Tki = preloadedKiCtx?.tki || portalSalTki || null;
   const fullDcCfg = resolveDirectCostsSettings(fullWave10Tki);
-  const fullWave10Meta = { isDualDirectCostsV2: isWave10DirectCostsV2Active(fullWave10Tki), useDirectContractorCosts: fullDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: fullDcCfg.useDirectPassthroughCosts, jobCostingPct: fullDcCfg.jobCostingPct, revenueOrIncomeMode: String(fullWave10Tki?.revenue_or_income_mode || mode || "Revenue").trim().toLowerCase() === "income" ? "Income" : "Revenue" };
+  const fullIsV10 = isWave10DirectCostsV2Active(fullWave10Tki);
+  const fullWave10Meta = { isDualDirectCostsV2: fullIsV10, wave10DirectCostsActive: fullIsV10, useDirectContractorCosts: fullDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: fullDcCfg.useDirectPassthroughCosts, jobCostingPct: fullDcCfg.jobCostingPct, revenueOrIncomeMode: String(fullWave10Tki?.revenue_or_income_mode || mode || "Revenue").trim().toLowerCase() === "income" ? "Income" : "Revenue", customisation: { wave10DirectCostsActive: fullIsV10, useDirectContractorCosts: fullDcCfg.useDirectContractorCosts, useDirectPassthroughCosts: fullDcCfg.useDirectPassthroughCosts, jobCostingPct: fullDcCfg.jobCostingPct } };
 
   const keyDataPayload = /** @type {Record<string, any>} */ ({
     _horizonV: 3,
@@ -3242,6 +3245,7 @@ export async function buildPortalKeyDataPayload({
         String((preloadedKiCtx?.tki || portalSalTki)?.automation_config?.invoiceNumberFormatting || "Full").trim() || "Full",
       isJobCosting,
       jobCostingStyle,
+      ...fullWave10Meta,
       standardChargeOutRate,
       contractorDayRate,
       commissionsEnabled,

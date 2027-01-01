@@ -64,13 +64,24 @@ function renderDiffToken(mid, variant) {
         whiteSpace: "pre-wrap",
       }}
     >
-      {mid.replace(/ /g, "␣")}
+      {mid.replace(/^ +| +$/g, (m) => "␣".repeat(m.length))}
     </span>
   );
 }
 
-export function renderHighlightedFieldDiffPair(crmText, pulseText) {
+const INLINE_DIFF_TEXT_FIELDS = new Set([
+  "Client name",
+  "Job name",
+  "Product line",
+  "Lead source",
+  "Project / retainer",
+]);
+
+export function renderHighlightedFieldDiffPair(crmText, pulseText, fieldName = "") {
   if (shouldSkipInlineDiff(crmText) || shouldSkipInlineDiff(pulseText) || crmText === pulseText) {
+    return { crmNode: crmText, pulseNode: pulseText };
+  }
+  if (fieldName && !INLINE_DIFF_TEXT_FIELDS.has(String(fieldName))) {
     return { crmNode: crmText, pulseNode: pulseText };
   }
   const seg = computeInlineStringDiffSegments(crmText, pulseText);

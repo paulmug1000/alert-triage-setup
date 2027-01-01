@@ -41,7 +41,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { normalizeJobCostingPct } from "../../services/calcEngine/wave10DirectCostsVersion.js";
+import {
+  formatJobCostingPctDisplay,
+  normalizeJobCostingPct,
+} from "../../services/calcEngine/wave10DirectCostsVersion.js";
 import { createBoundedSupabaseFetch_ } from "../../services/supabaseClient.js?real";
 import { rewriteRowFormulasToTargetRow } from "../../utils/helpersJobsAndAlerts.js";
 import {
@@ -74,6 +77,10 @@ test("Cat272.1 — Bug #1: normalizeJobCostingPct does not double-divide percent
   assert.equal(normalizeJobCostingPct("0.72727273"), 0.72727273);
   assert.equal(normalizeJobCostingPct("0%"), 0);
   assert.equal(normalizeJobCostingPct("0"), 0);
+  for (const pctStr of ["0.5%", "1%", "125%"]) {
+    const ratio = normalizeJobCostingPct(pctStr);
+    assert.equal(formatJobCostingPctDisplay(ratio), pctStr, `Round-trip failed for ${pctStr}`);
+  }
 });
 
 test("Cat272.2 — Bug #2: commit_recalc_core_outputs_tx 57014 skips retry & fleet defers Step 1 recalc", async () => {
@@ -186,7 +193,7 @@ test("Cat272.5 — Bug #5: rewriteRowFormulasToTargetRow supports isWave10V2 and
 
   const outParent = rewriteRowFormulasToTargetRow(srcRow, 10, 42, "Confirmed", true, true, { isWave10V2: true });
   assert.equal(outParent[12], "");
-  assert.equal(outParent[13], '=IF(OR(AG42="",KeyInfo!$D$12=0),"",AG42*KeyInfo!$D$12)');
+  assert.equal(outParent[13], '=IF(OR(AG42="",KeyInfo!$D$12=0),"",MAX(0,AG42-MAX(0,N(Q42)))*KeyInfo!$D$12)');
   assert.equal(outParent[14], '=IF(AND(N42="",K42=""),"",N(N42)-N(K42))');
   assert.equal(outParent[33], '=IF(N(K42)+N(Q42)=0,"",N(K42)+N(Q42))');
   assert.ok(!outParent.some((cell) => String(cell).includes("$D$13")), "Wave 10 rewrite must never emit legacy KeyInfo!$D$13");

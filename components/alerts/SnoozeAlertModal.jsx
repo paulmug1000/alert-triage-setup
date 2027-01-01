@@ -92,8 +92,10 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const isEditingExisting = Boolean(snoozeModalEditMeta?.fingerprintHash);
   const isInfo = !taskModalIsProactive && !!(taskModalIsInfo || (taskModalAlert && (taskModalAlert.isNoAction || taskModalAlert.noAction || (!taskModalAlert.sheetName && taskModalAlert.flagType))));
 
-  const applyPreset = (presetKey) => {
-    const iso = computeSnoozePresetIso(presetKey);
+  const applyPreset = (presetOrKey) => {
+    const iso = typeof presetOrKey === "string"
+      ? computeSnoozePresetIso(presetOrKey)
+      : (presetOrKey?.iso || computeSnoozePresetIso(presetOrKey?.key));
     if (iso) {
       setTaskModalSnoozeDate(iso.slice(0, 10));
       setTaskModalSnoozeTime("07:00");
@@ -489,7 +491,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
                 type="button"
                 className="triage-btn"
                 disabled={isReadOnly || taskModalSubmitting}
-                onClick={() => applyPreset(p.key)}
+                onClick={() => applyPreset(p)}
                 style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "5px 10px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", fontWeight: "600", cursor: isReadOnly ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.6 : 1 }}
               >
                 {p.label}

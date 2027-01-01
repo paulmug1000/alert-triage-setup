@@ -393,11 +393,12 @@ export function normalizeNewClientDefaultsProfile(
     getOwn_(srcMain, "useDirectContractorCosts"),
     fbMain.useDirectContractorCosts || "No"
   );
-  const useDirectContractorCosts = jobCostingPct > 0 ? "Yes" : rawUseContr;
-  const useDirectPassthroughCosts = pickYesNo_(
+  const useDirectContractorCosts = Number(jobCostingPct) > 0 ? "Yes" : rawUseContr;
+  const rawUsePt = pickYesNo_(
     getOwn_(srcMain, "useDirectPassthroughCosts"),
     fbMain.useDirectPassthroughCosts || "No"
   );
+  const useDirectPassthroughCosts = revenueOrIncomeMode === "Income" ? "Yes" : rawUsePt;
 
   const main = {
     fyCount: parseClampedNumber_(getOwn_(srcMain, "fyCount"), {

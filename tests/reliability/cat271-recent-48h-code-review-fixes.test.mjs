@@ -56,7 +56,7 @@ import {
 import { computeRetainerMoveInvoicePreviewDirect } from "../../services/retainerMoveInvoiceService.js";
 import { consolidateLegacyVariableRetainerInPlaceImpl } from "../../services/unifiedRetainerConsolidationHelper.js";
 
-test("Cat271.1 — resolveSupabaseSheetContext rejects non-string arrays and mismatched tenant bindings", async () => {
+test("Cat271.1 — resolveSupabaseSheetContext rejects non-string arrays and mismatched tenant bindings", async (t) => {
   const clientAId = makeSyntheticUuid(27101);
   const clientBId = makeSyntheticUuid(27102);
   const fA = buildPureRelationalPhase9TenantFixture({
@@ -79,6 +79,8 @@ test("Cat271.1 — resolveSupabaseSheetContext rejects non-string arrays and mis
     tenant_key_info: [...fA.tables.tenant_key_info, ...fB.tables.tenant_key_info],
   };
   resetOfflineHarness({ supabaseSeed: seed, supabaseOptions: { strictSchema: true } });
+  invalidateSheetContextCache();
+  t.after(() => invalidateSheetContextCache());
 
   // Non-string array clientId must NEVER coerce to victim UUID via String(["<uuid>"])
   const arrBypass = await resolveSupabaseSheetContext({
@@ -574,9 +576,9 @@ test("Cat271.10 — consolidateLegacyVariableRetainerInPlaceImpl repoints commis
       client_id: clientId,
       job_id: sibJobId,
       commission_id: makeSyntheticUuid(27139),
-      period_ym: "2026-02",
+      scheduled_ym: "2026-02",
       unweighted_amount: 120,
-      status: "planned",
+      status: "scheduled",
     },
   ];
   f.tables.pulse_job_recognition_schedules = [

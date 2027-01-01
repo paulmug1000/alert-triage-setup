@@ -142,12 +142,37 @@ export function sanitizeSheetMatrix_(rows) {
 // ============================================================================
 
 const EN_MONTH_RE_SRC_ = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?";
-const EN_WEEKDAY_RE_SRC_ = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+const EN_WEEKDAY_RE_SRC_ = "(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)";
+const TIME_SUFFIX_RE_SRC_ = "(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:AM|PM|Z|GMT|UTC|[+-]\\d{2}:?\\d{2}))?)?";
+const STRICT_MONTH_MAP_ = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+const ISO_DATE_RE_ = new RegExp(`^(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})${TIME_SUFFIX_RE_SRC_}$`, "i");
+const TEXT_DATE_RE_ = new RegExp(`^(\\d{1,2})[-/.,\\s]+(${EN_MONTH_RE_SRC_})[-/.,\\s]+(\\d{4}|\\d{2})${TIME_SUFFIX_RE_SRC_}$`, "i");
+const DMY_DATE_RE_ = new RegExp(`^(\\d{1,2})[-/.](\\d{1,2})[-/.](\\d{4}|\\d{2})${TIME_SUFFIX_RE_SRC_}$`, "i");
 const STRICT_FALLBACK_DATE_RES_ = [
-  new RegExp(`^${EN_MONTH_RE_SRC_}\\s+\\d{1,2},?\\s+\\d{2,4}(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?\\s*(?:AM|PM|Z|GMT|UTC|[+-]\\d{2}:?\\d{2})?)?$`, "i"),
-  new RegExp(`^${EN_WEEKDAY_RE_SRC_},\\s+\\d{1,2}\\s+${EN_MONTH_RE_SRC_}\\s+\\d{4}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?\\s*(?:GMT|UTC|Z|[+-]\\d{2}:?\\d{2})?)?$`, "i"),
-  new RegExp(`^${EN_WEEKDAY_RE_SRC_}\\s+${EN_MONTH_RE_SRC_}\\s+\\d{1,2}\\s+\\d{4}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?.*)?$`, "i"),
+  new RegExp(`^${EN_MONTH_RE_SRC_}\\s+\\d{1,2},?\\s+(?:\\d{4}|\\d{2})${TIME_SUFFIX_RE_SRC_}$`, "i"),
+  new RegExp(`^${EN_WEEKDAY_RE_SRC_},\\s+\\d{1,2}\\s+${EN_MONTH_RE_SRC_}\\s+\\d{4}${TIME_SUFFIX_RE_SRC_}$`, "i"),
+  new RegExp(`^${EN_WEEKDAY_RE_SRC_}\\s+${EN_MONTH_RE_SRC_}\\s+\\d{1,2}\\s+\\d{4}${TIME_SUFFIX_RE_SRC_}$`, "i"),
 ];
+
+function isValidCalendarYmd_(y, m, d) {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 export function normalizeDateToYmd_(val, timeZone = "Europe/London") {
   if (val === null || val === undefined || val === "") return "";
@@ -171,25 +196,42 @@ export function normalizeDateToYmd_(val, timeZone = "Europe/London") {
         return formatGasDate(d, tz, "yyyy-MM-dd");
       }
     }
-    const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
+    const isoMatch = s.match(ISO_DATE_RE_);
     if (isoMatch) {
-      return `${isoMatch[1]}-${isoMatch[2].padStart(2, "0")}-${isoMatch[3].padStart(2, "0")}`;
+      const y = parseInt(isoMatch[1], 10);
+      const m = parseInt(isoMatch[2], 10);
+      const d = parseInt(isoMatch[3], 10);
+      if (!isValidCalendarYmd_(y, m, d)) return "";
+      return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     }
-    const textDateMatch = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3,9})[-/\s](\d{2,4})(?:[T\s].*)?$/);
+    const textDateMatch = s.match(TEXT_DATE_RE_);
     if (textDateMatch) {
-      const months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-      const mKey = textDateMatch[2].slice(0, 3).toLowerCase();
-      if (months[mKey]) {
-        let y = textDateMatch[3];
-        if (y.length === 2) y = (parseInt(y, 10) > 50 ? "19" : "20") + y;
-        return `${y}-${String(months[mKey]).padStart(2, "0")}-${textDateMatch[1].padStart(2, "0")}`;
+      const mKey = textDateMatch[2].replace(/\.$/, "").toLowerCase();
+      const m = Object.prototype.hasOwnProperty.call(STRICT_MONTH_MAP_, mKey) ? STRICT_MONTH_MAP_[mKey] : 0;
+      if (m) {
+        let yStr = textDateMatch[3];
+        if (yStr.length === 2) yStr = (parseInt(yStr, 10) > 50 ? "19" : "20") + yStr;
+        const y = parseInt(yStr, 10);
+        const d = parseInt(textDateMatch[1], 10);
+        if (!isValidCalendarYmd_(y, m, d)) return "";
+        return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       }
     }
-    const dmyMatch = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:[T\s].*)?$/);
+    const dmyMatch = s.match(DMY_DATE_RE_);
     if (dmyMatch) {
-      let y = dmyMatch[3];
-      if (y.length === 2) y = (parseInt(y, 10) > 50 ? "19" : "20") + y;
-      return `${y}-${dmyMatch[2].padStart(2, "0")}-${dmyMatch[1].padStart(2, "0")}`;
+      let yStr = dmyMatch[3];
+      if (yStr.length === 2) yStr = (parseInt(yStr, 10) > 50 ? "19" : "20") + yStr;
+      const y = parseInt(yStr, 10);
+      const p1 = parseInt(dmyMatch[1], 10);
+      const p2 = parseInt(dmyMatch[2], 10);
+      let d = p1;
+      let m = p2;
+      if (p1 >= 1 && p1 <= 12 && p2 > 12 && p2 <= 31) {
+        m = p1;
+        d = p2;
+      }
+      if (!isValidCalendarYmd_(y, m, d)) return "";
+      return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     }
     if (STRICT_FALLBACK_DATE_RES_.some((re) => re.test(s))) {
       const d = new Date(s);

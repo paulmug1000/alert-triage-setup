@@ -220,6 +220,9 @@ export function normalizeOutgoingGridValue(
   if (allowFormula && trimmed.startsWith("=")) {
     return { valid: true, numeric: NaN, isFormula: true, raw: trimmed };
   }
+  if (!allowFormula && trimmed.startsWith("=")) {
+    return { valid: false };
+  }
   if (!/[0-9]/.test(trimmed)) {
     return { valid: false };
   }

@@ -127,19 +127,19 @@ export default function ActionedAlertsTabView({
         const notes = getMergedNotes(item);
         const fields = [
           item.clientName,
-          item.readableType,
-          item.categoryGroup,
-          item.headline,
-          item.detail,
-          item.actionTaken,
+          cleanText(item.readableType),
+          cleanText(item.categoryGroup),
+          cleanText(item.headline),
+          cleanText(item.detail),
+          cleanText(item.actionTaken),
           item.actionedBy,
-          ...notes.flatMap((n) => [n.authorName || n.author, n.text]),
+          ...notes.flatMap((n) => [n.authorName || n.author, cleanText(n.text)]),
         ];
         if (!matchesCompiledSearchQuery(fields, parsedSearch)) return false;
       }
       return true;
     });
-  }, [items, outcomeFilter, effectiveClientFilter, categoryFilter, searchQuery, getMergedNotes]);
+  }, [items, outcomeFilter, effectiveClientFilter, categoryFilter, searchQuery, getMergedNotes, cleanText]);
 
   const countsByOutcome = useMemo(() => {
     let actioned = 0;

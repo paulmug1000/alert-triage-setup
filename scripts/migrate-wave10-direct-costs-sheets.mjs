@@ -27,6 +27,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isActiveClientRow } from "../utils/helpers.js";
 import { WAVE10_TEMPLATE_VERSION, resolveDirectCostsSettings } from "../services/calcEngine/wave10DirectCostsVersion.js";
 import {
   WAVE10_DASHBOARD_A13_FORMULA,
@@ -111,6 +112,10 @@ function isBlankCell(v) {
   return v === undefined || v === null || String(v).trim() === "";
 }
 
+function isBlankOrZeroLiteralCell(v) {
+  return isBlankCell(v) || (!isFormulaStr(v) && Number.isFinite(Number(v)) && Math.abs(Number(v)) <= 0.005);
+}
+
 function isFormulaStr(v) {
   return typeof v === "string" && v.trim().startsWith("=");
 }
@@ -153,9 +158,9 @@ function parseArgs(argv) {
 }
 
 const OLD_SEM_AUTO_K_NORM = '=if(@{job.revenue}="","",@{job.revenue}*@{keyinfo.job_costing_pct})';
-const NEW_SEM_AUTO_K = '=IF(@{job.revenue}="","",MAX(0,@{job.revenue}-N(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})';
+const NEW_SEM_AUTO_K = '=IF(@{job.revenue}="","",MAX(0,@{job.revenue}-MAX(0,N(@{job.jc_external_costs})))*@{keyinfo.job_costing_pct})';
 const OLD_SEM_EQUIV_N_NORM = '=if(or(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",@{job.revenue}*@{keyinfo.job_costing_pct})';
-const NEW_SEM_EQUIV_N = '=IF(OR(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",MAX(0,@{job.revenue}-N(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})';
+const NEW_SEM_EQUIV_N = '=IF(OR(@{job.revenue}="",@{keyinfo.job_costing_pct}=0),"",MAX(0,@{job.revenue}-MAX(0,N(@{job.jc_external_costs})))*@{keyinfo.job_costing_pct})';
 
 function normSemFormula(s) {
   return String(s || "").trim().replace(/\s+/g, "").toLowerCase();
@@ -255,6 +260,20 @@ async function syncClientWave10FormulaMirrors(sb, clientId, { apply = false } = 
     }
 
     if (cfDirty || ffDirty || sfDirty) {
+      if (sfDirty && sf) {
+        if (sf._computed && typeof sf._computed === "object") {
+          sf._computed = { ...sf._computed };
+          delete sf._computed.jc_contractor_costs;
+          delete sf._computed.jc_equiv_contractor_costs;
+          delete sf._computed.jc_contractor_costs_check;
+        }
+        if (sf._exact && typeof sf._exact === "object") {
+          sf._exact = { ...sf._exact };
+          delete sf._exact.jc_contractor_costs;
+          delete sf._exact.jc_equiv_contractor_costs;
+          delete sf._exact.jc_contractor_costs_check;
+        }
+      }
       const patch = {};
       if (cfDirty) patch.custom_formulas = cf;
       if (ffDirty) patch.field_formulas = ff;
@@ -316,7 +335,7 @@ async function syncClientWave10FormulaMirrors(sb, clientId, { apply = false } = 
       for (const batch of chunkArray(rows, 50)) {
         await Promise.all(
           batch.map(async (item) => {
-            const { error } = await sb.from(table).update(item.patch).eq("id", item.id);
+            const { error } = await sb.from(table).update(item.patch).eq("client_id", clientId).eq("id", item.id);
             if (error) throw new Error(`Failed updating ${table} (${item.id}): ${error.message}`);
           })
         );
@@ -371,10 +390,12 @@ async function main() {
     process.exit(1);
   }
 
-  const { getSupabaseAdmin } = await import("../services/supabaseClient.js");
+  const { getSupabaseAdmin, fetchAllPagedRows } = await import("../services/supabaseClient.js");
   const { getPrimaryRawGoogleClients, withRetry } = await import("../services/sheetsClient.js");
   const { loadTenantKeyInfo } = await import("../services/tenantKeyInfoService.js");
   const { pushSupabaseClientToSheet } = await import("../services/clientSheetBridgeSyncAndParityService.js");
+  const { recalculateClientPureRelational } = await import("../services/calcEngine/pureRelationalCalcEngine.js");
+  const { invalidatePmaClientCache } = await import("../services/cacheService.js");
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase not configured.");
 
@@ -382,6 +403,7 @@ async function main() {
   if (opts.template) {
     targets.push({
       label: "CLIENT_TEMPLATE",
+      clientName: "CLIENT_TEMPLATE",
       clientId: null,
       sheetId: process.env.CLIENT_TEMPLATE_SHEET_ID || DEFAULT_CLIENT_TEMPLATE_ID,
       bridgeMode: "off",
@@ -389,16 +411,23 @@ async function main() {
       dcCfg: { useDirectContractorCosts: false, useDirectPassthroughCosts: false, jobCostingPct: 0 },
     });
   } else {
-    let q = sb.from("clients").select("id, client_name, client_sheet_id, status, metadata").neq("status", "archived");
-    if (opts.client) q = q.eq("client_name", opts.client);
-    const { data: clients, error } = await q.order("client_name", { ascending: true });
+    const { data: clients, error } = await fetchAllPagedRows((from, to) => {
+      let q = sb
+        .from("clients")
+        .select("id, client_name, client_sheet_id, status, metadata")
+        .order("client_name", { ascending: true })
+        .order("id", { ascending: true });
+      if (opts.client) q = q.eq("client_name", opts.client);
+      return q.range(from, to);
+    });
     if (error) throw new Error(`Failed loading clients: ${error.message}`);
-    for (const c of clients || []) {
+    for (const c of (clients || []).filter((row) => isActiveClientRow(row))) {
       const isVirtual = Boolean(c.client_sheet_id && isVirtualSheetId(c.client_sheet_id));
       if (!c.client_sheet_id && !isVirtual) continue;
       const tki = await loadTenantKeyInfo(c.id, { supabase: sb, bypassCache: true }).catch(() => null);
       targets.push({
         label: c.client_name,
+        clientName: c.client_name,
         clientId: c.id,
         sheetId: c.client_sheet_id,
         isVirtual,
@@ -560,7 +589,7 @@ async function main() {
           const curQ = qVals[i]?.[0];
           const curAh = ahVals[i]?.[0];
           const isZeroVal = !isFormulaStr(curAh) && Number.isFinite(Number(curAh)) && Math.abs(Number(curAh)) <= 0.005;
-          if (!isBlankCell(curAh) && !isZeroVal && !isLegacySumAhFormula(curAh) && isBlankCell(curK) && isBlankCell(curQ)) {
+          if (!isBlankCell(curAh) && !isZeroVal && !isLegacySumAhFormula(curAh) && isBlankOrZeroLiteralCell(curK) && isBlankOrZeroLiteralCell(curQ)) {
             runs.push({ r1: row1, val: curAh });
             if (destColLetter === "Q") hasQ = true;
             else hasK = true;
@@ -823,6 +852,16 @@ async function main() {
         continue;
       }
       console.log(`    OK — 0 formula error tokens verified on ${t.label}.`);
+
+      if (t.clientId && (dbPatch.jobs > 0 || dbPatch.layouts > 0 || dbPatch.periods > 0)) {
+        await recalculateClientPureRelational({
+          clientId: t.clientId,
+          clientName: t.clientName,
+          persist: true,
+        });
+        await invalidatePmaClientCache(t.clientName).catch(() => {});
+        console.log(`    Recalculated Pure Relational engine & invalidated cache for ${t.label}.`);
+      }
 
       if (t.bridgeMode === "live" && t.clientId) {
         const pushRes = await pushSupabaseClientToSheet(t.label, { waitForLockMs: 30000 });

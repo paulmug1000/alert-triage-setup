@@ -2034,6 +2034,7 @@ export default function AssignAccountingItemsModal({
           target={viewingInvoiceDetails}
           surface={surface}
           isAdmin={isAdmin}
+          zIndex={Math.max(10100, overlayZIndex + 10)}
           onClose={() => setViewingInvoiceDetails(null)}
         />
       )}
@@ -2044,6 +2045,7 @@ export default function AssignAccountingItemsModal({
           target={viewingExpenseDetails}
           surface={surface}
           isAdmin={isAdmin}
+          zIndex={Math.max(10100, overlayZIndex + 10)}
           onClose={() => setViewingExpenseDetails(null)}
         />
       )}

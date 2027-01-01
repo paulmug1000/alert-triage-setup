@@ -3113,7 +3113,8 @@ export async function applyTriageSplitInvoiceDirect({
     fetchAllPagedRows(() =>
       supabase
         .from("accounting_invoices")
-        .select("id, invoice_number, invoice_type, contact_name, sub_total, issue_date, currency_rate, line_items")
+        // fx-columns-not-needed: resolveCanonicalInvoiceMatch uses sub_total + currency_rate
+        .select("id, invoice_number, invoice_type, contact_name, sub_total, issue_date, currency_code, currency_rate, line_items")
         .eq("client_id", sbCtx.clientId)
         .eq("record_kind", "invoice")
         .order("id", { ascending: true })

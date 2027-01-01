@@ -32,12 +32,14 @@ export function resolveNbToFindDualBucketState({
   const hasAnyDcBucket = Boolean(useDirectContractorCosts || useDirectPassthroughCosts);
   const rawContrRatio = activeDetail?.contractorPctRatio ?? activeDetail?.settings?.contractorPctRatio;
   const rawPtRatio = activeDetail?.passthroughPctRatio ?? activeDetail?.settings?.passthroughPctRatio;
-  const contractorPctRatio = Number.isFinite(Number(rawContrRatio))
+  const hasExplicitContrRatio = rawContrRatio !== null && rawContrRatio !== undefined && String(rawContrRatio).trim() !== "" && Number.isFinite(Number(rawContrRatio));
+  const hasExplicitPtRatio = rawPtRatio !== null && rawPtRatio !== undefined && String(rawPtRatio).trim() !== "" && Number.isFinite(Number(rawPtRatio));
+  const contractorPctRatio = hasExplicitContrRatio
     ? Number(rawContrRatio)
     : useDirectContractorCosts && !useDirectPassthroughCosts
       ? parsedDirectCostsPct / 100
       : 0;
-  const passthroughPctRatio = Number.isFinite(Number(rawPtRatio))
+  const passthroughPctRatio = hasExplicitPtRatio
     ? Number(rawPtRatio)
     : isPassThroughOnly
       ? parsedDirectCostsPct / 100
@@ -52,9 +54,9 @@ export function resolveNbToFindDualBucketState({
     `${Math.round(passthroughPctRatio * 10000) / 100}%`;
   const effectiveTotalDcPct = hasBothDcBuckets
     ? Math.round((contractorPctRatio + passthroughPctRatio) * 10000) / 100
-    : isPassThroughOnly && passthroughPctRatio > 0
+    : isPassThroughOnly
       ? Math.round(passthroughPctRatio * 10000) / 100
-      : useDirectContractorCosts && !useDirectPassthroughCosts && contractorPctRatio > 0
+      : useDirectContractorCosts && !useDirectPassthroughCosts
         ? Math.round(contractorPctRatio * 10000) / 100
         : parsedDirectCostsPct;
   const effectiveTotalDcPctStr = `${effectiveTotalDcPct}%`;
@@ -73,7 +75,9 @@ export function resolveNbToFindDualBucketState({
       ? `${directContractorCostsPctStr} contractor + ${directPassthroughCostsPctStr} pass-through (${effectiveTotalDcPctStr} total)`
       : isPassThroughOnly
         ? `${directPassthroughCostsPctStr} of gross revenue`
-        : `${directCostsPctStr} of revenue`;
+        : useDirectContractorCosts && !useDirectPassthroughCosts
+          ? `${directContractorCostsPctStr} of revenue`
+          : `${directCostsPctStr} of revenue`;
   return {
     useDirectContractorCosts,
     useDirectPassthroughCosts,

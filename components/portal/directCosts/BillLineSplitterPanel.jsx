@@ -33,6 +33,7 @@ export default function BillLineSplitterPanel({
   billLines = [],
   jobsList = [],
   currencySymbol = "£",
+  thousandsSeparator = ",",
   isReadOnly = false,
   canAssign = false,
   onMutated,
@@ -143,8 +144,8 @@ export default function BillLineSplitterPanel({
   );
 
   const allocatedSum = useMemo(
-    () => ROUND2(legs.reduce((s, l) => s + (parseFloat(String(l.netAmount || "0")) || 0), 0)),
-    [legs]
+    () => ROUND2(legs.reduce((s, l) => s + (parseFloat(stripCurrency(l.netAmount, thousandsSeparator)) || 0), 0)),
+    [legs, thousandsSeparator]
   );
   const remainder = ROUND2(netTotal - allocatedSum);
 
@@ -167,7 +168,7 @@ export default function BillLineSplitterPanel({
         jobUuid: l.targetDomain === "job_expense" ? l.jobUuid : null,
         outgoingItemUuid: l.targetDomain !== "job_expense" ? l.outgoingItemUuid : null,
         periodYm: l.periodYm,
-        netAmount: parseFloat(String(l.netAmount || "0")) || 0,
+        netAmount: parseFloat(stripCurrency(l.netAmount, thousandsSeparator)) || 0,
         vatApplicable: l.vatApplicable,
         ...(l.targetDomain === "job_expense" ? { costCategory: l.costCategory || defaultCostCategory } : {}),
         description: l.description,
@@ -347,7 +348,7 @@ export default function BillLineSplitterPanel({
                       value={leg.netAmount}
                       onChange={(e) => updateLeg(leg.localId, { netAmount: e.target.value })}
                       onBlur={(e) => {
-                        const raw = stripCurrency(e.target.value);
+                        const raw = stripCurrency(e.target.value, thousandsSeparator);
                         if (!raw) return;
                         const num = parseFloat(raw);
                         if (Number.isFinite(num)) updateLeg(leg.localId, { netAmount: fmtAmt2(num) });

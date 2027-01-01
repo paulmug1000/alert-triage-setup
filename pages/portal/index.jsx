@@ -3405,10 +3405,15 @@ export default function PortalPage({
     "Contractors";
   const toBool = (v) => v === true || String(v || "").trim().toLowerCase() === "yes";
   const wave10DirectCostsActive = Boolean(
-    payload?.clientInfo?.wave10DirectCostsActive ?? keyData?.customisation?.wave10DirectCostsActive
+    payload?.clientInfo?.wave10DirectCostsActive ??
+      keyData?.wave10DirectCostsActive ??
+      keyData?.isDualDirectCostsV2 ??
+      keyData?.customisation?.wave10DirectCostsActive
   );
   const useDirectPassthroughFlag = toBool(
-    payload?.clientInfo?.useDirectPassthroughCosts ?? keyData?.customisation?.useDirectPassthroughCosts
+    payload?.clientInfo?.useDirectPassthroughCosts ??
+      keyData?.useDirectPassthroughCosts ??
+      keyData?.customisation?.useDirectPassthroughCosts
   );
   const isPassThroughMode = wave10DirectCostsActive
     ? useDirectPassthroughFlag

@@ -2227,7 +2227,7 @@ export function checkAutoLogErrorsFromEntities_(clientName, sharedData) {
     const entries = getLogEntriesFromBundle_(sharedData).slice(0, 100);
     const gasLocks = sharedData?.gasLocks || null;
     if (!entries.length && !gasLocks) return alerts;
-    const cleanByCategory = buildCleanCompletionByCategoryMap(entries.map((e) => ({ ...e, timestamp: e.timestampFormatted || e.timestamp })));
+    const cleanByCategory = buildCleanCompletionByCategoryMap(entries.map((e) => ({ ...e, timestamp: e.timestamp || e.timestampFormatted })));
 
     const errorRegex = /error:\s*([^\n\r]+)/i;
     const secondaryFailureRegex = /\b((?:oauth\s+token\s+(?:expired|revoked|invalid)|token\s+refresh\s+failed|http\s+(?:401|403|429|5\d\d)\b|unhandled\s+exception|exception:|fatal:|failed\s+to\s+(?:pull|sync|fetch|refresh|authenticate|connect|write|load))[^\n\r]*)/i;
@@ -2274,7 +2274,7 @@ export function checkAutoLogErrorsFromEntities_(clientName, sharedData) {
       }
       rawErrorText = rawErrorText.replace(/[\r\n]+/g, " ").trim();
       if (!rawErrorText) continue;
-      if (isTransientLeaseTimeoutClearedByCleanRun({ errorText: rawErrorText, category, entryTimestamp: entry.timestampFormatted || entry.timestamp, entryIndex: entryIdx, cleanByCategory, gasLocks })) continue;
+      if (isTransientLeaseTimeoutClearedByCleanRun({ errorText: rawErrorText, category, entryTimestamp: entry.timestamp || entry.timestampFormatted, entryIndex: entryIdx, cleanByCategory, gasLocks })) continue;
 
       const cleanSignature = normalizeSignature(rawErrorText);
       const tsStr = String(entry.timestampFormatted || "");

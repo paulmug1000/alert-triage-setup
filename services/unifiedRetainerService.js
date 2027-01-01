@@ -476,15 +476,19 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
       const ov = periodOverrides.get(ym);
       const hasExtRev = Boolean(nextMeta._externalLinks?.revenue?.spreadsheetId);
       const hasExtDc = Boolean(nextMeta._externalLinks?.directCosts?.spreadsheetId);
-      if (ov.resetToTier) {
+      const resetRev = Boolean(ov.resetToTier || ov.resetRevenueToTier);
+      const resetDc = Boolean(ov.resetToTier || ov.resetDirectCostsToTier);
+      if (ov.resetToTier || (resetRev && resetDc)) {
         if (nextStatus !== "closed_pin") nextStatus = "active";
         if (!hasExtRev) delete nextMeta.revenueOverridden;
         if (!hasExtDc) delete nextMeta.directCostOverridden;
         nextManual = Boolean(hasExtRev || hasExtDc);
       } else {
-        if (nextStatus === "paused") nextStatus = "active";
-        const hasRevOv = ov.monthlyRevenue !== null && ov.monthlyRevenue !== undefined;
-        const hasDcOv = ov.monthlyDirectCosts !== null && ov.monthlyDirectCosts !== undefined;
+        if (nextStatus === "paused" && !resetRev && !resetDc) nextStatus = "active";
+        if (resetRev && !hasExtRev) delete nextMeta.revenueOverridden;
+        if (resetDc && !hasExtDc) delete nextMeta.directCostOverridden;
+        const hasRevOv = !resetRev && ov.monthlyRevenue !== null && ov.monthlyRevenue !== undefined;
+        const hasDcOv = !resetDc && ov.monthlyDirectCosts !== null && ov.monthlyDirectCosts !== undefined;
         if (hasRevOv) {
           nextRev = ROUND2(Number(ov.monthlyRevenue) || 0);
           nextMeta.revenueOverridden = true;
@@ -544,8 +548,8 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     const effTier = activeTiers.length > 0 ? activeTiers[activeTiers.length - 1] : null;
     const tierRev = effTier ? ROUND2(Number(effTier.monthly_revenue ?? effTier.monthlyRevenue ?? seriesRow?.base_revenue ?? 0) || 0) : ROUND2(Number(seriesRow?.base_revenue ?? 0) || 0);
     const tierDc = effTier ? ROUND2(Number(effTier.monthly_direct_costs ?? effTier.monthlyDirectCosts ?? seriesRow?.base_direct_costs ?? 0) || 0) : ROUND2(Number(seriesRow?.base_direct_costs ?? 0) || 0);
-    const hasRevOv = Boolean(mOv && !mOv.resetToTier && mOv.monthlyRevenue != null);
-    const hasDcOv = Boolean(mOv && !mOv.resetToTier && mOv.monthlyDirectCosts != null);
+    const hasRevOv = Boolean(mOv && !mOv.resetToTier && !mOv.resetRevenueToTier && mOv.monthlyRevenue != null);
+    const hasDcOv = Boolean(mOv && !mOv.resetToTier && !mOv.resetDirectCostsToTier && mOv.monthlyDirectCosts != null);
     mergedPeriodsForCompile.push({
       id: null,
       job_id: jobRow.id,
@@ -790,6 +794,9 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
           raw_cells: [cp.expectedGroupInvoiceNet, resolvedInvRef, sendInfo, keepPh?.days_to_pay ?? defaultDaysToPay, "", 0, ""],
         });
       }
+    } else if (hasRealInv && tabType === "confirmed") {
+      const autoPhInvs = phInvs.filter((inv) => /^PLACE-INV/i.test(String(inv.invoice_ref || "").trim()));
+      for (const ph of autoPhInvs) if (ph.id) placeholderInvDeletes.push(ph.id);
     }
 
     if (tabType === "confirmed") {
@@ -1275,6 +1282,8 @@ export async function setRetainerPeriodOverride({
   monthlyRevenue = null,
   monthlyDirectCosts = null,
   resetToTier = false,
+  resetRevenueToTier = false,
+  resetDirectCostsToTier = false,
   notes = "",
   unlockClosedMonths = false,
   bookingOptions = null,
@@ -1308,13 +1317,17 @@ export async function setRetainerPeriodOverride({
     validatedDc = ROUND2(n);
   }
 
+  const effResetRev = Boolean(resetToTier || resetRevenueToTier);
+  const effResetDc = Boolean(resetToTier || resetDirectCostsToTier);
   const periodOverrides = new Map([
     [
       ym,
       {
         resetToTier: Boolean(resetToTier),
-        monthlyRevenue: validatedRev,
-        monthlyDirectCosts: validatedDc,
+        resetRevenueToTier: Boolean(resetRevenueToTier),
+        resetDirectCostsToTier: Boolean(resetDirectCostsToTier),
+        monthlyRevenue: effResetRev ? null : validatedRev,
+        monthlyDirectCosts: effResetDc ? null : validatedDc,
         notes: String(sanitizeFormulaInput(String(notes || "").trim().slice(0, 240))),
       },
     ],
@@ -1344,6 +1357,8 @@ export async function setRetainerPeriodOverride({
     let extraChanged = false;
     const nextExtra = { ...existingExtra };
     for (const mapKey of ["_periodRevenueOverrides", "_periodDirectCostOverrides"]) {
+      if (mapKey === "_periodRevenueOverrides" && !effResetRev && validatedRev === null) continue;
+      if (mapKey === "_periodDirectCostOverrides" && !effResetDc && validatedDc === null) continue;
       const ovMap = existingExtra[mapKey];
       if (!ovMap || typeof ovMap !== "object") continue;
       const nextMap = { ...ovMap };
@@ -1392,7 +1407,13 @@ export async function setRetainerPeriodOverride({
     schemaReady: state.status.schemaReady,
     compiled: sanitizeCompiledExternalLinks_(compiled, sessionUser),
     bookingAdjustment,
-    message: resetToTier ? "Month reset to contract tier." : "Month override saved.",
+    message: (resetToTier || (effResetRev && effResetDc))
+      ? "Month reset to contract tier."
+      : effResetRev
+        ? "Month revenue reset to contract tier."
+        : effResetDc
+          ? "Month direct costs reset to contract tier."
+          : "Month override saved.",
   };
 }
 

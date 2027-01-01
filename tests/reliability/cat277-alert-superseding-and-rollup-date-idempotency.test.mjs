@@ -183,4 +183,9 @@ test("Cat277.3 — resolveLatestStoredCalcDateIso returns max timestamp across r
     "2026-12-30"
   );
   assert.equal(resolveLatestStoredCalcDateIso([], null, []), null);
+  // BST (Europe/London UTC+1) crosses midnight into 2027-07-01
+  assert.equal(
+    resolveLatestStoredCalcDateIso([{ month_index: 1, updated_at: "2027-06-30T23:30:00.000+00:00" }], null),
+    "2027-07-01"
+  );
 });

@@ -217,18 +217,18 @@ export default function SnoozedAlertsTabView({
         const notes = getMergedNotes(item);
         const fields = [
           item.clientName,
-          item.readableType,
-          item.heading,
-          item.alertSummary,
-          item.detail,
+          cleanText(item.readableType),
+          cleanText(item.heading),
+          cleanText(item.alertSummary),
+          cleanText(item.detail),
           item.snoozedByName,
-          ...notes.flatMap((n) => [n.authorName || n.author, n.text]),
+          ...notes.flatMap((n) => [n.authorName || n.author, cleanText(n.text)]),
         ];
         if (!matchesCompiledSearchQuery(fields, parsedSearch)) return false;
       }
       return true;
     });
-  }, [items, effectiveClientFilter, statusFilter, typeFilter, searchQuery, getMergedNotes]);
+  }, [items, effectiveClientFilter, statusFilter, typeFilter, searchQuery, getMergedNotes, cleanText]);
 
   const dueCount = useMemo(() => items.filter((i) => i.isDueNow).length, [items]);
   const scheduledCount = Math.max(0, items.length - dueCount);

@@ -286,7 +286,7 @@ export const PMA_SETTING_HELP = {
     summary: "Switches Pulse between gross Revenue reporting (with separate pass-through/contractor costs) and net Income focus.",
     options: [
       { label: "Revenue", description: "Reports gross top-line revenue and tracks pass-through or contractor costs separately." },
-      { label: "Income", description: "Reports net agency income directly; direct costs mode is locked to Pass-through." },
+      { label: "Income", description: "Reports net agency income directly; Direct pass-through costs is locked to Yes, while Direct contractor costs remains optional unless Job costing % is above 0%." },
     ],
     settingId: "setting-main-revenueFocus",
     section: "main",
@@ -311,7 +311,7 @@ export const PMA_SETTING_HELP = {
   "main.useDirectContractorCosts": {
     title: "Direct contractor costs",
     summary: "Enables tracking external contractor and freelancer direct costs against jobs.",
-    details: "Available when Revenue or income focus is set to Revenue. Automatically disabled when set to Income.",
+    details: "Optional in both Revenue and Income focus, unless Job costing % is above 0% (which locks Direct contractor costs to Yes).",
     settingId: "setting-main-useDirectContractorCosts",
     section: "main",
     sectionLabel: "Main",
@@ -334,12 +334,12 @@ export const PMA_SETTING_HELP = {
   },
   "jobs.jobCostingPct": {
     title: "Job costing %",
-    summary: "Default percentage of job revenue automatically budgeted as direct contractor costs when no explicit bill or override is set.",
-    details: "Ranges from 0% to 100%. Setting a value above 0% locks direct contractor costs to enabled.",
+    summary: "Default percentage of job revenue (net of pass-through costs) automatically budgeted as direct contractor costs when no explicit bill or override is set.",
+    details: "Ranges from 0% to 1000%. Setting a value above 0% locks direct contractor costs to enabled.",
     settingId: "setting-jobs-jobCostingPct",
-    section: "jobs",
-    sectionLabel: "Jobs",
-    group: "Job costing",
+    section: "main",
+    sectionLabel: "Main",
+    group: "Reporting & customisation",
     articleId: "pma-concepts-revenue-gp-cos",
     adminOnly: true,
     legacyNoteKey: "jobs.jobCostingPct",
@@ -666,7 +666,7 @@ export const PMA_SETTING_HELP = {
   "customisation.makingUpCos": {
     title: "Making up Cost of Sale %",
     summary: "Sets a minimum target Cost of Sale percentage so forecast months automatically top up contractor/delivery cost assumptions when confirmed work is below target.",
-    details: "Leave at 0% if no automatic Cost of Sale top-up is needed. Individual months can also be overridden to zero on the Outgoings screen when required.",
+    details: "Leave at 0% if no automatic Cost of Sale top-up is needed. Individual months can also be overridden to zero on the Expenses screen when required.",
     settingId: "setting-customisation-makingUpCos",
     section: "customisation",
     sectionLabel: "Customisation",
@@ -2228,7 +2228,7 @@ export const PMA_HELP_ARTICLES = [
       },
       {
         heading: "Quick-sum bar on tables",
-        body: "Across PMA data tables, click and drag over numeric cells (or hold Ctrl/Cmd while clicking individual cells) to view an instant Sum, Average, and Count in the floating bottom bar.",
+        body: "Across PMA data tables, click and drag over numeric values (or hold Ctrl/Cmd while clicking individual values) to view an instant Sum, Average, and Count in the floating bottom bar.",
       },
     ],
     relatedArticles: ["pma-roles-and-access", "pma-alerts-workflow"],
@@ -2258,7 +2258,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-alerts-workflow",
     category: "alerts-triage",
-    title: "Working through Alerts & Triage",
+    title: "Working through alerts & triage",
     summary: "How automated invoice, expense, CRM, and proactive alerts are generated, triaged, snoozed, and audited.",
     screens: ["alerts", "alerts:alerts", "alerts:snoozed", "alerts:actioned", "alerts:ignored"],
     keywords: ["alerts", "triage", "snooze", "actioned", "ignored", "proactive", "discrepancy", "ai"],
@@ -2286,7 +2286,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-overdue-and-stale",
     category: "getting-started",
-    title: "Overdue invoices & Stale pipeline",
+    title: "Overdue invoices & stale pipeline",
     summary: "Reviewing per-client overdue invoice balances and stale pipeline opportunities from Home and drilling straight into Data.",
     screens: ["home", "invoices", "jobs"],
     keywords: ["overdue", "invoices", "stale", "pipeline", "follow up", "home", "net", "gross"],
@@ -2325,7 +2325,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-data-invoices-costs",
     category: "data-views",
-    title: "Invoices, Contractors & Pass-through costs",
+    title: "Invoices, contractors & pass-through costs",
     summary: "Managing billing schedules, matching accounting invoices, and allocating contractor or pass-through bills to jobs.",
     screens: ["invoices", "outgoings", "passthrough"],
     keywords: ["invoices", "contractors", "pass-through", "direct costs", "assign", "unreconciled"],
@@ -2336,7 +2336,7 @@ export const PMA_HELP_ARTICLES = [
         body: "Review scheduled placeholders, sent invoices, and paid invoices across jobs. Unmatched accounting invoices can be assigned to existing job slots or used to create a new job.",
       },
       {
-        heading: "Contractors & Pass-through costs",
+        heading: "Contractors & pass-through costs",
         body: "Depending on the client's direct cost mode, this area manages job-linked contractor costs or pass-through expenses. Match incoming supplier bills to jobs or clear unreconciled gaps during month-end.",
       },
     ],
@@ -2346,7 +2346,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-data-salaries-commissions",
     category: "data-views",
-    title: "Salaries & Commissions",
+    title: "Salaries & commissions",
     summary: "Maintaining monthly staff payroll forecasts, delivery vs. non-delivery splits, and commission schedules.",
     screens: ["salaries", "commissions"],
     keywords: ["salaries", "payroll", "pension", "nic", "commissions", "delivery"],
@@ -2366,7 +2366,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-data-expenses-budget-nb",
     category: "data-views",
-    title: "Expenses, New business to find, Budget & Year 0",
+    title: "Expenses, new business to find, budget & Year 0",
     summary: "Editing operating overheads, new business targets, annual budgets, and historical Year 0 actuals.",
     screens: ["expenses", "nbtofind", "budget", "year0"],
     keywords: ["expenses", "overheads", "new business", "nb to find", "budget", "year 0", "cash timing", "payment day", "13-week"],
@@ -2395,7 +2395,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-data-cash-taxes",
     category: "data-views",
-    title: "Cash & Taxes",
+    title: "Cash & taxes",
     summary: "Reviewing bank balances, cash adjustments, VAT quarters, PAYE, and corporation tax bills.",
     screens: ["cash", "taxes", "vat"],
     keywords: ["cash", "taxes", "vat", "paye", "corporation tax", "cashflow", "13-week", "expense timing", "payment habits", "adjustments"],
@@ -2424,7 +2424,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-client-notes-and-views",
     category: "data-views",
-    title: "Client notes & Client views",
+    title: "Client notes & client views",
     summary: "Responding to client notes from Pulse Portal and previewing core financial views inside PMA.",
     screens: ["notes", "views"],
     keywords: ["notes", "client notes", "views", "fy performance", "cashflow forecast", "budget overview"],
@@ -2446,7 +2446,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-eom-overview",
     category: "eom",
-    title: "End of Month (EoM) checklist & workflow",
+    title: "End of month (EoM) checklist & workflow",
     summary: "How to track and complete monthly close tasks across every client.",
     screens: ["tools", "tools:overview"],
     keywords: ["eom", "end of month", "checklist", "close", "tasks"],
@@ -2472,7 +2472,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-eom-payroll-and-cash",
     category: "eom",
-    title: "EoM: Payroll import & Cash balances",
+    title: "EoM: payroll import & cash balances",
     summary: "Importing actual monthly payroll PDFs/CSVs and capturing closing bank balances.",
     screens: ["tools:payroll", "tools:cash"],
     keywords: ["payroll import", "cash balances", "bank balance", "paye", "eom"],
@@ -2493,7 +2493,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-eom-cashflow-recon",
     category: "eom",
-    title: "EoM: Cashflow reconciliation",
+    title: "EoM: cashflow reconciliation",
     summary: "Matching bank account movements against Pulse cashflow expectations to identify timing or coding variances.",
     screens: ["tools:cashflow_recon"],
     keywords: ["cashflow recon", "reconciliation", "bank", "variance", "eom"],
@@ -2514,7 +2514,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-eom-push-and-revenue",
     category: "eom",
-    title: "EoM: Push outgoings & Revenue check",
+    title: "EoM: push outgoings & revenue check",
     summary: "Syncing closed-month P&L outgoings into Pulse and verifying revenue recognition against the accounting P&L.",
     screens: ["tools:push_outgoings", "tools:revenue_check"],
     keywords: ["push outgoings", "revenue check", "actuals", "p&l", "eom"],
@@ -2522,7 +2522,7 @@ export const PMA_HELP_ARTICLES = [
     sections: [
       {
         heading: "Push outgoings",
-        body: "Pulls actual P&L expenses for the closed month, previews category totals using your P&L mapping rules, and commits actuals to Outgoings without overwriting forecast months.",
+        body: "Pulls actual P&L expenses for the closed month, previews category totals using your P&L mapping rules, and commits actuals to Expenses without overwriting forecast months.",
       },
       {
         heading: "Revenue check",
@@ -2535,7 +2535,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-eom-time-and-reporting",
     category: "eom",
-    title: "EoM: Time import & Reporting (Admin)",
+    title: "EoM: time import & reporting (Admin)",
     summary: "Importing time-tracking logs and running consolidated month-end management reporting checks.",
     screens: ["tools:time", "tools:reporting"],
     keywords: ["time import", "reporting", "management reporting", "eom", "admin"],
@@ -2582,7 +2582,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-setup-onboarding",
     category: "integrations-setup",
-    title: "Client Setup & Onboarding",
+    title: "Client setup & onboarding",
     summary: "Guiding a new client from initial provisioning and tool connections through Year 0, Starter P&L, Budget, and going live in Pulse.",
     screens: ["setup", "setup:edit-process"],
     keywords: ["setup", "onboarding", "checklist", "setup mode", "pulse live", "starter pl", "cash opening"],
@@ -2623,7 +2623,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-settings-financial",
     category: "settings-reference",
-    title: "Client settings: Main & Core financial (Admin)",
+    title: "Client settings: Main & core financial (Admin)",
     summary: "Configuring Pulse start dates, currencies, VAT/PAYE cycles, job costing, and integration sources.",
     screens: ["settings:client:main"],
     keywords: ["main settings", "start date", "currency", "vat", "paye", "job costing", "spread method"],
@@ -2649,7 +2649,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-settings-customisation-accounting",
     category: "settings-reference",
-    title: "Client settings: Customisation & Accounting",
+    title: "Client settings: Customisation & accounting",
     summary: "Setting Making up Cost of Sale %, KPI thresholds, bank accounts, recharged expenses, and P&L mappings.",
     screens: ["settings:client:customisation", "settings:client:accounting"],
     keywords: ["customisation", "accounting", "kpi", "making up cos", "bank accounts", "recharged", "p&l mapping"],
@@ -2681,7 +2681,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-settings-crm-jobs",
     category: "settings-reference",
-    title: "Client settings: CRM & Jobs configuration",
+    title: "Client settings: CRM & jobs configuration",
     summary: "Mapping CRM fields, defining Confirmed vs. Pipeline rules, setting date snapping rules, and standardising product lines & lead sources.",
     screens: ["settings:client:crm", "settings:client:jobs"],
     keywords: ["crm", "field mappings", "confirmed", "pipeline", "date adjustment", "product lines", "lead sources"],
@@ -2757,7 +2757,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-settings-portal-and-global",
     category: "settings-reference",
-    title: "Pulse portal features & Global settings (Admin)",
+    title: "Pulse portal features & global settings (Admin)",
     summary: "Enabling client-facing Pulse Portal modules and propagating system-wide tax tables, lead sources, and default KPI rules.",
     screens: ["settings:client:pulse", "settings:global"],
     keywords: ["pulse portal", "features", "global settings", "tax tables", "propagation", "kpi defaults"],
@@ -2785,7 +2785,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-concepts-revenue-gp-cos",
     category: "concepts",
-    title: "Revenue vs. Income, Gross profit & Making up CoS",
+    title: "Revenue vs. income, gross profit & making up CoS",
     summary: "How Pulse models top-line recognition, delivery costs, uneven job splits, and Making up Cost of Sale targets.",
     screens: ["views", "budget", "expenses"],
     keywords: ["revenue", "income", "gross profit", "cost of sales", "making up cos", "spread", "uneven split"],
@@ -2813,7 +2813,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-concepts-vat-tax-profitshare",
     category: "concepts",
-    title: "VAT, PAYE, Employment allowance & Profit share",
+    title: "VAT, PAYE, employment allowance & profit share",
     summary: "How Pulse forecasts VAT cashflows, payroll tax liabilities, Employer NIC relief, and profit share accruals.",
     screens: ["taxes", "salaries", "cash"],
     keywords: ["vat", "accrual", "cash scheme", "paye", "employment allowance", "profit share"],
@@ -2871,7 +2871,7 @@ export const PMA_HELP_ARTICLES = [
   {
     id: "pma-admin-db-and-system",
     category: "admin-tools",
-    title: "DB inspector, System settings & Alert pipeline (Admin)",
+    title: "DB inspector, system settings & alert pipeline (Admin)",
     summary: "Using the DB view, monitoring alert sweep health, managing AI precompute caps, and reviewing the security audit log.",
     screens: ["db", "settings:system"],
     keywords: ["db", "database", "system settings", "claude", "sweeps", "security log"],

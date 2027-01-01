@@ -418,7 +418,7 @@ export default function MasterComparisonSheetModal({
   };
 
   const selectedCellDisplayed = String(gridData.valuesGrid?.[selectedCell.r]?.[selectedCell.c] ?? "");
-  useModalEscape(Boolean(isOpen), onClose, {
+  useModalEscape(Boolean(isOpen && isSysAdmin), onClose, {
     isSaving: Boolean(updatingCellKey || recomputing),
     hasUnsavedChanges: Boolean(editingTextCell && formulaBarDraft !== selectedCellDisplayed),
   });

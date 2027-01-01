@@ -12,6 +12,7 @@ import { compileSearchQuery, matchesCompiledSearchQuery } from "./searchHelpers.
 import { isContractorCategoryHeader } from "./contractorCategoriesHelpers.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
 import { resolveExpensePaymentDates, normalizeApPaymentRunConfig } from "./expensePaymentDateEngine.js";
+import { normalizeExpenseCostCategory } from "./directCostCategoryHelper.js";
 import { parseMoney, extractDirectCostVendorInfo } from "../services/deepDiveHelper.js";
 import {
   parseInvoiceDateToYmd,
@@ -538,6 +539,7 @@ export function assembleUnifiedPortalDirectCosts({
           committedByRowOffset.set(slotRowOff, round2((committedByRowOffset.get(slotRowOff) || 0) + slotAmt));
         }
 
+        const rawSlotCostCat = String(exp.costCategory ?? exp.cost_category ?? exp.field_notes?._costCategory ?? exp.cell_notes?._costCategory ?? "").trim();
         const slotRecord = {
           slotIndex: slotIdx,
           desc: rawDesc,
@@ -549,6 +551,7 @@ export function assembleUnifiedPortalDirectCosts({
           appId: rawAppId,
           vendor: String(exp.vendor || "").trim(),
           costType: String(exp.costType || "").trim(),
+          ...(rawSlotCostCat ? { costCategory: normalizeExpenseCostCategory(rawSlotCostCat) } : {}),
           slotOverridePaymentDate: String(exp.overridePaymentDate || exp.override_payment_date || "").trim(),
           slotOverrideNote: String(exp.overrideNote || exp.override_note || "").trim(),
           slotOverrideStatus: String(exp.overrideStatus || exp.override_status || "").trim(),
@@ -1336,6 +1339,10 @@ export function assembleUnifiedPortalDirectCosts({
       isUnassigned ? (isPrePulse ? "pre-pulse" : "unassigned") : (isPrePulse ? "pre-pulse" : ""),
       isCreditNote ? "credit note" : "",
       sourceTypeInfo?.isNonBill ? `${sourceTypeInfo.label} not a bill` : "",
+      status === "None" ? "not received" : "",
+      hasActiveOverride ? "custom" : "",
+      hasLapsedOverride ? "missed" : "",
+      slotOverrideNote,
       status,
       currencyCode,
       String(netAmount),
@@ -1406,7 +1413,7 @@ export function assembleUnifiedPortalDirectCosts({
       attachedJobs,
       costCategory: (() => {
         const slotCats = new Set(
-          (jobEntries || []).flatMap((je) => (je?.slots || []).map((sl) => String(sl?.costCategory || "").toLowerCase()).filter(Boolean))
+          (jobEntries || []).flatMap((je) => (je?.slots || []).map((sl) => (sl?.costCategory ? normalizeExpenseCostCategory(sl.costCategory) : "")).filter(Boolean))
         );
         if (slotCats.has("contractor") && slotCats.has("passthrough")) return "both";
         if (slotCats.has("passthrough")) return "passthrough";
@@ -1871,7 +1878,7 @@ export function filterAndSortPortalDirectCosts(
     if (!widenAllDates && !matchesRecDateRange(it.recDate, windowBounds.fromYmd, windowBounds.toYmd)) {
       return false;
     }
-    if (!parsedQ.isEmpty && !matchesCompiledSearchQuery(it._searchText || "", parsedQ)) {
+    if (!parsedQ.isEmpty && !matchesCompiledSearchQuery(it._searchText || "", parsedQ, { numericAmounts: [it.netAmount, it.grossAmount, it.balanceNetAmount, it.balanceGrossAmount, it.nativeNetAmount, it.nativeGrossAmount] })) {
       return false;
     }
     return true;

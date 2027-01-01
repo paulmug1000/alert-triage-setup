@@ -16,6 +16,7 @@
  * ============================================================================
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -60,8 +61,36 @@ function walkRepoFiles(appRoot, relDir, out) {
   }
 }
 
+function computeLintConfigHash(appRoot) {
+  const hash = crypto.createHash("sha256");
+  const candidates = [
+    "eslint.config.mjs",
+    "eslint.config.js",
+    "eslint.config.cjs",
+    ".eslintrc",
+    ".eslintrc.json",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.yml",
+    ".eslintrc.yaml",
+    "package.json",
+  ];
+  for (const rel of candidates) {
+    const fp = path.join(appRoot, rel);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      hash.update(`${rel}\n`);
+      hash.update(fs.readFileSync(fp));
+      hash.update("\n");
+    } catch {
+      // Non-fatal if a config file cannot be read
+    }
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
 function computeDepGraphFingerprint(appRoot, relFiles) {
-  return computeFilesFingerprint(appRoot, relFiles, ["test-dep-graph-v2"]) || `${relFiles.length}:fallback`;
+  return computeFilesFingerprint(appRoot, relFiles, ["test-dep-graph-v2"]);
 }
 
 /**
@@ -104,15 +133,17 @@ function loadOrBuildTestDepGraph(appRoot) {
 
   const fingerprint = computeDepGraphFingerprint(appRoot, allFiles);
   const cachePath = path.join(appRoot, ".next", "cache", "test-dep-graph.json");
-  try {
-    if (fs.existsSync(cachePath)) {
-      const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
-      if (parsed && parsed.v === 1 && parsed.fingerprint === fingerprint) {
-        return parsed;
+  if (fingerprint) {
+    try {
+      if (fs.existsSync(cachePath)) {
+        const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+        if (parsed && parsed.v === 1 && parsed.fingerprint === fingerprint) {
+          return parsed;
+        }
       }
+    } catch {
+      // fall through to rebuild
     }
-  } catch {
-    // fall through to rebuild
   }
 
   const fileSet = new Set(allFiles);
@@ -207,21 +238,23 @@ function loadOrBuildTestDepGraph(appRoot) {
     allTestFiles,
   };
 
-  try {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    const tmp = `${cachePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(graph), "utf8");
+  if (fingerprint) {
     try {
-      fs.renameSync(tmp, cachePath);
-    } catch {
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+      const tmp = `${cachePath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(graph), "utf8");
       try {
-        fs.unlinkSync(tmp);
+        fs.renameSync(tmp, cachePath);
       } catch {
-        // ignore cleanup
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          // ignore cleanup
+        }
       }
+    } catch {
+      // ignore read-only fs
     }
-  } catch {
-    // ignore read-only fs
   }
 
   return graph;
@@ -483,6 +516,7 @@ async function main() {
     } catch {
       // non-fatal
     }
+    const configHash = computeLintConfigHash(appRoot);
     tasks.push({
       name: `eslint (${lintFiles.length} file${lintFiles.length === 1 ? "" : "s"})`,
       cmd: process.execPath,
@@ -490,7 +524,7 @@ async function main() {
         eslintBin,
         "--cache",
         "--cache-location",
-        path.join(appRoot, ".next", "cache", "eslint", ".quick_cache"),
+        path.join(appRoot, ".next", "cache", "eslint", `.quick_cache-${configHash}`),
         "--max-warnings",
         "0",
         ...lintFiles,

@@ -1251,11 +1251,14 @@ async function projectExternalCommissionsToExpenses_({
   jobsById,
   ymLookups,
   closedActualYms = new Set(),
+  todayYmd = "",
 }) {
   const outLookup = ymLookups?.Outgoings || { ymToCol: new Map(), colToYm: new Map() };
   const ymToCol = outLookup?.ymToCol instanceof Map ? outLookup.ymToCol : new Map();
   const outById = new Map((outgoingItems || []).map((it) => [String(it.id), it]));
   const firstOpenForecastYm = resolveFirstOpenForecastYm(closedActualYms);
+  const resolvedTodayYmd = /^\d{4}-\d{2}-\d{2}$/.test(todayYmd) ? todayYmd : getTodayLondonYmd();
+  void resolvedTodayYmd;
 
   // Group active external commission instalments by (outgoing_item_id, projectedYm)
   const targetByItemYm = new Map();
@@ -3555,7 +3558,7 @@ async function syncCommissionCashAdjustments_({
  * (`Other costs - delivery` / `Other costs - non-delivery`).
  * Never runs writes when Migration `0050` is not yet applied.
  */
-export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName = "" } = {}) {
+export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName = "", todayYmd: todayYmdOpt = "" } = {}) {
   if (!supabase || !clientId) return { ok: true, skipped: true, reason: "missing_args", dirtyDomains: [] };
   const schema = await checkCommissionsSchemaStatus(supabase);
   if (!schema.schemaReady) {
@@ -3652,6 +3655,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     fetchAllPagedRows((from, to) =>
       supabase
         .from("accounting_invoices")
+        // fx-columns-not-needed: only status/dates/paid-balance used for commission trigger gating
         .select("id, status, total, amount_due, amount_paid, issue_date, due_date, fully_paid_date")
         .eq("client_id", clientId)
         .order("id", { ascending: true })
@@ -3762,7 +3766,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     existingInstByCommId.get(inst.commission_id).push(inst);
   }
 
-  const todayYmd = getTodayLondonYmd();
+  const todayYmd = /^\d{4}-\d{2}-\d{2}$/.test(todayYmdOpt) ? todayYmdOpt : getTodayLondonYmd();
   const nextAllInstalments = [];
   const instIdsToDelete = [];
   const instRowsToUpdate = [];
@@ -3951,6 +3955,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
       jobsById,
       ymLookups,
       closedActualYms,
+      todayYmd,
     }),
   ]);
 

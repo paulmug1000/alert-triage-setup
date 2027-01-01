@@ -858,6 +858,7 @@ export async function evaluateEomSingleMonthCrossCheck(
     fetchAllPagedRows(() =>
       sb
         .from("pulse_jobs")
+        // coupled-select-ok: EoM cross-check uses total job direct_costs only
         .select("id, tab_type, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, job_type, start_date, end_date, no_end_date, sheet_row_num")
         .eq("client_id", ctx.clientId)
         .eq("tab_type", "confirmed")

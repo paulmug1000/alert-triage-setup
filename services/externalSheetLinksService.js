@@ -42,6 +42,7 @@ import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { hasForbiddenInternalPulseTabs } from "./googleSheetService.js";
 import { isCrmDeal } from "../utils/helpers.js";
 import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 
 export const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
 
@@ -674,98 +675,48 @@ export async function linkJobFieldToExternalSheet({
     );
   }
 
-  const preview = await previewExternalSheetCell({
-    spreadsheetUrl,
-    sheetName,
-    cellRef,
-    isSysAdmin: true,
-    sheets: sheetsApi,
-  });
-  if (!preview.ok) {
-    throw Object.assign(new Error(preview.error), { statusCode: 400 });
-  }
+  const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+  const preview = await previewExternalSheetCell({ spreadsheetUrl, sheetName, cellRef, isSysAdmin, sheets: sheetsApi });
+  if (!preview.ok) throw Object.assign(new Error(preview.error), { statusCode: 400 });
 
   const nowIso = new Date().toISOString();
   const prevExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
-  const prevLinks = prevExtra._externalLinks && typeof prevExtra._externalLinks === "object"
-    ? { ...prevExtra._externalLinks }
-    : {};
-
-  const linkObj = {
-    spreadsheetId: preview.spreadsheetId,
-    spreadsheetUrl: preview.spreadsheetUrl,
-    sheetGid: preview.sheetGid || "",
-    sheetName: preview.sheetName,
-    cellRef: preview.cellRef,
-    lastValue: preview.numericValue,
-    lastSyncedAt: nowIso,
-    lastCheckedAt: nowIso,
-    lastStatus: "ok",
-    lastError: null,
-    linkedBy: String(userEmail || "").trim(),
-    linkedAt: prevLinks[fieldType]?.linkedAt || nowIso,
-  };
-
+  const prevLinks = prevExtra._externalLinks && typeof prevExtra._externalLinks === "object" ? { ...prevExtra._externalLinks } : {};
+  const linkObj = { spreadsheetId: preview.spreadsheetId, spreadsheetUrl: preview.spreadsheetUrl, sheetGid: preview.sheetGid || "", sheetName: preview.sheetName, cellRef: preview.cellRef, lastValue: preview.numericValue, lastSyncedAt: nowIso, lastCheckedAt: nowIso, lastStatus: "ok", lastError: null, linkedBy: String(userEmail || "").trim(), linkedAt: prevLinks[fieldType]?.linkedAt || nowIso };
   const nextLinks = { ...prevLinks, [fieldType]: linkObj };
   const nextExtra = { ...prevExtra, _externalLinks: nextLinks };
-
-  const v10SchemaForLink = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ jobsReady: false }));
+  const [v10SchemaForLink, linkTki] = await Promise.all([
+    checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ jobsReady: false })),
+    loadTenantKeyInfo(ctx.clientId).catch(() => null),
+  ]);
+  const linkDcCfg = resolveDirectCostsSettings(linkTki);
+  const autoContr_ = (rev) => linkDcCfg.wave10Active && linkDcCfg.jobCostingPct > 0 && !job.job_costing_opt_out ? Math.round((Number(rev) || 0) * linkDcCfg.jobCostingPct * 100) / 100 : 0;
   const linkMetaPatch = { extra_fields: nextExtra };
   const singleDirectJobPatch = { jobId: job.id };
   if (fieldType === "directContractorCosts") {
     if (v10SchemaForLink?.jobsReady) linkMetaPatch.jc_contractor_costs = preview.numericValue;
-    const siblingPt = Number(job.jc_external_costs) || 0;
-    singleDirectJobPatch.directCosts = Math.round((preview.numericValue + siblingPt) * 100) / 100;
+    singleDirectJobPatch.directCosts = Math.round((preview.numericValue + (Number(job.jc_external_costs) || 0)) * 100) / 100;
   } else if (fieldType === "directPassthroughCosts") {
     if (v10SchemaForLink?.jobsReady) linkMetaPatch.jc_external_costs = preview.numericValue;
-    const siblingContr = Number(job.jc_contractor_costs) || 0;
+    const siblingContr = job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined ? Number(job.jc_contractor_costs) || 0 : autoContr_(job.revenue);
     singleDirectJobPatch.directCosts = Math.round((siblingContr + preview.numericValue) * 100) / 100;
   } else {
     singleDirectJobPatch[fieldType] = preview.numericValue;
+    if (fieldType === "revenue" && (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined) && linkDcCfg.wave10Active && linkDcCfg.jobCostingPct > 0 && !job.job_costing_opt_out) {
+      singleDirectJobPatch.directCosts = Math.round((autoContr_(preview.numericValue) + (Number(job.jc_external_costs) || 0)) * 100) / 100;
+    }
   }
-
-  const { error: upErr } = await sb
-    .from("pulse_jobs")
-    .update(linkMetaPatch)
-    .eq("id", job.id)
-    .eq("client_id", ctx.clientId);
+  const { error: upErr } = await sb.from("pulse_jobs").update(linkMetaPatch).eq("id", job.id).eq("client_id", ctx.clientId);
   if (upErr) throw new Error(`Failed saving external link metadata: ${upErr.message}`);
-
   const resolvedTab = String(job.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
-  const targetCol =
-    fieldType === "revenue" ? "AG"
-      : fieldType === "directContractorCosts" ? "K"
-        : fieldType === "directPassthroughCosts" ? "Q"
-          : "AH";
-  const directRes = await applyExternalSheetJobUpdatesDirect({
-    clientSheetId: ctx.clientSheetId,
-    clientName: ctx.clientName,
-    jobUpdates: [singleDirectJobPatch],
-  });
-
+  const targetCol = fieldType === "revenue" ? "AG" : fieldType === "directContractorCosts" ? "K" : fieldType === "directPassthroughCosts" ? "Q" : "AH";
+  const directRes = await applyExternalSheetJobUpdatesDirect({ clientSheetId: ctx.clientSheetId, clientName: ctx.clientName, jobUpdates: [singleDirectJobPatch] });
   if (directRes?.handled) {
-    invalidateMasterEngineCache(
-      ctx.clientName,
-      "client",
-      ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Calcs", "Dashboard", "VAT", "Cash"],
-      { invalidateSheetContext: false }
-    );
+    invalidateMasterEngineCache(ctx.clientName, "client", ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Calcs", "Dashboard", "VAT", "Cash"], { invalidateSheetContext: false });
     invalidateClientRelationalFinancialsCache(ctx.clientName);
-    await invalidatePmaClientCache(
-      ctx.clientSheetId,
-      ctx.masterSheetId || null,
-      ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-    ).catch(() => { });
-  } else {
-    await withRetry(() =>
-      sheetsApi.spreadsheets.values.update({
-        spreadsheetId: ctx.clientSheetId,
-        range: `${resolvedTab}!${targetCol}${job.sheet_row_num}`,
-        valueInputOption: "USER_ENTERED",
-        requestBody: { values: [[preview.numericValue]] },
-      })
-    );
-
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId || null, ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]).catch(() => { });
+  } else if (Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2 && ctx.clientSheetId && !String(ctx.clientSheetId).startsWith("sb-")) {
+    await withRetry(() => sheetsApi.spreadsheets.values.update({ spreadsheetId: ctx.clientSheetId, range: `${resolvedTab}!${targetCol}${job.sheet_row_num}`, valueInputOption: "USER_ENTERED", requestBody: { values: [[preview.numericValue]] } }));
     await invalidateClientAfterExternalSync_(sheetsApi, ctx, [resolvedTab]);
   }
 
@@ -931,6 +882,8 @@ export async function syncSingleJobExternalLinks({
     rowNum: updatedJob?.sheet_row_num || preJob.sheet_row_num,
     revenue: updatedJob?.revenue,
     directCosts: updatedJob?.direct_costs,
+    directContractorCosts: updatedJob?.jc_contractor_costs ?? null,
+    directPassthroughCosts: updatedJob?.jc_external_costs ?? null,
     externalSheetLinks: links,
   };
 }
@@ -990,6 +943,12 @@ export async function syncAllExternalSheetLinks({
   const rawSheets = await getExternalRawSheets_();
 
   const enabledCache = new Map();
+  const dcCfgCache = new Map();
+  const getDcCfgForClient_ = async (cId) => {
+    if (!cId) return { wave10Active: false, jobCostingPct: 0 };
+    if (!dcCfgCache.has(cId)) dcCfgCache.set(cId, resolveDirectCostsSettings(await loadTenantKeyInfo(cId).catch(() => null)));
+    return dcCfgCache.get(cId);
+  };
   const isEnabledForClient_ = async (cl) => {
     if (!cl) return false;
     const statusLower = String(cl.status || "").trim().toLowerCase();
@@ -1275,39 +1234,34 @@ export async function syncAllExternalSheetLinks({
         }
         if (fType === "directContractorCosts") {
           directJobPatch.jc_contractor_costs = res.value;
-          const siblingPt =
-            directJobPatch.jc_external_costs !== undefined
-              ? directJobPatch.jc_external_costs
-              : Number(job.jc_external_costs) || 0;
+          const siblingPt = directJobPatch.jc_external_costs !== undefined ? directJobPatch.jc_external_costs : Number(job.jc_external_costs) || 0;
           directJobPatch.directCosts = Math.round((res.value + siblingPt) * 100) / 100;
         } else if (fType === "directPassthroughCosts") {
           directJobPatch.jc_external_costs = res.value;
-          const siblingContr =
-            directJobPatch.jc_contractor_costs !== undefined
-              ? directJobPatch.jc_contractor_costs
-              : Number(job.jc_contractor_costs) || 0;
+          let siblingContr = directJobPatch.jc_contractor_costs !== undefined ? directJobPatch.jc_contractor_costs : (job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined ? Number(job.jc_contractor_costs) || 0 : 0);
+          if (directJobPatch.jc_contractor_costs === undefined && (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined)) {
+            const cDc = await getDcCfgForClient_(cl.id);
+            if (cDc.wave10Active && cDc.jobCostingPct > 0 && !job.job_costing_opt_out) {
+              const effRev = directJobPatch.revenue !== undefined ? directJobPatch.revenue : Number(job.revenue) || 0;
+              siblingContr = Math.round(effRev * cDc.jobCostingPct * 100) / 100;
+            }
+          }
           directJobPatch.directCosts = Math.round((siblingContr + res.value) * 100) / 100;
         } else {
           directJobPatch[fType] = res.value;
+          if (fType === "revenue" && directJobPatch.jc_contractor_costs === undefined && (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined)) {
+            const cDc = await getDcCfgForClient_(cl.id);
+            if (cDc.wave10Active && cDc.jobCostingPct > 0 && !job.job_costing_opt_out) {
+              const siblingPt = directJobPatch.jc_external_costs !== undefined ? directJobPatch.jc_external_costs : Number(job.jc_external_costs) || 0;
+              directJobPatch.directCosts = Math.round((Math.round(res.value * cDc.jobCostingPct * 100) / 100 + siblingPt) * 100) / 100;
+            }
+          }
         }
         hasDirectPatch = true;
         updated++;
-        details.push({
-          clientName: cl.client_name,
-          jobUuid: job.id,
-          fieldType: fType,
-          status: "updated",
-          previousValue: prevJobVal,
-          value: res.value,
-        });
+        details.push({ clientName: cl.client_name, jobUuid: job.id, fieldType: fType, status: "updated", previousValue: prevJobVal, value: res.value });
       } else if (wasErrored) {
-        details.push({
-          clientName: cl.client_name,
-          jobUuid: job.id,
-          fieldType: fType,
-          status: "recovered",
-          value: res.value,
-        });
+        details.push({ clientName: cl.client_name, jobUuid: job.id, fieldType: fType, status: "recovered", value: res.value });
       }
     }
 

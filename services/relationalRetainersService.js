@@ -2781,7 +2781,7 @@ export async function changeRetainerMonthlyAmountDirect({
   });
   const canSurgicalSplitInsert =
     validRealParent !== null && newParentRowNum !== null && Number.isInteger(newParentRowNum) && newParentRowNum >= 3;
-  const { data: confirmedTailRows } = canSurgicalSplitInsert && sbCtx?.sheetBridgeMode === "live" ? await supabase.from("pulse_jobs").select("sheet_row_num, sheet_child_row_count").eq("client_id", sbCtx.clientId).eq("tab_type", "confirmed").order("sheet_row_num", { ascending: false }).limit(5) : { data: [] };
+  const { data: confirmedTailRows } = canSurgicalSplitInsert && sbCtx?.sheetBridgeMode === "live" ? await supabase.from("pulse_jobs").select("sheet_row_num, sheet_child_row_count").eq("client_id", sbCtx.clientId).eq("tab_type", "confirmed").not("sheet_row_num", "is", null).order("sheet_row_num", { ascending: false }).limit(5) : { data: [] };
   const maxConfirmedRow1 = Math.max(Number(newParentRowNum) || 1, ...(Array.isArray(confirmedTailRows) ? confirmedTailRows : []).map((r) => (Number(r.sheet_row_num) || 0) + (Number(r.sheet_child_row_count) || 0)));
   const splitExtraStructOps =
     canSurgicalSplitInsert && sbCtx?.sheetBridgeMode === "live"
@@ -3380,13 +3380,12 @@ export async function createFixedRetainerJobDirect({
   let jcRec = "";
   let jcInvNo = "";
 
-  if (isJobCosting) {
+  const v10Create = isWave10DirectCostsV2Active(tabMetaRes?.tenantKeyInfo);
+  if (isJobCosting || v10Create) {
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 32, revNum, wOpts);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 37, startFormatted, wOpts);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 38, formattedEnd, wOpts);
-    const hasExplicitContractor =
-      (contractorCosts !== undefined && String(contractorCosts).trim() !== "") ||
-      (contractorCosts === undefined && dcNum > 0);
+    const hasExplicitContractor = (contractorCosts !== undefined && String(contractorCosts).trim() !== "") || (contractorCosts === undefined && dcNum > 0);
     if (hasExplicitContractor) {
       jcContractor = contractorCosts !== undefined ? (parseMoneyStrict_(contractorCosts) || 0) : dcNum;
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 10, jcContractor, wOpts);
@@ -3395,9 +3394,15 @@ export async function createFixedRetainerJobDirect({
       jcExt = parseMoneyStrict_(externalCosts) || 0;
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 16, jcExt, wOpts);
     }
-    const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: hasExplicitContractor });
-    for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr, wOpts);
+    if (v10Create) {
+      const w10f = buildWave10JobRowFormulas(newParentRowNum ?? 2);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 12, "", wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 13, w10f.equivContractorFormula, wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 14, w10f.contractorCheckFormula, wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 33, w10f.totalDirectCostsFormula, wOpts);
+    } else {
+      const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: hasExplicitContractor });
+      for (const [fCol, fStr] of Object.entries(jcFormulas)) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr, wOpts);
     }
     vGrid[1][33] = dcNum;
   } else {
@@ -4400,13 +4405,20 @@ export async function applyRetainerSplitInvoiceDirect({
   writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 34, vatYesNo);
   writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 35, "Retainer");
   writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 36, sanitizeFormulaInput(job.product_line || ""));
-  if (ctx.isJobCosting) {
+  const v10Mode3 = isWave10DirectCostsV2Active(sbCtx?.tenantKeyInfo);
+  if (ctx.isJobCosting || v10Mode3) {
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 32, diffNum);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 37, monthStartStr);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 38, monthEndStr);
-    const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", newRowNum || 2, { hasExplicitContractorCosts: false });
-    for (const [fCol, fStr] of Object.entries(jcMap)) {
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr);
+    if (v10Mode3) {
+      const w10f = buildWave10JobRowFormulas(newRowNum || 2);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 12, "");
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 13, w10f.equivContractorFormula);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 14, w10f.contractorCheckFormula);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 33, w10f.totalDirectCostsFormula);
+    } else {
+      const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", newRowNum || 2, { hasExplicitContractorCosts: false });
+      for (const [fCol, fStr] of Object.entries(jcMap)) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr);
     }
   } else {
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 32, diffNum);
@@ -4461,13 +4473,8 @@ export async function applyRetainerSplitInvoiceDirect({
       likelihood_pct: pj.likelihood_pct ?? null,
       copied_to_confirmed: "",
       is_job_costing: ctx.isJobCosting,
-      ...(ctx.isJobCosting
-        ? {
-            jc_start_date: "",
-            jc_end_date: "",
-            jc_job_revenue: null,
-            jc_contractor_costs: null,
-          }
+      ...(ctx.isJobCosting || v10Mode3
+        ? { jc_start_date: "", jc_end_date: "", jc_job_revenue: null, jc_contractor_costs: null, jc_external_costs: null }
         : {}),
       raw_scalars: pj.raw_scalars || {},
       custom_formulas: pj.custom_formulas || {},

@@ -250,10 +250,11 @@ export default function PortalCommissionsView({
   const instalments = useMemo(() => (Array.isArray(data?.instalments) ? data.instalments : []), [data]);
   const deals = useMemo(() => (Array.isArray(data?.deals) ? data.deals : []), [data]);
   const isJobCostingClient = Boolean(data?.isJobCosting);
+  const toFlagBool = (v) => v === true || String(v || "").trim().toLowerCase() === "yes";
   const onlyContrClient = Boolean(
     data?.wave10DirectCostsActive &&
-      data?.useDirectContractorCosts === "Yes" &&
-      data?.useDirectPassthroughCosts !== "Yes"
+      toFlagBool(data?.useDirectContractorCosts) &&
+      !toFlagBool(data?.useDirectPassthroughCosts)
   );
   const summary = data?.summary || {
     totalPayable: 0,

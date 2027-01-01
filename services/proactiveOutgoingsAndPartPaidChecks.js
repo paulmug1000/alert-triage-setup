@@ -1705,22 +1705,14 @@ export async function handleClassifyPLCategory(sheets, {
             }
             tkiPatch[targetField] = existingList;
           }
-          if (needsPassthroughKeyInfo) {
-            const prevContractors = Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [];
-            const nextContractors = prevContractors.filter((v) => !matchesTracked_(v));
-            if (nextContractors.length !== prevContractors.length) {
-              tkiPatch.contractor_categories = nextContractors;
-            }
-            const curMap = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
-              ? { ...tki.accounting_category_mappings }
-              : null;
-            if (curMap && Array.isArray(curMap.ignore)) {
-              const nextIgnore = curMap.ignore.filter((v) => !matchesTracked_(v));
-              if (nextIgnore.length !== curMap.ignore.length) {
-                curMap.ignore = nextIgnore;
-                tkiPatch.accounting_category_mappings = curMap;
-              }
-            }
+          const oppField = needsPassthroughKeyInfo ? "contractor_categories" : "passthrough_categories";
+          const prevOpp = Array.isArray(tki?.[oppField]) ? tki[oppField] : [];
+          const nextOpp = prevOpp.filter((v) => !matchesTracked_(v));
+          if (nextOpp.length !== prevOpp.length) tkiPatch[oppField] = nextOpp;
+          const curMap = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object" ? { ...tki.accounting_category_mappings } : null;
+          if (curMap && Array.isArray(curMap.ignore)) {
+            const nextIgnore = curMap.ignore.filter((v) => !matchesTracked_(v));
+            if (nextIgnore.length !== curMap.ignore.length) { curMap.ignore = nextIgnore; tkiPatch.accounting_category_mappings = curMap; }
           }
         } else if (needsSectionKeyInfo) {
           const secCfg = SECTION_TO_ACC_MAP[classification];

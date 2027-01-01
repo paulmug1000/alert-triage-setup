@@ -475,7 +475,8 @@ export function compileRetainerContractTimeline({
         (acc, inv) => {
           const amt = toNum(inv.amount, 0);
           const rech = toNum(inv.of_which_recharged ?? inv.ofWhichRechgd, 0);
-          return acc + (amt < 0 ? amt - rech : amt - Math.max(0, rech));
+          const absRech = Math.min(Math.abs(amt), Math.abs(rech));
+          return acc + (amt < 0 ? Math.min(0, amt + absRech) : Math.max(0, amt - Math.max(0, rech)));
         },
         0
       )
@@ -558,6 +559,32 @@ export function compileRetainerContractTimeline({
     totalScheduledRevenue = ROUND2(totalScheduledRevenue + effRev);
     totalScheduledDirectCosts = ROUND2(totalScheduledDirectCosts + effDc);
 
+    let effContr = 0;
+    let effPt = 0;
+    if (status !== "paused" && effDc > 0) {
+      const pickSplit = (cVal, pVal) => {
+        const hasC = cVal !== undefined && cVal !== null && cVal !== "";
+        const hasP = pVal !== undefined && pVal !== null && pVal !== "";
+        return hasC || hasP ? { c: Math.max(0, toNum(cVal, 0)), p: Math.max(0, toNum(pVal, 0)) } : null;
+      };
+      const split =
+        (directCostOverridden ? pickSplit(existing?.contractor_costs, existing?.passthrough_costs) : null) ||
+        pickSplit(tier?.monthlyContractorCosts, tier?.monthlyPassthroughCosts) ||
+        pickSplit(existing?.contractor_costs, existing?.passthrough_costs) ||
+        pickSplit(series?.base_contractor_costs ?? job?.jc_contractor_costs, series?.base_passthrough_costs ?? job?.jc_external_costs);
+      if (split && split.c + split.p > 0.0001) {
+        if (Math.abs(split.c + split.p - effDc) <= 0.01) {
+          effContr = ROUND2(split.c);
+          effPt = ROUND2(Math.max(0, effDc - effContr));
+        } else {
+          effContr = ROUND2((effDc * split.c) / (split.c + split.p));
+          effPt = ROUND2(Math.max(0, effDc - effContr));
+        }
+      } else {
+        effContr = ROUND2(effDc);
+      }
+    }
+
     const sendInfo = computeSendDateForMonth(ym, tier?.invoiceSendDay ?? 28);
     periods.push({
       periodIndex: i,
@@ -574,6 +601,8 @@ export function compileRetainerContractTimeline({
       externalLinks: extLinks,
       monthlyRevenue: effRev,
       monthlyDirectCosts: effDc,
+      monthlyContractorCosts: effContr,
+      monthlyPassthroughCosts: effPt,
       tierMonthlyRevenue: tierRev,
       tierMonthlyDirectCosts: tierDc,
       productLine: tier?.productLine || String(existing?.product_line || series?.product_line || job?.product_line || "").trim(),

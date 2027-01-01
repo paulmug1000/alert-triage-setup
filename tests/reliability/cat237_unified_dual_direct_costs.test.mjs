@@ -296,9 +296,9 @@ test("Cat237.8 — Wave 10 Sheet Bridge projection and physical sheet parity for
     baseFormulasGrid: [header],
     tenantKeyInfo: tki,
   });
-  assert.equal(projected.formulasGrid[1][10], '=IF(AG2="","",MAX(0,AG2-N(Q2))*KeyInfo!$D$12)');
+  assert.equal(projected.formulasGrid[1][10], '=IF(AG2="","",MAX(0,AG2-MAX(0,N(Q2)))*KeyInfo!$D$12)');
   assert.equal(projected.formulasGrid[1][12] ?? "", "");
-  assert.equal(projected.formulasGrid[1][13], '=IF(OR(AG2="",KeyInfo!$D$12=0),"",MAX(0,AG2-N(Q2))*KeyInfo!$D$12)');
+  assert.equal(projected.formulasGrid[1][13], '=IF(OR(AG2="",KeyInfo!$D$12=0),"",MAX(0,AG2-MAX(0,N(Q2)))*KeyInfo!$D$12)');
   assert.equal(projected.formulasGrid[1][33], '=IF(N(K2)+N(Q2)=0,"",N(K2)+N(Q2))');
   assert.equal(projected.formulasGrid[2][10] ?? "", ""); // Opt-out skips auto Col K formula
 
@@ -548,7 +548,7 @@ test("Cat237.12 — Shifted fixed-retainer period_ym clears collisions before up
       tab_type: "confirmed",
       series_key: "acme::retainer",
       customer_name: "Acme",
-      job_name: "Retainer",
+      series_name: "Retainer",
       project_code: "R-1",
       base_revenue: 1000,
       base_direct_costs: 0,
@@ -801,7 +801,7 @@ test("Cat237.15 — UI visibility helper, Income lock inversion, net-of-passthro
     { useDirectContractorCosts: true, jobCostingPct: 0.5 },
     { optOut: false }
   );
-  assert.equal(upgradedAuto.custom_formulas["0:10"], '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)');
+  assert.equal(upgradedAuto.custom_formulas["0:10"], '=IF(AG5="","",MAX(0,AG5-MAX(0,N(Q5)))*KeyInfo!$D$12)');
 
   const keptCustom = enrichWave10JobForSheetBridgeProjection(
     { id: "j-custom-k", custom_formulas: { "0:10": "=BY5" } },
@@ -812,13 +812,13 @@ test("Cat237.15 — UI visibility helper, Income lock inversion, net-of-passthro
   assert.equal(keptCustom.custom_formulas["0:10"], "=BY5");
 
   const compiled = compileJobEntityA1FormulaToSemantic(
-    '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)',
+    '=IF(AG5="","",MAX(0,AG5-MAX(0,N(Q5)))*KeyInfo!$D$12)',
     { tabName: "Confirmed", isJobCosting: false, isWave10V2: true, parentRow1: 5 }
   );
   assert.equal(compiled.kind, "semantic");
   assert.equal(
     compiled.semanticFormula,
-    '=IF(@{job.revenue}="","",MAX(0,@{job.revenue}-N(@{job.jc_external_costs}))*@{keyinfo.job_costing_pct})'
+    '=IF(@{job.revenue}="","",MAX(0,@{job.revenue}-MAX(0,N(@{job.jc_external_costs})))*@{keyinfo.job_costing_pct})'
   );
   assert.equal(
     renderJobSemanticFormulaToSheetA1(compiled.semanticFormula, {
@@ -827,7 +827,7 @@ test("Cat237.15 — UI visibility helper, Income lock inversion, net-of-passthro
       isWave10V2: true,
       parentRow1: 5,
     }),
-    '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)'
+    '=IF(AG5="","",MAX(0,AG5-MAX(0,N(Q5)))*KeyInfo!$D$12)'
   );
 
   // 1) UI visibility state & labels across all 4 combinations
@@ -870,7 +870,6 @@ test("Cat237.15 — UI visibility helper, Income lock inversion, net-of-passthro
   assert.equal(incCfg.useDirectContractorCosts, true);
   assert.equal(incCfg.jobCostingPct, 0.5);
   assert.deepEqual(INCOME_MODE_COERCIONS, [
-    ["customisation.directCostsMode", "Pass-through"],
     ["customisation.useDirectPassthroughCosts", "Yes"],
   ]);
   assert.equal(getIncomeModeStageWarning("customisation.useDirectContractorCosts", "Yes", "Income", "TestCo"), "");
@@ -913,7 +912,7 @@ test("Cat237.15 — UI visibility helper, Income lock inversion, net-of-passthro
 
   assert.equal(
     buildWave10JobRowFormulas(5).autoContractorFormula,
-    '=IF(AG5="","",MAX(0,AG5-N(Q5))*KeyInfo!$D$12)'
+    '=IF(AG5="","",MAX(0,AG5-MAX(0,N(Q5)))*KeyInfo!$D$12)'
   );
   assert.equal(
     buildWave10PerformanceR63Formula("G", 1),

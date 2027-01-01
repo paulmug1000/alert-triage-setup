@@ -679,10 +679,10 @@ export function scanAstSupabaseRpcAndExtendedChains(src, relPath, options) {
   return violations;
 }
 
-const DIRECT_COSTS_COUPLED_TABLES = new Set([
-  "pulse_jobs",
-  "pulse_retainer_series",
-  "pulse_retainer_rate_tiers",
+const DIRECT_COSTS_COUPLED_COLS = new Map([
+  ["pulse_jobs", { total: "direct_costs", contractor: "jc_contractor_costs", passthrough: "jc_external_costs" }],
+  ["pulse_retainer_series", { total: "base_direct_costs", contractor: "base_contractor_costs", passthrough: "base_passthrough_costs" }],
+  ["pulse_retainer_rate_tiers", { total: "monthly_direct_costs", contractor: "monthly_contractor_costs", passthrough: "monthly_passthrough_costs" }],
 ]);
 const FX_COUPLED_TABLES = new Set([
   "accounting_invoices",
@@ -702,9 +702,10 @@ const FX_COUPLED_TABLES = new Set([
 export function scanCoupledSelectAndPartialConflictGuards(src, relPath, schema = null) {
   /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
   const violations = [];
-  if (!src || relPath.startsWith("scripts/") || relPath.startsWith("tests/")) return violations;
+  if (!src || relPath.startsWith("tests/")) return violations;
+  const isScript = relPath.startsWith("scripts/");
   const lines = String(src).split(/\r?\n/);
-  const chainRe = /\.from\(\s*["']([a-z0-9_]+)["']\s*\)([\s\S]{0,420}?)(?:;|\n\s*\n)/g;
+  const chainRe = /\.from\(\s*["']([a-z0-9_]+)["']\s*\)((?:(?!\.from\s*\()[\s\S]){0,420}?)(?=;|\n\s*\n|\.from\s*\(|$)/g;
   let m;
   while ((m = chainRe.exec(src)) !== null) {
     const tbl = m[1].toLowerCase();
@@ -714,35 +715,39 @@ export function scanCoupledSelectAndPartialConflictGuards(src, relPath, schema =
     const curLine = lines[lineIdx] || "";
     const windowTxt = `${prevLine}\n${curLine}\n${body}`;
 
-    const selM = body.match(/\.select\(\s*["'`]([^"'`]+)["'`]/);
+    const selM = !isScript ? body.match(/\.select\(\s*["'`]([^"'`]+)["'`]/) : null;
     if (selM) {
       const colsRaw = selM[1];
       if (!colsRaw.includes("*")) {
-        if (
-          DIRECT_COSTS_COUPLED_TABLES.has(tbl) &&
-          /\bdirect_costs\b/.test(colsRaw) &&
-          (!/\bjc_contractor_costs\b/.test(colsRaw) || !/\bjc_external_costs\b/.test(colsRaw)) &&
-          !/coupled-select-ok:/i.test(windowTxt)
-        ) {
-          violations.push({
-            rule: "COUPLED_DIRECT_COSTS_SELECT_MISSING",
-            file: relPath,
-            line: lineIdx + 1,
-            message: `.from("${tbl}").select(...) selects "direct_costs" without both "jc_contractor_costs" and "jc_external_costs". Include both Wave 10 bucket columns or annotate // coupled-select-ok: <reason>.`,
-          });
+        const dcSpec = DIRECT_COSTS_COUPLED_COLS.get(tbl);
+        if (dcSpec) {
+          const totalRe = new RegExp(`\\b${dcSpec.total}\\b`);
+          const contrRe = new RegExp(`\\b${dcSpec.contractor}\\b`);
+          const ptRe = new RegExp(`\\b${dcSpec.passthrough}\\b`);
+          if (
+            totalRe.test(colsRaw) &&
+            (!contrRe.test(colsRaw) || !ptRe.test(colsRaw)) &&
+            !/coupled-select-ok:/i.test(windowTxt)
+          ) {
+            violations.push({
+              rule: "COUPLED_DIRECT_COSTS_SELECT_MISSING",
+              file: relPath,
+              line: lineIdx + 1,
+              message: `.from("${tbl}").select(...) selects "${dcSpec.total}" without both "${dcSpec.contractor}" and "${dcSpec.passthrough}". Include both Wave 10 bucket columns or annotate // coupled-select-ok: <reason>.`,
+            });
+          }
         }
         if (
           FX_COUPLED_TABLES.has(tbl) &&
           /\b(?:sub_total|total|net_amount|gross_amount)\b/.test(colsRaw) &&
-          !/\bcurrency_code\b/.test(colsRaw) &&
-          !/\bcurrency_rate\b/.test(colsRaw) &&
+          (!/\bcurrency_code\b/.test(colsRaw) || !/\bcurrency_rate\b/.test(colsRaw)) &&
           !/fx-columns-not-needed:/i.test(windowTxt)
         ) {
           violations.push({
             rule: "COUPLED_FX_COLUMNS_SELECT_MISSING",
             file: relPath,
             line: lineIdx + 1,
-            message: `.from("${tbl}").select(...) selects monetary totals without "currency_code" or "currency_rate". Include FX columns or annotate // fx-columns-not-needed: <reason>.`,
+            message: `.from("${tbl}").select(...) selects monetary totals without both "currency_code" and "currency_rate". Include FX columns or annotate // fx-columns-not-needed: <reason>.`,
           });
         }
       }

@@ -1,9 +1,31 @@
+import { createBoundedMap } from "./boundedLruMap.js";
+
 const ALNUM_CHAR_RE = /[\p{L}\p{N}]/u;
-const COMPILED_QUERY_CACHE = new Map();
-const MAX_COMPILED_QUERY_CACHE = 250;
+const PRE_QUOTE_BREAK_RE = /[\s([:+\-=]/;
+const COMPILED_QUERY_CACHE = createBoundedMap(250);
+const EMPTY_COMPILED_QUERY = Object.freeze({
+  raw: "",
+  rawLower: "",
+  phrases: Object.freeze([]),
+  tokens: Object.freeze([]),
+  terms: Object.freeze([]),
+  hasQuotes: false,
+  isEmpty: true,
+});
 
 function isOpeningQuote(ch) {
   return ch === '"' || ch === "\u201C";
+}
+
+function isEffectiveOpeningQuote(str, idx) {
+  const ch = str[idx];
+  if (isOpeningQuote(ch)) return true;
+  if (ch === "\u201D" && idx + 1 < str.length && ALNUM_CHAR_RE.test(str[idx + 1])) {
+    for (let k = idx + 1; k < str.length; k++) {
+      if (str[k] === "\u201D" || str[k] === '"') return true;
+    }
+  }
+  return false;
 }
 
 function isClosingQuoteFor(openCh, ch) {
@@ -67,7 +89,7 @@ export function parseSearchQuery(query, { preserveCase = false } = {}) {
     while (i < len && /\s/.test(src[i])) i++;
     if (i >= len) break;
 
-    if (isOpeningQuote(src[i])) {
+    if (isEffectiveOpeningQuote(src, i)) {
       hasQuotes = true;
       const openCh = src[i];
       i++;
@@ -85,7 +107,7 @@ export function parseSearchQuery(query, { preserveCase = false } = {}) {
 
     const start = i;
     while (i < len && !/\s/.test(src[i])) {
-      if (isOpeningQuote(src[i]) && i > start && /\s/.test(src[i - 1])) {
+      if (isEffectiveOpeningQuote(src, i) && i > start && PRE_QUOTE_BREAK_RE.test(src[i - 1])) {
         break;
       }
       i++;
@@ -139,22 +161,15 @@ export function compileSearchQuery(query) {
   }
   const key = String(query ?? "").trim();
   if (!key) {
-    return {
-      raw: "",
-      rawLower: "",
-      phrases: [],
-      tokens: [],
-      terms: [],
-      hasQuotes: false,
-      isEmpty: true,
-    };
+    return EMPTY_COMPILED_QUERY;
   }
   const cached = COMPILED_QUERY_CACHE.get(key);
   if (cached) return cached;
   const parsed = parseSearchQuery(key, { preserveCase: false });
-  if (COMPILED_QUERY_CACHE.size >= MAX_COMPILED_QUERY_CACHE) {
-    COMPILED_QUERY_CACHE.clear();
-  }
+  Object.freeze(parsed.phrases);
+  Object.freeze(parsed.tokens);
+  Object.freeze(parsed.terms);
+  Object.freeze(parsed);
   COMPILED_QUERY_CACHE.set(key, parsed);
   return parsed;
 }
@@ -229,18 +244,53 @@ function normalizeHaystack(haystackOrFields) {
 
 function matchesNumericAmount(token, numericAmounts) {
   if (!Array.isArray(numericAmounts) || numericAmounts.length === 0) return false;
-  const cleaned = token
-    .replaceAll("£", "")
-    .replaceAll("$", "")
-    .replaceAll("€", "")
-    .replaceAll(",", "")
-    .trim();
-  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return false;
-  const val = parseFloat(cleaned);
-  if (!Number.isFinite(val)) return false;
+  let s = String(token || "").trim();
+  if (!s) return false;
+  const isParenNeg = s.startsWith("(") && s.endsWith(")");
+  s = s.replaceAll("£", "").replaceAll("$", "").replaceAll("€", "").replace(/\s+/g, "");
+  if (isParenNeg) s = s.slice(1, -1);
+  const isNeg = isParenNeg || s.startsWith("-") || s.startsWith("\u2212");
+  if (s.startsWith("-") || s.startsWith("\u2212")) s = s.slice(1);
+  if (!s || !/^\d[\d.,]*$/.test(s)) return false;
+
+  const lastComma = s.lastIndexOf(",");
+  const lastDot = s.lastIndexOf(".");
+  let normalized = "";
+  if (lastComma !== -1 && lastDot !== -1) {
+    normalized = lastComma > lastDot ? s.replaceAll(".", "").replace(",", ".") : s.replaceAll(",", "");
+  } else if (lastComma !== -1) {
+    const afterComma = s.slice(lastComma + 1);
+    const commaCount = (s.match(/,/g) || []).length;
+    if (commaCount === 1 && /^\d{1,2}$/.test(afterComma)) {
+      normalized = s.replace(",", ".");
+    } else if (/^\d{1,3}(?:,\d{3})+$/.test(s)) {
+      normalized = s.replaceAll(",", "");
+    } else {
+      return false;
+    }
+  } else if (lastDot !== -1) {
+    const dotCount = (s.match(/\./g) || []).length;
+    if (dotCount > 1) {
+      if (/^\d{1,3}(?:\.\d{3})+$/.test(s)) normalized = s.replaceAll(".", "");
+      else return false;
+    } else if (/^\d{1,2}$/.test(s.slice(lastDot + 1))) {
+      normalized = s;
+    } else {
+      return false;
+    }
+  } else {
+    normalized = s;
+  }
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return false;
+  const absVal = parseFloat(normalized);
+  if (!Number.isFinite(absVal)) return false;
+  const signedVal = isNeg ? -absVal : absVal;
   for (let i = 0; i < numericAmounts.length; i++) {
     const amt = Number(numericAmounts[i]);
-    if (amt > 0 && Math.abs(amt - val) < 0.009) return true;
+    if (!Number.isFinite(amt) || amt === 0) continue;
+    if (isNeg ? Math.abs(amt - signedVal) < 0.009 : Math.abs(Math.abs(amt) - absVal) < 0.009) {
+      return true;
+    }
   }
   return false;
 }
@@ -339,8 +389,34 @@ export function findSearchHighlightRanges(text, query) {
   if (parsed.isEmpty) return [];
 
   const lower = str.toLowerCase();
+  let lowerToOrigStart = null;
+  let lowerToOrigEnd = null;
+  if (lower.length !== str.length) {
+    lowerToOrigStart = new Int32Array(lower.length);
+    lowerToOrigEnd = new Int32Array(lower.length);
+    let lPos = 0;
+    for (let oIdx = 0; oIdx < str.length; ) {
+      const cp = str.codePointAt(oIdx);
+      const ch = String.fromCodePoint(cp);
+      const oEnd = oIdx + ch.length;
+      const chLower = ch.toLowerCase();
+      for (let k = 0; k < chLower.length && lPos + k < lower.length; k++) {
+        lowerToOrigStart[lPos + k] = oIdx;
+        lowerToOrigEnd[lPos + k] = oEnd;
+      }
+      lPos += chLower.length;
+      oIdx = oEnd;
+    }
+  }
   /** @type {Array<[number, number]>} */
   const rawRanges = [];
+  const pushRange = (lStart, lEnd) => {
+    if (lowerToOrigStart && lowerToOrigEnd) {
+      rawRanges.push([lowerToOrigStart[lStart], lowerToOrigEnd[lEnd - 1]]);
+    } else {
+      rawRanges.push([lStart, lEnd]);
+    }
+  };
 
   for (let i = 0; i < parsed.phrases.length; i++) {
     const phrase = parsed.phrases[i];
@@ -349,7 +425,7 @@ export function findSearchHighlightRanges(text, query) {
     while (pos <= lower.length - phrase.length) {
       const idx = findExactPhraseIndex(lower, phrase, pos);
       if (idx === -1) break;
-      rawRanges.push([idx, idx + phrase.length]);
+      pushRange(idx, idx + phrase.length);
       pos = idx + phrase.length;
     }
   }
@@ -361,7 +437,7 @@ export function findSearchHighlightRanges(text, query) {
     while (pos <= lower.length - tok.length) {
       const idx = lower.indexOf(tok, pos);
       if (idx === -1) break;
-      rawRanges.push([idx, idx + tok.length]);
+      pushRange(idx, idx + tok.length);
       pos = idx + tok.length;
     }
   }

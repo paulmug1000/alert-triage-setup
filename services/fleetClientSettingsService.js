@@ -110,7 +110,7 @@ const SCHED_SELECT_COLUMNS =
   "client_id, client_name, automation_enabled, inv_freq, crm_freq, exp_freq";
 
 const NB_SELECT_COLUMNS =
-  "client_id, client_name, use_targets, use_budget_for_targets, direct_costs_pct, budget_rollups";
+  "client_id, client_name, use_targets, use_budget_for_targets, direct_costs_pct, budget_rollups, field_notes";
 
 const OUTGOING_112_SELECT_COLUMNS =
   "client_id, client_name, sheet_row_num, name, raw_scalars";
@@ -769,10 +769,14 @@ export async function applyFleetClientSettingsUpdates({
   if (!sb) throw new Error("Supabase admin client is not configured.");
 
   const targetIds = validatedBatch.map((u) => u.clientId);
+  const dcV2FleetStatus = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ nbToFindReady: false }));
+  const nbSelectCols = dcV2FleetStatus?.nbToFindReady
+    ? `${NB_SELECT_COLUMNS}, direct_contractor_costs_pct, direct_passthrough_costs_pct`
+    : NB_SELECT_COLUMNS;
   const [clientsRes, tkiRes, nbRes, schedRes, globalRes] = await Promise.all([
     sb.from("clients").select(CLIENT_SELECT_COLUMNS).in("id", targetIds),
     sb.from("tenant_key_info").select(TKI_SELECT_COLUMNS).in("client_id", targetIds),
-    sb.from("pulse_nb_to_find").select(NB_SELECT_COLUMNS).in("client_id", targetIds),
+    sb.from("pulse_nb_to_find").select(nbSelectCols).in("client_id", targetIds),
     sb.from("sync_schedules").select(SCHED_SELECT_COLUMNS).in("client_id", targetIds),
     getGlobalSettings({ supabase: sb }),
   ]);
@@ -787,6 +791,32 @@ export async function applyFleetClientSettingsUpdates({
   const nbById = new Map((nbRes.data || []).map((r) => [r.client_id, r]));
   const schedById = new Map((schedRes.data || []).map((r) => [r.client_id, r]));
   const defaultKpiColourRules = globalRes?.settings?.defaultKpiColourRules || null;
+
+  // Pre-validate cross-field invariants across the entire batch before mutating any client
+  for (const entry of validatedBatch) {
+    const preClient = clientById.get(entry.clientId);
+    if (!preClient || String(preClient.status || "").toLowerCase() === "archived") continue;
+    const preTki = tkiById.get(preClient.id) || {};
+    const preRevFocus =
+      entry.changes["customisation.revenueFocus"] !== undefined
+        ? entry.changes["customisation.revenueFocus"]
+        : String(preTki.revenue_or_income_mode || "Revenue").trim();
+    if (
+      preRevFocus === "Income" &&
+      entry.changes["customisation.useDirectPassthroughCosts"] === "No"
+    ) {
+      throw createHttpError_(
+        `Direct pass-through costs must be enabled when Revenue or income focus is set to Income (${preClient.client_name}).`,
+        400
+      );
+    }
+    if (
+      entry.changes["jobs.jobCostingPct"] !== undefined &&
+      normalizeJobCostingPct(entry.changes["jobs.jobCostingPct"], 0) > 0
+    ) {
+      entry.changes["customisation.useDirectContractorCosts"] = "Yes";
+    }
+  }
 
   /** @type {Array<{ clientName: string, settingId: string, reason: string }>} */
   const skipped = [];
@@ -1005,7 +1035,7 @@ export async function applyFleetClientSettingsUpdates({
               if (didRecalcInSaveClientSettings || directHandled) {
                 const { data: freshNb, error: freshNbErr } = await sb
                   .from("pulse_nb_to_find")
-                  .select(NB_SELECT_COLUMNS)
+                  .select(nbSelectCols)
                   .eq("client_id", clientRow.id)
                   .maybeSingle();
                 if (freshNbErr) {
@@ -1038,6 +1068,24 @@ export async function applyFleetClientSettingsUpdates({
                   defaultUseBudget: changes["nbToFind.useBudgetForTargets"] === "Yes",
                 };
               }
+              const nextDcPctStr = hasNbDc
+                ? `${Math.round(parseRatioFromPercentStr_(changes["nbToFind.directCostsPct"]) * 10000) / 100}%`
+                : fmtPct_(effectiveNb?.direct_costs_pct, "0%");
+              const prevFn =
+                effectiveNb?.field_notes && typeof effectiveNb.field_notes === "object"
+                  ? effectiveNb.field_notes
+                  : {};
+              const nextFn = { ...prevFn };
+              const nextContrPct = hasNbDc
+                ? (String(tki?.direct_costs_mode || "").toLowerCase() === "pass-through" ? "0%" : nextDcPctStr)
+                : fmtPct_(effectiveNb?.direct_contractor_costs_pct ?? prevFn.direct_contractor_costs_pct, "0%");
+              const nextPtPct = hasNbDc
+                ? (String(tki?.direct_costs_mode || "").toLowerCase() === "pass-through" ? nextDcPctStr : "0%")
+                : fmtPct_(effectiveNb?.direct_passthrough_costs_pct ?? prevFn.direct_passthrough_costs_pct, "0%");
+              if (hasNbDc) {
+                nextFn.direct_contractor_costs_pct = nextContrPct;
+                nextFn.direct_passthrough_costs_pct = nextPtPct;
+              }
               const nbPayload = {
                 client_id: clientRow.id,
                 client_name: resolvedName,
@@ -1047,10 +1095,15 @@ export async function applyFleetClientSettingsUpdates({
                 use_budget_for_targets: hasNbUseBud
                   ? changes["nbToFind.useBudgetForTargets"]
                   : toYesNo_(effectiveNb?.use_budget_for_targets, "Yes"),
-                direct_costs_pct: hasNbDc
-                  ? `${Math.round(parseRatioFromPercentStr_(changes["nbToFind.directCostsPct"]) * 10000) / 100}%`
-                  : fmtPct_(effectiveNb?.direct_costs_pct, "0%"),
+                direct_costs_pct: nextDcPctStr,
                 budget_rollups: nextRollups,
+                field_notes: nextFn,
+                ...(dcV2FleetStatus?.nbToFindReady
+                  ? {
+                      direct_contractor_costs_pct: nextContrPct,
+                      direct_passthrough_costs_pct: nextPtPct,
+                    }
+                  : {}),
                 updated_at: nowIso,
               };
               const { error: nbErr } = await sb

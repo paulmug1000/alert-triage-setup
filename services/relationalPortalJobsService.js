@@ -1150,7 +1150,8 @@ export async function savePortalJobDirect({
           { key: "leadSrc", hasInput: job.leadSource !== undefined, nextVal: job.leadSource, prevVal: sourceJob.lead_source ?? "" },
           { key: "prodLine", hasInput: job.productLine !== undefined, nextVal: job.productLine, prevVal: sourceJob.product_line ?? "" },
           { key: "projectRetainer", hasInput: job.projectRetainer !== undefined, nextVal: job.projectRetainer, prevVal: sourceJob.job_type ?? "" },
-          { key: "externalCosts", hasInput: isJobCosting && job.externalCosts !== undefined, nextVal: job.externalCosts, prevVal: sourceJob.jc_external_costs ?? "" },
+          { key: "contractorCosts", hasInput: (isJobCosting || isWave10V2) && (job.contractorCosts !== undefined || job.directContractorCosts !== undefined), nextVal: job.contractorCosts ?? job.directContractorCosts, prevVal: sourceJob.jc_contractor_costs ?? "" },
+          { key: "externalCosts", hasInput: (isJobCosting || isWave10V2) && (job.externalCosts !== undefined || job.directPassthroughCosts !== undefined), nextVal: job.externalCosts ?? job.directPassthroughCosts, prevVal: sourceJob.jc_external_costs ?? "" },
           { key: "vat", hasInput: job.vat !== undefined, nextVal: job.vat, prevVal: sourceJob.vat_applicable ?? "Yes" },
         ];
         const changedLocked = {};
@@ -2346,6 +2347,12 @@ export async function savePortalJobDirect({
     if (extLinks.directCosts && cols.directCosts !== -1 && existingParentMixed[cols.directCosts] !== undefined) {
       updatedParentRow[cols.directCosts] = existingParentMixed[cols.directCosts];
     }
+    if (extLinks.directContractorCosts && cols.contractorCosts !== -1 && existingParentMixed[cols.contractorCosts] !== undefined) {
+      updatedParentRow[cols.contractorCosts] = existingParentMixed[cols.contractorCosts];
+    }
+    if (extLinks.directPassthroughCosts && cols.externalCosts !== -1 && existingParentMixed[cols.externalCosts] !== undefined) {
+      updatedParentRow[cols.externalCosts] = existingParentMixed[cols.externalCosts];
+    }
   }
 
   if (didPortalRetainerStartChange) {
@@ -3173,7 +3180,7 @@ export async function confirmPortalJobDirect({
     if (pipeJob.retainer_series_id) {
       const { data: sRow } = await supabase
         .from("pulse_retainer_series")
-        .select("id, series_type, series_name, base_revenue, base_direct_costs, invoice_send_day, end_date, no_end_date")
+        .select("id, series_type, series_name, base_revenue, base_direct_costs, invoice_send_day, end_date, no_end_date") // coupled-select-ok: pre-0096 safe variable retainer tag metadata lookup
         .eq("client_id", sbCtx.clientId)
         .eq("id", pipeJob.retainer_series_id)
         .maybeSingle();

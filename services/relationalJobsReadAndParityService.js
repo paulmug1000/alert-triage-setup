@@ -14,6 +14,7 @@ import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
 
 if (typeof window !== "undefined") {
@@ -1292,11 +1293,13 @@ export function buildRelationalFormattedTabRowsFromBundle(
       }
       if (!scalarFallback[37] && job.jc_start_date) scalarFallback[37] = job.jc_start_date;
       if (!scalarFallback[38] && job.jc_end_date) scalarFallback[38] = job.jc_end_date;
-      scalarFallback[10] = job.jc_contractor_costs ?? "";
-      scalarFallback[16] = job.jc_external_costs ?? "";
       scalarFallback[17] = job.recharged_expenses ?? "";
     } else if (tabName === "Confirmed") {
       scalarFallback[17] = job.recharged_expenses ?? "";
+    }
+    if (job.is_job_costing || isWave10DirectCostsV2Active(bundle?.tenantKeyInfo)) {
+      scalarFallback[10] = job.jc_contractor_costs ?? "";
+      scalarFallback[16] = job.jc_external_costs ?? "";
     }
 
     const __dateCells = Object.create(null);

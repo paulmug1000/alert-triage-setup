@@ -296,22 +296,46 @@ export function resolveBudgetDirectCostsMonth({
   round2Fn,
 }) {
   const assumedDcPct = resolveAssumedPctFn(assumedDcByFy[curFyStartYm], mInFy);
+  const fyAssumedCfg = assumedDcByFy?.[curFyStartYm];
+  const hasRollupSplit = Boolean(
+    v10Bud &&
+      fyAssumedCfg &&
+      fyAssumedCfg.enabled &&
+      (fyAssumedCfg.contractorPctOfRevenue !== undefined || fyAssumedCfg.passthroughPctOfRevenue !== undefined)
+  );
   const rawContrByFy = tenantKeyInfo?.key_info_extra?.assumedDirectContractorCostsByFy;
   const rawPtByFy = tenantKeyInfo?.key_info_extra?.assumedDirectPassthroughCostsByFy;
-  const budAssumedContrPct =
-    v10Bud && rawContrByFy?.[curFyStartYm] !== undefined ? Number(rawContrByFy[curFyStartYm]) || 0 : null;
-  const budAssumedPtPct =
-    v10Bud && rawPtByFy?.[curFyStartYm] !== undefined ? Number(rawPtByFy[curFyStartYm]) || 0 : null;
+  const budAssumedContrPct = hasRollupSplit
+    ? (Number(fyAssumedCfg.contractorPctOfRevenue) || 0) / 100
+    : v10Bud && rawContrByFy?.[curFyStartYm] !== undefined
+      ? Number(rawContrByFy[curFyStartYm]) || 0
+      : null;
+  const budAssumedPtPct = hasRollupSplit
+    ? (Number(fyAssumedCfg.passthroughPctOfRevenue) || 0) / 100
+    : v10Bud && rawPtByFy?.[curFyStartYm] !== undefined
+      ? Number(rawPtByFy[curFyStartYm]) || 0
+      : null;
   let r18 = 0;
   let r18Contr = 0;
   let r18Pt = 0;
   let unpinnedDcSum = 0;
   const dcCfgBud = v10Bud ? resolveDirectCostsSettings(tenantKeyInfo) : null;
   const v10BudNoNo = Boolean(dcCfgBud && !dcCfgBud.useDirectContractorCosts && !dcCfgBud.useDirectPassthroughCosts);
+  const splitFallbackDc_ = (total) => {
+    if (v10BudNoNo) return { contr: 0, pt: 0 };
+    if (v10Bud && dcCfgBud) {
+      if (dcCfgBud.useDirectContractorCosts && !dcCfgBud.useDirectPassthroughCosts) return { contr: total, pt: 0 };
+      if (!dcCfgBud.useDirectContractorCosts && dcCfgBud.useDirectPassthroughCosts) return { contr: 0, pt: total };
+      return isIncome ? { contr: 0, pt: total } : { contr: total, pt: 0 };
+    }
+    const contr = isIncome ? 0 : isContrDC ? total : 0;
+    return { contr, pt: total - contr };
+  };
   if (v10Bud && (budAssumedContrPct !== null || budAssumedPtPct !== null)) {
     const cPct = budAssumedContrPct ?? 0;
     const pPct = budAssumedPtPct ?? 0;
-    const totPct = cPct + pPct;
+    const totSplit = cPct + pPct;
+    const totPct = hasRollupSplit && assumedDcPct !== null ? assumedDcPct : totSplit;
     rows.R13[m] = round2Fn(Math.max(0, rows.R5[m]) * totPct);
     rows.R14[m] = round2Fn(Math.max(0, rows.R6[m]) * totPct);
     rows.R15[m] = round2Fn(Math.max(0, rows.R7[m]) * totPct);
@@ -319,7 +343,7 @@ export function resolveBudgetDirectCostsMonth({
     rows.R17[m] = round2Fn(Math.max(0, rows.R9[m]) * totPct);
     unpinnedDcSum = round2Fn(Math.max(0, unpinnedRevSum) * totPct);
     r18 = rows.R13[m] + rows.R14[m] + rows.R15[m] + rows.R16[m] + rows.R17[m] + unpinnedDcSum;
-    r18Contr = round2Fn(r18 * (totPct > 0 ? cPct / totPct : 0));
+    r18Contr = round2Fn(r18 * (totSplit > 0 ? cPct / totSplit : 0));
     r18Pt = r18 - r18Contr;
   } else if (assumedDcPct !== null) {
     rows.R13[m] = round2Fn(Math.max(0, rows.R5[m]) * assumedDcPct);
@@ -329,8 +353,9 @@ export function resolveBudgetDirectCostsMonth({
     rows.R17[m] = round2Fn(Math.max(0, rows.R9[m]) * assumedDcPct);
     unpinnedDcSum = round2Fn(Math.max(0, unpinnedRevSum) * assumedDcPct);
     r18 = rows.R13[m] + rows.R14[m] + rows.R15[m] + rows.R16[m] + rows.R17[m] + unpinnedDcSum;
-    r18Contr = v10BudNoNo || isIncome ? 0 : isContrDC ? r18 : 0;
-    r18Pt = v10BudNoNo ? 0 : r18 - r18Contr;
+    const sp = splitFallbackDc_(r18);
+    r18Contr = sp.contr;
+    r18Pt = sp.pt;
   } else {
     for (const rn of dcRows) {
       const it = itemsByRowNum.get(rn);
@@ -342,8 +367,9 @@ export function resolveBudgetDirectCostsMonth({
       unpinnedDcSum += resolveLineCellFn(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
     }
     r18 += unpinnedDcSum;
-    r18Contr = v10BudNoNo || isIncome ? 0 : isContrDC ? r18 : 0;
-    r18Pt = v10BudNoNo ? 0 : r18 - r18Contr;
+    const sp = splitFallbackDc_(r18);
+    r18Contr = sp.contr;
+    r18Pt = sp.pt;
   }
   rows.R18[m] = r18;
   if (rows.R18_contractor) rows.R18_contractor[m] = r18Contr;

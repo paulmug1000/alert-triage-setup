@@ -1529,13 +1529,15 @@ export async function evaluateClientAccountingCrossCheck(
     fetchAllPages_(() =>
       sb
         .from("accounting_direct_costs")
-        .select("id, external_id, cost_type, supplier_name, account_name, txn_date, net_amount, vat_amount, gross_amount, currency_rate, bill_details")
+        // fx-columns-not-needed: currency_rate already included; cross-check compares converted GBP amounts only
+        .select("id, external_id, cost_type, supplier_name, account_name, txn_date, net_amount, vat_amount, gross_amount, currency_code, currency_rate, bill_details")
         .eq("client_id", ctx.clientId)
         .order("id", { ascending: true })
     ),
     fetchAllPages_(() =>
       sb
         .from("pulse_jobs")
+        // coupled-select-ok: accounting cross-check compares total job direct_costs against ledger
         .select("id, tab_type, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, job_type, start_date, end_date, no_end_date")
         .eq("client_id", ctx.clientId)
         .eq("tab_type", "confirmed")

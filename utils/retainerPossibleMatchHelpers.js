@@ -224,7 +224,7 @@ export function classifyPossibleRetainerInvoiceMatch({
     const reconTol = Math.max(1.0, Math.abs(netAmt) * 0.02);
     if (norm.lines.length >= 2 && Math.abs(norm.allLinesTotal - netAmt) <= reconTol) {
       // Credit-adjusted: net < expected fee, positive fee line(s) match retainer + negative credit line(s)
-      if (netAmt < expectedFee - 0.01) {
+      if (netAmt < expectedFee - 0.01 && norm.rechargedTotal <= 0.01) {
         const positiveFeeLines = norm.feeLines.filter((l) => l.amount > 0.005);
         const negativeLines = norm.lines.filter((l) => l.amount < -0.005);
         if (positiveFeeLines.length >= 1 && negativeLines.length >= 1) {
@@ -320,6 +320,7 @@ export function classifyPossibleRetainerInvoiceMatch({
  * @param {string} params.clientNameRow
  * @param {string} [params.expectedLabel="retainer amount"]
  * @param {boolean} [params.includeChangedHint=true]
+ * @param {string} [params.currencySymbol="£"]
  * @returns {string}
  */
 export function buildPossibleRetainerMatchDetailText({
@@ -328,31 +329,32 @@ export function buildPossibleRetainerMatchDetailText({
   clientNameRow,
   expectedLabel = "retainer amount",
   includeChangedHint = true,
+  currencySymbol = "£",
 }) {
   const mCase = classification?.possibleMatchCase || "";
   if (!possibleMatch || !mCase) return "";
   const invAmt = Number(possibleMatch.amount) || 0;
   if (mCase === "draft") {
-    return `\nNote: invoice ${possibleMatch.invoiceNo} for £${invAmt.toFixed(2)}${possibleMatch.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch.status || "unsent"}" - it likely just needs sending.`;
+    return `\nNote: invoice ${possibleMatch.invoiceNo} for ${currencySymbol}${invAmt.toFixed(2)}${possibleMatch.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch.status || "unsent"}" - it likely just needs sending.`;
   }
   if (mCase === "matches") {
-    return `\nInvoice ${possibleMatch.invoiceNo} for £${invAmt.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate}, matching the expected ${expectedLabel}${possibleMatch.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
+    return `\nInvoice ${possibleMatch.invoiceNo} for ${currencySymbol}${invAmt.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate}, matching the expected ${expectedLabel}${possibleMatch.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
   }
   const attachedTxt = possibleMatch.attachedToRow
     ? " - already attached to a confirmed job in Pulse"
     : " - not yet attached to any confirmed job";
-  const prefix = `\nPossible match: invoice ${possibleMatch.invoiceNo} for £${invAmt.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate} (confidence: ${possibleMatch.confidence})${attachedTxt}.`;
+  const prefix = `\nPossible match: invoice ${possibleMatch.invoiceNo} for ${currencySymbol}${invAmt.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate} (confidence: ${possibleMatch.confidence})${attachedTxt}.`;
   if (mCase === "credit_adjusted") {
     const fee = Number(classification?.retainerFeeAmount) || 0;
     const adjAbs = Math.abs(Number(classification?.adjustmentAmount) || 0);
     const summary = classification?.adjustmentSummary ? ` (${classification.adjustmentSummary})` : "";
-    return `${prefix} Includes the full £${fee.toFixed(2)} retainer fee less £${adjAbs.toFixed(2)} credit${summary} — likely a one-off credit adjustment rather than a retainer value change.`;
+    return `${prefix} Includes the full ${currencySymbol}${fee.toFixed(2)} retainer fee less ${currencySymbol}${adjAbs.toFixed(2)} credit${summary} — likely a one-off credit adjustment rather than a retainer value change.`;
   }
   if (mCase === "mixed_extra") {
     const fee = Number(classification?.retainerFeeAmount) || 0;
     const adjAbs = Math.abs(Number(classification?.adjustmentAmount) || 0);
     const summary = classification?.adjustmentSummary ? ` (${classification.adjustmentSummary})` : "";
-    return `${prefix} Includes the full £${fee.toFixed(2)} retainer fee plus £${adjAbs.toFixed(2)} in additional items${summary} — split the invoice to keep the retainer at £${fee.toFixed(2)}.`;
+    return `${prefix} Includes the full ${currencySymbol}${fee.toFixed(2)} retainer fee plus ${currencySymbol}${adjAbs.toFixed(2)} in additional items${summary} — split the invoice to keep the retainer at ${currencySymbol}${fee.toFixed(2)}.`;
   }
   return `${prefix}${includeChangedHint ? " This may mean the retainer value has changed." : ""}`;
 }

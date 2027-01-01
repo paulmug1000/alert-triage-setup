@@ -29,6 +29,7 @@ export default function DirectCostsSettingsFields({
   const [contractorRate, setContractorRate] = useState("");
   const [pctDraft, setPctDraft] = useState(null);
   const [pctFocused, setPctFocused] = useState(false);
+  const [pctDirty, setPctDirty] = useState(false);
 
   const isIncomeMode = String(revenueOrIncomeMode || "Revenue").trim().toLowerCase() === "income";
   const contrYes = String(useDirectContractorCosts || "No").trim().toLowerCase() === "yes";
@@ -126,10 +127,12 @@ export default function DirectCostsSettingsFields({
             value={pctInputValue}
             onFocus={() => {
               setPctFocused(true);
+              setPctDirty(false);
               setPctDraft(formatPctInputFromRatio(jobCostingPct));
             }}
             onChange={(e) => {
               const raw = e.target.value;
+              setPctDirty(true);
               setPctDraft(raw);
               if (raw.trim() === "") return;
               const parsed = Number(raw);
@@ -138,9 +141,11 @@ export default function DirectCostsSettingsFields({
             }}
             onBlur={() => {
               const raw = pctDraft;
+              const wasDirty = pctDirty;
               setPctFocused(false);
+              setPctDirty(false);
               setPctDraft(null);
-              if (raw === null) return;
+              if (!wasDirty || raw === null) return;
               if (raw.trim() === "") {
                 emitChange({ jobCostingPct: 0 });
                 return;

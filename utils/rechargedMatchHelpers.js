@@ -13,7 +13,7 @@ const round2_ = (n) => Math.round((Number(n) || 0) * 100) / 100;
  * flight credit on a regular sales invoice) and preserving positive magnitude for
  * credit notes (matching PlaceInvoiceModal's input state convention).
  */
-export function computeSelectedRechargedLinesTotal(lineItems, selectedIndices, invoiceAmount = 0) {
+export function computeSelectedRechargedLinesTotal(lineItems, selectedIndices, invoiceAmount = 0, thousandsSeparator = undefined) {
   const items = Array.isArray(lineItems) ? lineItems : [];
   if (items.length === 0 || !selectedIndices) return 0;
   const indices = selectedIndices instanceof Set
@@ -25,12 +25,13 @@ export function computeSelectedRechargedLinesTotal(lineItems, selectedIndices, i
   for (const idx of indices) {
     const li = items[idx];
     if (!li || typeof li !== "object") continue;
-    const num = parseMoney(li.amountGbp ?? li.amount ?? li.a ?? 0, ",");
+    const num = parseMoney(li.amountGbp ?? li.amount ?? li.a ?? 0, thousandsSeparator);
     if (Number.isFinite(num)) signedSum += num;
   }
 
-  const invAmtAbs = Math.abs(round2_(parseMoney(invoiceAmount, ",")));
-  const netMag = parseMoney(invoiceAmount, ",") < -0.005 ? -signedSum : signedSum;
+  const parsedInvAmt = parseMoney(invoiceAmount, thousandsSeparator);
+  const invAmtAbs = Math.abs(round2_(parsedInvAmt));
+  const netMag = parsedInvAmt < -0.005 ? -signedSum : signedSum;
   return round2_(Math.min(Math.max(0, round2_(netMag)), invAmtAbs));
 }
 
@@ -50,6 +51,7 @@ export function buildMissingInvRechargedMatchDetails({
   isRechargedFeeMatch = false,
   effectiveInvClient = "",
   feeOnlyAmt = null,
+  thousandsSeparator = undefined,
 }) {
   const curJobRech = round2_(job?.rechargedExpensesNum || 0);
   const targetInvRech = Math.abs(missingInvRecharged) > 0.005 ? round2_(isCn ? -Math.abs(missingInvRecharged) : missingInvRecharged) : 0;
@@ -76,7 +78,7 @@ export function buildMissingInvRechargedMatchDetails({
   const nzLines = rawLines
     .map((li) => ({
       description: String(li?.description ?? li?.d ?? "").trim(),
-      amount: round2_(parseMoney(li?.amountGbp ?? li?.amount ?? li?.a ?? 0, ",")),
+      amount: round2_(parseMoney(li?.amountGbp ?? li?.amount ?? li?.a ?? 0, thousandsSeparator)),
       isRecharged: li?.isRecharged !== undefined
         ? Boolean(li.isRecharged)
         : Boolean(li?.r === 1 || li?.r === true || li?.r === "1"),
@@ -156,9 +158,14 @@ export function buildQuickPlaceInvoicePayload({
   tenantClientName = "",
   detectedRechargedAmount = 0,
   shouldExcludeSlotFn = null,
+  thousandsSeparator = undefined,
 }) {
   const invNo = alert?.summary?.invoiceNo || alert?.data?.accounting?.[5] || "";
-  const amt = parseMoney(alert?.summary?.amount ?? alert?.data?.accounting?.[2] ?? 0, ",");
+  const amt = parseMoney(alert?.summary?.amount ?? alert?.data?.accounting?.[2] ?? 0, thousandsSeparator);
+  const isCn = amt < -0.005 || Boolean(alert?.isCreditNote || alert?.summary?.isCreditNote);
+  const signedRech = Math.abs(detectedRechargedAmount) > 0.005
+    ? round2_(isCn ? -Math.abs(detectedRechargedAmount) : Math.abs(detectedRechargedAmount))
+    : 0;
   const sentDate = alert?.summary?.sentDate || alert?.data?.accounting?.[6] || "";
   const datePaid = alert?.summary?.datePaid || alert?.data?.accounting?.[8] || "";
   const status = alert?.summary?.status || alert?.data?.accounting?.[9] || "Sent";
@@ -203,8 +210,8 @@ export function buildQuickPlaceInvoicePayload({
         : false;
       if (isTargetSlot) continue;
       const refStr = String(sl.ref || "").trim();
-      const slAmt = parseMoney(sl.amount, ",");
-      const slRech = parseMoney(sl.ofWhichRechgd, ",");
+      const slAmt = parseMoney(sl.amount, thousandsSeparator);
+      const slRech = parseMoney(sl.ofWhichRechgd, thousandsSeparator);
       const isAuto = refStr.toUpperCase().startsWith("PLACE-INV-");
       if (!isAuto && (refStr || Math.abs(slAmt) >= 0.005 || Math.abs(slRech) >= 0.005)) {
         otherNonAutoRechgd += slRech;
@@ -212,9 +219,9 @@ export function buildQuickPlaceInvoicePayload({
     }
   }
 
-  const jobRecharged = round2_(parseMoney(jobRow?.rows?.[0]?.rechargedExpenses ?? jobRow?.rechargedExpenses ?? 0, ","));
-  const totalNonAutoRechgd = round2_(otherNonAutoRechgd + detectedRechargedAmount);
-  const updateJobRecharged = detectedRechargedAmount > 0.005 && totalNonAutoRechgd > jobRecharged + 0.01;
+  const jobRecharged = round2_(parseMoney(jobRow?.rows?.[0]?.rechargedExpenses ?? jobRow?.rechargedExpenses ?? 0, thousandsSeparator));
+  const totalNonAutoRechgd = round2_(otherNonAutoRechgd + signedRech);
+  const updateJobRecharged = !isCn && signedRech > 0.005 && totalNonAutoRechgd > jobRecharged + 0.01;
 
   return {
     invNo,
@@ -243,7 +250,7 @@ export function buildQuickPlaceInvoicePayload({
         sentDate: sentDate || "",
         daysToPay: computedDaysToPay,
         status: status || "Sent",
-        ...(detectedRechargedAmount > 0.005 ? { ofWhichRechgd: detectedRechargedAmount, costMonth: "" } : {}),
+        ...(Math.abs(signedRech) > 0.005 ? { ofWhichRechgd: signedRech, costMonth: "" } : {}),
       },
     },
   };

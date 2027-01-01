@@ -682,7 +682,7 @@ export default function JobMatchCard({
             {isRetainer ? "Monthly revenue: " : "Revenue: "}
           </span>
           <strong style={{ color: "#111827" }}>
-            {formatCurrency(isRetainer ? (parentRow.revenue || normalizedJob.revenue || metrics.revenue) : (normalizedJob.revenue || metrics.revenue)) || fmtGBP(0)}
+            {fmtGBP(isRetainer ? (parentRow.revenue || normalizedJob.revenue || metrics.revenue) : (normalizedJob.revenue || metrics.revenue))}
             {isRetainer && <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
           </strong>
         </div>
@@ -692,7 +692,7 @@ export default function JobMatchCard({
             {isRetainer ? "Monthly direct costs: " : "Direct costs: "}
           </span>
           <strong style={{ color: "#111827" }}>
-            {formatCurrency(isRetainer ? (parentRow.directCosts || normalizedJob.directCosts || metrics.directCosts) : (normalizedJob.directCosts || metrics.directCosts)) || fmtGBP(0)}
+            {fmtGBP(isRetainer ? (parentRow.directCosts || normalizedJob.directCosts || metrics.directCosts) : (normalizedJob.directCosts || metrics.directCosts))}
             {isRetainer && <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
           </strong>
         </div>
@@ -844,7 +844,7 @@ export default function JobMatchCard({
                       )}
                     </div>
                     <strong style={{ color: "#0f172a" }}>
-                      {formatCurrency(s.amount)}
+                      {fmtGBP(s.amount)}
                     </strong>
                   </div>
                 );

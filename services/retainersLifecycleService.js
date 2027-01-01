@@ -3353,10 +3353,15 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       const trueLastRow = await retFindTrueLastRow(sheets, sheetIdClean, rows);
       const totalExtra = insertions.reduce((sum, p) => sum + p.extraRowsToInsert, 0);
       const dimRequests = [];
-      if (currentMaxRows - 1 - totalExtra <= trueLastRow + 1) {
-        const nextMaxRows = Math.max(currentMaxRows, trueLastRow + totalExtra + 15);
-        dimRequests.push({ insertDimension: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: nextMaxRows }, inheritFromBefore: true } }); // tail-capacity-append-only
-        currentMaxRows = nextMaxRows;
+      const requiredRows = Math.max(5002, trueLastRow + totalExtra + 15);
+      if (currentMaxRows < requiredRows) {
+        dimRequests.push({ insertDimension: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: requiredRows }, inheritFromBefore: true } }); // tail-capacity-append-only
+        const calcsSheet = (metaResp.data?.sheets || []).find((s) => s.properties?.title === "ConfCalcs");
+        const calcsRowCount = calcsSheet?.properties?.gridProperties?.rowCount || 0;
+        if (calcsSheet?.properties?.sheetId !== undefined && calcsRowCount < requiredRows) {
+          dimRequests.push({ insertDimension: { range: { sheetId: calcsSheet.properties.sheetId, dimension: "ROWS", startIndex: calcsRowCount, endIndex: requiredRows }, inheritFromBefore: true } }); // tail-capacity-append-only
+        }
+        currentMaxRows = requiredRows;
       }
       for (const p of insertions) {
         const lastRowNum = p.m.overflowRows.length > 0 ? p.m.overflowRows[p.m.overflowRows.length - 1].rowNum : p.m.rowNum;
@@ -4210,13 +4215,20 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
       const extraRowsToInsert = Math.max(0, rowsNeeded - groupRowNums.length);
       if (extraRowsToInsert > 0) {
         const insertAfter = groupRowNums[groupRowNums.length - 1];
-        let currentMaxRows = targetSheetObj.properties.gridProperties?.rowCount || (effectiveTab === "Pipeline" ? 1000 : 5002);
+        const canonicalRows = effectiveTab === "Pipeline" ? 1000 : 5002;
+        let currentMaxRows = targetSheetObj.properties.gridProperties?.rowCount || canonicalRows;
         const trueLastRow = await retFindTrueLastRow(sheets, sheetIdClean, rows);
         const dimRequests = [];
-        if (currentMaxRows - 1 - extraRowsToInsert <= Math.max(insertAfter, trueLastRow + 1)) {
-          const nextMaxRows = Math.max(insertAfter, trueLastRow + 1) + extraRowsToInsert + 15;
-          dimRequests.push({ insertDimension: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: nextMaxRows }, inheritFromBefore: true } }); // tail-capacity-append-only
-          currentMaxRows = nextMaxRows;
+        const requiredRows = Math.max(canonicalRows, Math.max(insertAfter, trueLastRow + 1) + extraRowsToInsert + 15);
+        if (currentMaxRows < requiredRows) {
+          dimRequests.push({ insertDimension: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: requiredRows }, inheritFromBefore: true } }); // tail-capacity-append-only
+          const calcTitle = effectiveTab === "Pipeline" ? "PipeCalcs" : "ConfCalcs";
+          const calcSheet = (metaResp.data?.sheets || []).find((s) => s.properties?.title === calcTitle);
+          const calcRowCount = calcSheet?.properties?.gridProperties?.rowCount || 0;
+          if (calcSheet?.properties?.sheetId !== undefined && calcRowCount < requiredRows) {
+            dimRequests.push({ insertDimension: { range: { sheetId: calcSheet.properties.sheetId, dimension: "ROWS", startIndex: calcRowCount, endIndex: requiredRows }, inheritFromBefore: true } }); // tail-capacity-append-only
+          }
+          currentMaxRows = requiredRows;
         }
         dimRequests.push(buildBlankPoolRowMoveRequest({ tabName: effectiveTab, sheetId: gridSheetId, destStartIndex0: insertAfter, count: extraRowsToInsert, maxActiveRow1: Math.max(insertAfter, trueLastRow + 1), sheetRowCount: currentMaxRows }));
         dimRequests.push({ updateDimensionProperties: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: insertAfter, endIndex: insertAfter + extraRowsToInsert }, properties: { hiddenByUser: false }, fields: "hiddenByUser" } });

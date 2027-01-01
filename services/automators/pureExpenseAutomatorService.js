@@ -2684,6 +2684,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           primary.status = "Part-paid";
           pDirty = true;
         }
+        if (!Array.isArray(primary.raw_cells) || Math.abs(parseMoneyLocal_(primary.raw_cells[1]) - targetFullNet) > 0.02 || String(primary.raw_cells[5] || "") !== "Part-paid") pDirty = true;
         if (Number(primary.days_to_pay) !== balDays) {
           primary.days_to_pay = balDays;
           pDirty = true;
@@ -2784,15 +2785,17 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           status: "Part-paid (balance)",
           external_app_id: txnId,
           is_placeholder: false,
+          ...(primary.cost_category !== undefined ? { cost_category: primary.cost_category } : {}),
           raw_cells: [],
           custom_formulas: {},
           cell_notes: {},
           field_formulas: {},
-          field_notes: {},
+          field_notes: { ...(primary.field_notes?._costCategory !== undefined ? { _costCategory: primary.field_notes._costCategory } : {}), ...(primary.field_notes?._costCategoryExplicit !== undefined ? { _costCategoryExplicit: primary.field_notes._costCategoryExplicit } : {}) },
           semantic_formulas: {},
         };
         repo.syncExpenseRawCells(createdBal);
-        resolveExpenseAutoCostCategoryForRepo(repo, { accountCode: primary.account_code, accountName: primary.account_name }, createdBal, { jobExpensesReady: Boolean(repo?.directCostsV2Status?.jobExpensesReady ?? true) });
+        const bm = lookupAccBillMeta_(repo, txnId);
+        resolveExpenseAutoCostCategoryForRepo(repo, { accountCode: bm?.accountCode ?? primary.account_code, accountName: bm?.accountName ?? primary.account_name }, createdBal, { jobExpensesReady: Boolean(repo?.directCostsV2Status?.jobExpensesReady) });
         repo.upsertExpense(createdBal);
       }
 
@@ -3740,6 +3743,11 @@ function applyLockedContractorCostsOnRepoJob_(repo, job) {
   return true;
 }
 
+function lookupAccBillMeta_(repo, extId) {
+  const key = String(extId || "").trim().toLowerCase();
+  const hit = key ? (repo?.masterBundle?.accountingDirectCosts || []).find((rec) => String(rec?.external_id ?? rec?.transaction_id ?? "").trim().toLowerCase() === key) : null;
+  return hit ? { accountCode: hit.account_code, accountName: hit.account_name || hit.category } : null;
+}
 function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpdate = false, allowSplitDaysUpdate = false, ignoredFlags = null } = {}) {
   const hasIgnore = (hdr) => Boolean(ignoredFlags && ignoredFlags.has(String(hdr || "").trim().toLowerCase()));
   if (!hasIgnore("Descr. mismatch?") || !String(exp.description || "").trim()) {
@@ -3765,6 +3773,8 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
     exp.status = appData.status;
   }
 
+  const billMeta = lookupAccBillMeta_(repo, appData.id);
+  resolveExpenseAutoCostCategoryForRepo(repo, { ...appData, accountCode: appData.accountCode ?? billMeta?.accountCode, accountName: appData.accountName ?? billMeta?.accountName }, exp, { jobExpensesReady: Boolean(repo?.directCostsV2Status?.jobExpensesReady) });
   exp.external_app_id = String(appData.id);
   exp.is_placeholder = isPlaceholderExpenseId_(appData.id);
   if (!exp.is_placeholder) {
@@ -3788,7 +3798,6 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
     }
   }
 
-  resolveExpenseAutoCostCategoryForRepo(repo, appData, exp, { jobExpensesReady: Boolean(repo?.directCostsV2Status?.jobExpensesReady ?? true) });
   repo.syncExpenseRawCells(exp);
   repo.upsertExpense(exp);
   applyLockedContractorCostsOnRepoJob_(repo, job);

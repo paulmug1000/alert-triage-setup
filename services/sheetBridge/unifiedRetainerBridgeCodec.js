@@ -886,6 +886,17 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
     }
     collapsedRawScalars["0"] = String(firstRow.customer_name || existingJob.customer_name || "");
     collapsedRawScalars["1"] = String(existingJob.job_name || "");
+    delete collapsedRawScalars["12"];
+    if (existingJob.jc_contractor_costs !== null && existingJob.jc_contractor_costs !== undefined) {
+      collapsedRawScalars["10"] = existingJob.jc_contractor_costs;
+    } else {
+      delete collapsedRawScalars["10"];
+    }
+    if (existingJob.jc_external_costs !== null && existingJob.jc_external_costs !== undefined) {
+      collapsedRawScalars["16"] = existingJob.jc_external_costs;
+    } else {
+      delete collapsedRawScalars["16"];
+    }
     collapsedRawScalars["30"] = "";
     collapsedRawScalars["32"] = existingJob.revenue ?? 0;
     collapsedRawScalars["33"] = existingJob.direct_costs ?? 0;

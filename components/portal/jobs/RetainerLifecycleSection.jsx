@@ -239,6 +239,14 @@ export default function RetainerLifecycleSection({
     hydratedKeyRef.current = lookupKey;
     didInitialScrollRef.current = false;
     setSplitOpen(false);
+    setEditingYm("");
+    setEditRev("");
+    setEditDc("");
+    setEditRevCleared(false);
+    setEditDcCleared(false);
+    setUnlockClosedMonths(false);
+    setError("");
+    setNotice("");
     const seed = latestLifecycleCacheByKey.get(lookupKey) || (initialLifecycle?.compiled ? initialLifecycle : null);
     if (seed?.compiled) {
       setSchemaReady(seed.schemaReady !== false);
@@ -461,17 +469,12 @@ export default function RetainerLifecycleSection({
       ok = await runAction({
         action: "set_period_override",
         periodYm: period.periodYm,
-        resetToTier: true,
+        monthlyRevenue: keepRev,
+        monthlyDirectCosts: keepDc,
+        resetRevenueToTier: clearedRev,
+        resetDirectCostsToTier: clearedDc,
+        resetToTier: Boolean(clearedRev && clearedDc),
       });
-      if (ok && (keepRev !== null || keepDc !== null)) {
-        ok = await runAction({
-          action: "set_period_override",
-          periodYm: period.periodYm,
-          monthlyRevenue: keepRev,
-          monthlyDirectCosts: keepDc,
-          resetToTier: false,
-        });
-      }
     } else {
       ok = await runAction({
         action: "set_period_override",

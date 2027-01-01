@@ -27,6 +27,7 @@ import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { setTriageRefreshStatus, PRECOMPUTED_KEY, readPrecomputedCache, writePrecomputedClientShard, buildInvCompSummary, classifyExpenseCategory, buildDirCompSummary, readAutoUpdatesClientRows_, getExcludedClientNamesSet, AUTOLOG_TYPE_PATTERNS, isValidFrequency, FLAG_NAMES, writePrecomputedCache, isMissingExpenseDiscrepancyAlert } from "./triageShared.js";
 import { handleRunFlagSweep } from "./triageFlagSweepRunnerService.js";
+import { deduplicateProactiveJobAlerts_ } from "./utils/proactiveJobAlertSuperseding.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/triageSweepService.js must never run in browser code.");
@@ -3008,25 +3009,8 @@ export async function handleStorePrecomputed(req, res, sheets) {
           (na) => !isRetiredAlertType(na?.flagType || na?.alertType)
         );
 
-        // Precedence rule: "uninvoiced_revenue" and "retainer_invoice" take precedence over "uninvoiced_new_job" for the same job
-        const supersededNewJobKeys = new Set();
-        for (const a of newProactiveFromMemory) {
-          if (a.alertType !== "uninvoiced_revenue" && a.alertType !== "retainer_invoice") continue;
-          const sk = /** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey;
-          const jid = /** @type {any} */ (a).jobUuid || a.metadata?.jobUuid;
-          if (sk) supersededNewJobKeys.add(`${a.clientName}:::sk:${sk}`);
-          if (jid) supersededNewJobKeys.add(`${a.clientName}:::id:${jid}`);
-        }
-        finalProactiveAlerts = supersededNewJobKeys.size > 0
-          ? newProactiveFromMemory.filter(a => {
-            if (a.alertType === "uninvoiced_new_job") {
-              const sk = /** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey;
-              const jid = /** @type {any} */ (a).jobUuid || a.metadata?.jobUuid;
-              if ((sk && supersededNewJobKeys.has(`${a.clientName}:::sk:${sk}`)) || (jid && supersededNewJobKeys.has(`${a.clientName}:::id:${jid}`))) return false;
-            }
-            return true;
-          })
-          : newProactiveFromMemory;
+        // Precedence rule: "uninvoiced_revenue" and "retainer_invoice" take precedence over "uninvoiced_new_job" (and "uninvoiced_revenue" suppresses shortfall "revenue_mismatch")
+        finalProactiveAlerts = deduplicateProactiveJobAlerts_(newProactiveFromMemory);
 
         finalClientsWithFlags = reconciledClients.map(c => {
           const extra = extraFlagsByClient.get(c.clientName);

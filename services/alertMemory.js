@@ -764,8 +764,8 @@ function resolveCrmSnapshotIdentity_(src, fallbackVariant = "") {
     : (extracted?.fields || null);
   const em = src.entityMeta && typeof src.entityMeta === "object" ? src.entityMeta : null;
   const subjectJobId = String(src.subjectKey || "").match(/^job_crm:(?:conf|pipe):([0-9a-f-]{36})$/i)?.[1] || "";
-  const jobId = String(em?.jobId || src.jobId || src.jobUuid || src.summary?.jobUuid || src.metadata?.jobUuid || subjectJobId || "").trim();
-  const crmDealId = String(em?.crmDealId || src.crmDealId || "").trim();
+  const jobId = String(em?.jobId || src.jobId || src.jobUuid || src.summary?.jobUuid || src.metadata?.jobUuid || subjectJobId || "").trim().toLowerCase();
+  const crmDealId = String(em?.crmDealId || src.crmDealId || "").trim().toLowerCase();
   const crmDealExternalId = String(em?.crmDealExternalId || src.crmDealExternalId || "").trim().toLowerCase();
   const rawDashStart = String(fields?.startDate?.dashboard || src.data?.sheetData?.[5] || "").trim();
   const dashboardStartNorm = rawDashStart ? normaliseForFingerprint(rawDashStart) : "";
@@ -2427,11 +2427,15 @@ export async function searchAlertMemoryEntries(sheets, automationCommanderSheetI
         const { loadClientsAlertsExecModeMap } = await import("./relationalAlertsService.js");
         const modeMap = await loadClientsAlertsExecModeMap(sb);
         if (modeMap.relationalReadClients.length === 0) {
+          const effLimit = Math.min(Number(limit) || 50, 200);
+          const needsPostFilter = !parsedQ.isEmpty && (parsedQ.hasQuotes || parsedQ.terms.length > 1);
+          const fetchLimit = needsPostFilter ? Math.min(Math.max(effLimit * 4, 200), 1000) : effLimit;
           let builder = sb
             .from("alert_memory")
             .select("fingerprint_hash, alert_type, client_name, alert_summary, status, ignore_reason, first_seen, last_seen, category, sheet_row_index")
             .order("updated_at", { ascending: false })
-            .limit(Math.min(Number(limit) || 50, 200));
+            .limit(Math.min(Math.max(effLimit * 4, 200), 1000));
+          void fetchLimit;
 
           if (cFilter && cFilter !== "all") {
             builder = builder.ilike("client_name", escapeIlikeExact(cFilter));
@@ -2444,16 +2448,16 @@ export async function searchAlertMemoryEntries(sheets, automationCommanderSheetI
             }
           }
           if (!parsedQ.isEmpty) {
-            const safeTerms = parsedQ.terms.slice(0, 6).map((t) => t.replace(/[%_*,()"'\\]/g, "").trim()).filter(Boolean);
+            const safeTerms = parsedQ.terms.slice(0, 6).flatMap((t) => t.split(/[%_*,()"'\\]+/)).map((t) => t.trim()).filter(Boolean).slice(0, 12);
             for (const safeQ of safeTerms) {
               builder = builder.or(`fingerprint_hash.ilike.%${safeQ}%,alert_summary.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,alert_type.ilike.%${safeQ}%,ignore_reason.ilike.%${safeQ}%`);
             }
           }
           const { data: rows, error } = await builder;
           if (!error && Array.isArray(rows)) {
-            const finalRows = !parsedQ.isEmpty && (parsedQ.hasQuotes || parsedQ.terms.length > 1)
+            const finalRows = (needsPostFilter
               ? rows.filter((r) => matchesCompiledSearchQuery([r.fingerprint_hash, r.alert_summary, r.client_name, r.alert_type, r.ignore_reason], parsedQ))
-              : rows;
+              : rows).slice(0, effLimit);
             return finalRows.map(r => ({
               fingerprintHash: r.fingerprint_hash || "",
               alertType: r.alert_type || "",

@@ -619,7 +619,8 @@ test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipe
 
   const settingsViewSrc = readModuleFamilySource(ROOT, "components/ClientSettingsView.jsx");
   assert.ok(settingsViewSrc.includes("CRM_COMMISSION_FIELDS"), "ClientSettingsView must define CRM_COMMISSION_FIELDS in the main CRM table");
-  assert.ok(settingsViewSrc.includes("colSpan={16}"), "ClientSettingsView must render colSpan={16} for the 13 core + 3 commission columns");
+  assert.ok(settingsViewSrc.includes("const totalPreviewCols = activeCrmPulseFields.length + CRM_COMMISSION_FIELDS.length;"), "ClientSettingsView must compute totalPreviewCols dynamically for Wave 10 + commission columns");
+  assert.ok(settingsViewSrc.includes("colSpan={totalPreviewCols}"), "ClientSettingsView must render colSpan={totalPreviewCols} for the dynamic CRM preview columns");
   assert.ok(!settingsViewSrc.includes("Optional commission field mappings"), "ClientSettingsView must not render a separate Optional commission field mappings section");
 });
 
@@ -1890,15 +1891,13 @@ test("cat105 syncClientCommissionsBeforeRecalc treats all months <= maxClosedYm 
     ],
   });
 
-  const { getTodayLondonYmd } = await import("../../services/commissionsScheduleEngine.js");
-  await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Closed Horizon Co" });
+  await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Closed Horizon Co", todayYmd: "2026-10-15" });
   const { data: outRow } = await stub.from("pulse_outgoing_items").select("*").eq("id", outRowId).single();
-  // Closed actuals in 2026-06, 2026-08, 2025-11 must NOT be overwritten; stale 2026-06 forecast note/map cleared; unbilled 2026-08 payable carried forward to current open month (>= 2026-12)
-  const expectedCarryYm = getTodayLondonYmd().slice(0, 7) > "2026-12" ? getTodayLondonYmd().slice(0, 7) : "2026-12";
+  // Closed actuals in 2026-06, 2026-08, 2025-11 must NOT be overwritten; stale 2026-06 forecast note/map cleared; unbilled 2026-08 payable carried forward to first open month (2026-12)
   assert.equal(outRow.monthly_ym_amounts["2026-06"], 500);
   assert.equal(outRow.monthly_ym_amounts["2026-08"], 750);
   assert.equal(outRow.monthly_ym_amounts["2025-11"], 2131.26);
-  assert.equal(outRow.monthly_ym_amounts[expectedCarryYm], 300);
+  assert.equal(outRow.monthly_ym_amounts["2026-12"], 300);
   assert.equal(outRow.raw_scalars?._commissionProjectedByYm?.["2026-06"], undefined);
   assert.equal(outRow.field_notes?.["ym:2026-06"], undefined);
 });

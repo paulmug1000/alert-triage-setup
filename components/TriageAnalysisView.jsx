@@ -2187,7 +2187,7 @@ export default function TriageAnalysisView({
                           </thead>
                           <tbody>
                             {mismatchedFields.map((f, idx) => {
-                              const { crmNode, pulseNode } = renderHighlightedFieldDiffPair((f.fmtCrm || f.fmt)(f.crm), f.fmt(f.sheet));
+                              const { crmNode, pulseNode } = renderHighlightedFieldDiffPair((f.fmtCrm || f.fmt)(f.crm), f.fmt(f.sheet), f.name);
                               return (
                                 <tr key={f.name} style={{ borderTop: idx > 0 ? "1px solid #f3e8ff" : "none", backgroundColor: "#faf5ff" }}>
                                   <td style={{ padding: "6px 10px", fontWeight: "600", color: "#4c1d95" }}>{f.name}</td>

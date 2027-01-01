@@ -149,9 +149,6 @@ function makeWave6PureRelFixture({ reconMode = "relational", extra = {} } = {}) 
   const f = buildPureRelationalPhase9TenantFixture();
   f.tables.clients[0] = {
     ...f.tables.clients[0],
-    recon_mode: reconMode,
-    recon_read_mode: "relational",
-    sync_orchestrator_mode: "relational",
     ...(extra.clientPatch || {}),
   };
   f.tables.pulse_cash_adjustments = (f.tables.pulse_cash_adjustments || []).map((row) => ({
@@ -165,7 +162,7 @@ function makeWave6PureRelFixture({ reconMode = "relational", extra = {} } = {}) 
   f.tables.users = [
     {
       email: ADMIN_USER.email,
-      name: ADMIN_USER.name,
+      full_name: ADMIN_USER.name,
       role: "Admin",
       assigned_clients: "*",
       status: "Active",
@@ -173,7 +170,7 @@ function makeWave6PureRelFixture({ reconMode = "relational", extra = {} } = {}) 
     },
     {
       email: MANAGER_USER.email,
-      name: MANAGER_USER.name,
+      full_name: MANAGER_USER.name,
       role: "ClientManager",
       assigned_clients: [f.clientName],
       status: "Active",
@@ -436,7 +433,6 @@ test("Cat16.3: bankTransactionsService & reconTabService execute zero-Sheets in 
     client_id: f.clientId,
     client_name: f.clientName,
     month_key: "2610",
-    tab_name: "2610",
     is_complete: false,
     raw_cr2: { value: false },
   });
@@ -463,11 +459,11 @@ test("Cat16.3: bankTransactionsService & reconTabService execute zero-Sheets in 
       txn_date: "14-Nov-26",
       account_name: "Main Bank",
       payee: "Stationery Shop",
-      description: "Pens",
+      particulars: "Pens",
       reference: "BILL-1",
-      amount_out: 45,
-      amount_in: 0,
-      pl_category: "600 - Office",
+      out_amount: 45,
+      in_amount: 0,
+      category: "600 - Office",
       raw_row: ["Main Bank", "", "14-Nov-26", "Stationery Shop", "Pens", -45, "", "", "", "600 - Office", "Yes", "", "", ""],
     },
     {
@@ -483,11 +479,11 @@ test("Cat16.3: bankTransactionsService & reconTabService execute zero-Sheets in 
       txn_date: "15-Nov-26",
       account_name: "Corporate Card",
       payee: "Card Vendor",
-      description: "Travel",
+      particulars: "Travel",
       reference: "CC-1",
-      amount_out: 80,
-      amount_in: 0,
-      pl_category: "600 - Office",
+      out_amount: 80,
+      in_amount: 0,
+      category: "600 - Office",
       raw_row: ["Corporate Card", "Non-cash", "15-Nov-26", "Card Vendor", "Travel", -80, "", "", "", "600 - Office", "No", "", "", ""],
     }
   );
@@ -600,10 +596,10 @@ test("Cat16.4: cashflowReconService >100 row slicing, zero-Sheets Cash writers &
     txn_date: "18-Nov-26",
     account_name: "Main Bank",
     payee: "High Row Vendor",
-    description: "Row 120 check",
-    amount_out: 333,
-    amount_in: 0,
-    pl_category: "Other expenses",
+    particulars: "Row 120 check",
+    out_amount: 333,
+    in_amount: 0,
+    category: "Other expenses",
     raw_row: ["Main Bank", "18-Nov-26", "", "High Row Vendor", "", "Row 120 check", "", "", 333, "", "", "", "", "", "", "", "Other expenses"],
   });
   const h = makeStrictHarness(f);
@@ -614,7 +610,6 @@ test("Cat16.4: cashflowReconService >100 row slicing, zero-Sheets Cash writers &
     masterSheetId: f.masterSheetId,
     reconSheetId: f.reconSheetId,
     targetMonthKey: "2026-11",
-    tabName: "2611",
     isAdmin: true,
   });
   assert.equal(reconData?.success, true);
@@ -778,7 +773,7 @@ test("Cat16.S1: Client Settings relational formatting, CRM preview/options & non
       sheet_row_num: 2,
       deal_name: "Website Redesign",
       company_name: "Acme Ltd",
-      stage_name: "Proposal Sent",
+      status: "Proposal Sent",
       raw_row: ["Acme Ltd", "Website Redesign", 15000, "Proposal Sent", "Web", "Referral"],
     },
   ];
@@ -913,8 +908,8 @@ test("Cat16.S3: Accounting/CRM suggestions & CRM pipeline match run purely on re
       client_name: f.clientName,
       source_tab: "PLFromApp",
       sheet_row_num: 2,
-      line_title: "Sales Revenue",
-      section_name: "Trading Income",
+      account_name: "Sales Revenue",
+      section: "Trading Income",
       raw_row: ["Sales Revenue", 10000, 12000],
     },
     {
@@ -923,8 +918,8 @@ test("Cat16.S3: Accounting/CRM suggestions & CRM pipeline match run purely on re
       client_name: f.clientName,
       source_tab: "PLFromApp",
       sheet_row_num: 3,
-      line_title: "Bank Interest Paid",
-      section_name: "Operating Expenses",
+      account_name: "Bank Interest Paid",
+      section: "Operating Expenses",
       raw_row: ["Bank Interest Paid", 50, 50],
     },
   ];
@@ -945,7 +940,7 @@ test("Cat16.S3: Accounting/CRM suggestions & CRM pipeline match run purely on re
       sheet_row_num: 2,
       deal_name: "Brand Refresh",
       company_name: "Beta Co",
-      stage_name: "Proposal Sent",
+      status: "Proposal Sent",
       raw_row: { Company: "Beta Co", "Deal Name": "Brand Refresh", Amount: 5000, Stage: "Proposal Sent" },
     },
   ];
@@ -997,8 +992,8 @@ test("Cat16.S4: year0SetupService, starterPlService & initialInvoicesService exe
       client_name: f.clientName,
       source_tab: "Year0PLFromApp",
       sheet_row_num: 1,
-      line_title: "Account",
-      section_name: "Header",
+      account_name: "Account",
+      section: "Header",
       raw_row: ["Account", "Apr 2024", "May 2024"],
     },
     {
@@ -1007,8 +1002,8 @@ test("Cat16.S4: year0SetupService, starterPlService & initialInvoicesService exe
       client_name: f.clientName,
       source_tab: "Year0PLFromApp",
       sheet_row_num: 2,
-      line_title: "Software & IT",
-      section_name: "Overheads",
+      account_name: "Software & IT",
+      section: "Overheads",
       raw_row: ["Software & IT", 320, 340],
     },
   ];
@@ -1419,7 +1414,6 @@ test("Cat16.E2: nativeOutgoingsSyncService direct wrappers & fetchOverheadTransa
     client_id: f.clientId,
     client_name: f.clientName,
     month_key: "2604",
-    tab_name: "2604",
     is_complete: true,
     raw_cr2: { value: true },
   });
@@ -1436,10 +1430,10 @@ test("Cat16.E2: nativeOutgoingsSyncService direct wrappers & fetchOverheadTransa
       txn_date: "46113",
       account_name: "Main Bank",
       payee: "Cloud Bank Line",
-      description: "Hosting Debit",
-      amount_out: 180,
-      amount_in: 0,
-      pl_category: "Outgoings",
+      particulars: "Hosting Debit",
+      out_amount: 180,
+      in_amount: 0,
+      category: "Outgoings",
       raw_row: ["Main Bank", 46113, "", "Cloud Bank Line", "Hosting Debit", "", "", "", 180, "", "", "", "", "", "", "", "Outgoings"],
     },
     {
@@ -1454,10 +1448,10 @@ test("Cat16.E2: nativeOutgoingsSyncService direct wrappers & fetchOverheadTransa
       txn_date: "46113",
       account_name: "Main Bank",
       payee: "Unrec Travel Co",
-      description: "Train ticket",
-      amount_out: 95,
-      amount_in: 0,
-      pl_category: "Travel",
+      particulars: "Train ticket",
+      out_amount: 95,
+      in_amount: 0,
+      category: "Travel",
       raw_row: ["Main Bank", "", 46113, "Unrec Travel Co", "Train ticket", 95, "", "", "", "Travel", "No", "", 95, ""],
     }
   );

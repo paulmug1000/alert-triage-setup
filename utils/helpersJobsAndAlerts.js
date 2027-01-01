@@ -1530,9 +1530,11 @@ export function rewriteRowFormulasToTargetRow(
     }
   }
   if (options?.isWave10V2 && targetSheetName) {
-    if (isParentRow) {
+    if (isParentRow && Number.isInteger(Number(targetRowNum)) && Number(targetRowNum) >= 2) {
+      while (out.length < 34) out.push("");
+      if (typeof out[10] === "string" && out[10].trim().toUpperCase() === `=IF(AG${targetRowNum}="","",AG${targetRowNum}*KEYINFO!$D$12)`) out[10] = `=IF(AG${targetRowNum}="","",MAX(0,AG${targetRowNum}-MAX(0,N(Q${targetRowNum})))*KeyInfo!$D$12)`;
       out[12] = "";
-      out[13] = `=IF(OR(AG${targetRowNum}="",KeyInfo!$D$12=0),"",AG${targetRowNum}*KeyInfo!$D$12)`;
+      out[13] = `=IF(OR(AG${targetRowNum}="",KeyInfo!$D$12=0),"",MAX(0,AG${targetRowNum}-MAX(0,N(Q${targetRowNum})))*KeyInfo!$D$12)`;
       out[14] = `=IF(AND(N${targetRowNum}="",K${targetRowNum}=""),"",N(N${targetRowNum})-N(K${targetRowNum}))`;
       out[33] = `=IF(N(K${targetRowNum})+N(Q${targetRowNum})=0,"",N(K${targetRowNum})+N(Q${targetRowNum}))`;
     }
@@ -3485,16 +3487,17 @@ export function getAlertSnoozePresets(now = new Date()) {
   const seenIsos = new Set();
   const results = [];
   for (const { key, title } of definitions) {
-    let iso = computeSnoozePresetIso(key, base);
+    let iso = computeSnoozePresetIso(key, base), shiftedNextMonth = false;
     if (key === "next_month" && iso && seenIsos.has(iso)) {
       const f = new Date(base.getFullYear(), base.getMonth() + 2, 1);
       if (f.getDay() === 6) f.setDate(3); else if (f.getDay() === 0) f.setDate(2);
       iso = `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, "0")}-${String(f.getDate()).padStart(2, "0")}T07:00:00`;
+      shiftedNextMonth = true;
     }
     if (!iso || seenIsos.has(iso)) continue;
     seenIsos.add(iso);
-    const shortDate = formatSnoozePresetShortDate(iso);
-    results.push({ key, title, iso, shortDate, label: shortDate ? `${title} (${shortDate})` : title });
+    const effTitle = shiftedNextMonth ? "Following month" : title, shortDate = formatSnoozePresetShortDate(iso);
+    results.push({ key, title: effTitle, iso, shortDate, label: shortDate ? `${effTitle} (${shortDate})` : effTitle });
   }
   return results;
 }

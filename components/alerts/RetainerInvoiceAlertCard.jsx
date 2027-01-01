@@ -244,7 +244,7 @@ export default function RetainerInvoiceAlertCard({
     <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
       {endClientName && <div><strong>End client:</strong> {endClientName}</div>}
       {jobName && <div><strong>Job:</strong> {jobName}</div>}
-      {revenue && <div><strong>Monthly revenue:</strong> {revenue}</div>}
+      {revenue && <div><strong>Monthly revenue:</strong> {typeof revenue === "number" || /^-?\d+(?:\.\d+)?$/.test(String(revenue).trim()) ? fmtAmt(revenue) : revenue}</div>}
       {startDate && <div><strong>Contract period:</strong> {startDate} → {formatJobEndDateDisplay(endDate, endDate)}</div>}
       {frequencyDays && <div><strong>Invoice frequency:</strong> {typeof freqLabel === "function" ? freqLabel(frequencyDays) : `${frequencyDays} days`} (every ~{frequencyDays} days)</div>}
       {lastInvoiceDate && <div><strong>Last invoice sent:</strong> {lastInvoiceDate}</div>}

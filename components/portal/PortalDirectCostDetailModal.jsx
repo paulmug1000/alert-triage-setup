@@ -179,6 +179,8 @@ export default function PortalDirectCostDetailModal({
     setOverrunPrompt(null);
     setRemoveConfirmJob(null);
     setDeleteConfirmJob(null);
+    setPlaceholderChoicePrompt(null);
+    setShowAddContractorModal(false);
     setIgnoreConfirmOpen(false);
     setIgnoreReasonInput("");
     setShowContractorPicker(false);
@@ -340,6 +342,10 @@ export default function PortalDirectCostDetailModal({
       }
       if (deleteConfirmJob) {
         setDeleteConfirmJob(null);
+        return true;
+      }
+      if (ignoreConfirmOpen) {
+        setIgnoreConfirmOpen(false);
         return true;
       }
       if (isEditingDaysToPay && !isDaysDirty) {
@@ -1725,6 +1731,7 @@ export default function PortalDirectCostDetailModal({
               billLines={Array.isArray(item.billLines) ? item.billLines : []}
               jobsList={Object.values(jobsById || {})}
               currencySymbol={currencySymbol}
+              thousandsSeparator={thousandsSeparator}
               isReadOnly={isReadOnly}
               canAssign={canAssignCosts}
               onMutated={onMutated}
@@ -1983,7 +1990,9 @@ export default function PortalDirectCostDetailModal({
                           if (!res.ok || !resData?.success) {
                             throw new Error(resData?.error || "Failed to ignore bill.");
                           }
-                          setIgnoreConfirmOpen(false);
+                          setPlaceholderChoicePrompt(null);
+    setShowAddContractorModal(false);
+    setIgnoreConfirmOpen(false);
                           setIgnoreReasonInput("");
                           await onMutated?.();
                           onClose?.();

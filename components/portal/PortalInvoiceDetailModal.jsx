@@ -272,6 +272,10 @@ export default function PortalInvoiceDetailModal({
         setIgnoreConfirmOpen(false);
         return true;
       }
+      if (editingPeriodRevJobId) {
+        setEditingPeriodRevJobId(null);
+        return true;
+      }
       if (isEditingDaysToPay && !isDaysDirty) {
         setIsEditingDaysToPay(false);
         return true;

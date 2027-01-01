@@ -40,6 +40,8 @@ import {
 import { deduplicateDesiredRetainerPeriodsByYm } from "../../services/utils/retainerPeriodDeduplication.js";
 import { extractFixedRetainerPeriodsForJob } from "../../services/phase8BridgeLayoutService.js";
 import { verifyInboundBridgePersistenceDirect } from "../../services/sheetBridge/sheetBridgeInboundCommitter.js";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+import { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid } from "./fixtures/format-v2-snapshots.mjs";
 
 test("Cat276.1 — mid-sheet insertDimension/deleteDimension on Confirmed/Pipeline convert to moveDimension keeping rowCount & anchor stationary", () => {
   // 1a. buildBlankPoolRowMoveRequest pulls blank rows from [canonicalRows - 1 - count, canonicalRows - 1)
@@ -156,7 +158,7 @@ test("Cat276.1 — mid-sheet insertDimension/deleteDimension on Confirmed/Pipeli
     true
   );
   assert.equal(
-    fullNorm.requests.some((r) => r.insertDimension?.range?.sheetId === 77 && r.insertDimension.range.startIndex === 1000),
+    fullNorm.requests.some((r) => r.insertDimension?.range?.sheetId === 77 && r.insertDimension.range.startIndex === 999),
     true
   );
 });
@@ -236,20 +238,74 @@ test("Cat276.3 — retainer_invoice suppresses uninvoiced_new_job (but not reven
 });
 
 test("Cat276.4 — Wave 10 Confirmed!AH3 & Confirmed!K2 synthesized default formulas pass inbound formula-clear verification", async () => {
-  // Read source to ensure both synthesized default exemptions exist, and exercise verifyInboundBridgePersistenceDirect
-  // with a short-circuiting empty tabs check plus verify regex invariants directly.
-  const committerPath = path.resolve("services/sheetBridge/sheetBridgeInboundCommitter.js");
-  const src = fs.readFileSync(committerPath, "utf8");
-  assert.ok(src.includes("isCanonicalSynthesizedJobDefaultFormula_"));
-  assert.ok(src.includes("=IF(N(K${r1})+N(Q${r1})=0,\"\",N(K${r1})+N(Q${r1}))"));
-  assert.ok(src.includes("matchesSynthesizedJobDefault"));
+  const clientId = makeSyntheticUuid(27604);
+  const jobId = makeSyntheticUuid(27605);
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId,
+    clientName: "APPTEST",
+    clientSheetId: "sb-client-apptest_276",
+    masterSheetId: "sb-master-apptest_276",
+    reconSheetId: "sb-recon-apptest_276",
+  });
+  f.tables.tenant_key_info[0].use_direct_contractor_costs = "Yes";
+  f.tables.tenant_key_info[0].use_direct_passthrough_costs = "Yes";
+  f.tables.tenant_key_info[0].job_costing_pct = 0.25;
+  f.tables.tenant_key_info[0].key_info_extra = {
+    ...(f.tables.tenant_key_info[0].key_info_extra || {}),
+    wave10DirectCostsMigrated: true,
+    templateVersion: "v10.0",
+  };
+  f.tables.pulse_jobs = [
+    {
+      id: jobId,
+      client_id: clientId,
+      client_name: "APPTEST",
+      tab_type: "confirmed",
+      sheet_row_num: 2,
+      sheet_child_row_count: 0,
+      customer_name: "Acme",
+      job_name: "Build",
+      revenue: 1000,
+      jc_contractor_costs: 250,
+      jc_external_costs: 0,
+      direct_costs: 250,
+      custom_formulas: {
+        "0:10": '=IF(AG2="","",MAX(0,AG2-N(Q2))*KeyInfo!$D$12)',
+        "0:33": '=IF(N(K2)+N(Q2)=0,"",N(K2)+N(Q2))',
+      },
+      field_formulas: {
+        jc_contractor_costs: '=IF(AG2="","",MAX(0,AG2-N(Q2))*KeyInfo!$D$12)',
+        direct_costs: '=IF(N(K2)+N(Q2)=0,"",N(K2)+N(Q2))',
+      },
+    },
+  ];
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
 
-  // Confirm verifyInboundBridgePersistenceDirect returns cleanly when no inbound tabs were applied
+  // Confirm verifyInboundBridgePersistenceDirect accepts Wave 10 synthesized default formulas on Confirmed!K2 and Confirmed!AH2
   await verifyInboundBridgePersistenceDirect({
-    ctx: { clientId: "test-client", clientName: "APPTEST" },
-    mergeResults: [],
-    inboundAppliedTabs: [],
-    areBridgeCellsEquivalent: (a, b) => a === b,
+    ctx: {
+      clientId,
+      clientName: "APPTEST",
+      clientSheetId: "sb-client-apptest_276",
+      masterSheetId: "sb-master-apptest_276",
+      reconSheetId: "sb-recon-apptest_276",
+    },
+    mergeResults: [
+      {
+        tabName: "Confirmed",
+        merge: {
+          inboundCellChanges: [
+            { row0: 1, col0: 10, cellA1: "K2", to: 250 },
+            { row0: 1, col0: 33, cellA1: "AH2", to: 250 },
+          ],
+          inboundNoteChanges: [],
+          mergedValues: [[], ["Acme", "Build"]],
+          mergedFormulas: [[], []],
+        },
+      },
+    ],
+    inboundAppliedTabs: ["Confirmed"],
+    areBridgeCellsEquivalent: (a, b) => String(a ?? "") === String(b ?? "") || (Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) < 0.01),
     isBridgeTextOnlyCell: () => false,
     isCellInEditableBridgePosition: () => true,
   });

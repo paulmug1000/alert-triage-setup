@@ -47,7 +47,7 @@ function loadJsxModule(absPath, mocks = {}) {
   return load(absPath);
 }
 
-test("Cat151.1: NavShell shows Pass-through costs when no client is selected (and hides Contractors for Pass-through clients), and OutgoingsView filters client picker by mode", () => {
+test("Cat151.1: NavShell keeps Contractors always visible while gating Pass-through costs on Wave 10 / mode, and OutgoingsView filters client picker by mode", () => {
   const navSrc = readRel("components/NavShell.jsx");
   assert.ok(
     navSrc.includes("const showContractorsNav = true;") &&

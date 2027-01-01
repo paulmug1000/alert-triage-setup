@@ -16,12 +16,24 @@ export function computeInlineStringDiffSegments(aStr, bStr) {
   while (prefixLen < minLen && a.charCodeAt(prefixLen) === b.charCodeAt(prefixLen)) {
     prefixLen += 1;
   }
+  if (prefixLen > 0) {
+    const prevCode = a.charCodeAt(prefixLen - 1);
+    if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+      prefixLen -= 1;
+    }
+  }
   let suffixLen = 0;
   while (
     suffixLen < minLen - prefixLen &&
     a.charCodeAt(a.length - 1 - suffixLen) === b.charCodeAt(b.length - 1 - suffixLen)
   ) {
     suffixLen += 1;
+  }
+  if (suffixLen > 0) {
+    const tailCode = a.charCodeAt(a.length - suffixLen);
+    if (tailCode >= 0xdc00 && tailCode <= 0xdfff) {
+      suffixLen -= 1;
+    }
   }
   return {
     prefix: a.slice(0, prefixLen),

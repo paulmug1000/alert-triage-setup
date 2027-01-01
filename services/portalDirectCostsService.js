@@ -879,8 +879,8 @@ export async function buildPortalDirectCostsPayload({
     const balNet = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
     const paidGross = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
     const balGross = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
-    const totalNet = Math.max(0, Math.round((paidNet + balNet) * 100) / 100);
-    const totalGross = Math.max(0, Math.round((paidGross + balGross) * 100) / 100);
+    const totalNet = Math.abs(Math.round((paidNet + balNet) * 100) / 100);
+    const totalGross = Math.abs(Math.round((paidGross + balGross) * 100) / 100);
     const pctPaid = totalNet > 0.005
       ? Math.max(0, Math.min(100, Math.round((paidNet / totalNet) * 100)))
       : totalGross > 0.005
@@ -917,7 +917,22 @@ export async function buildPortalDirectCostsPayload({
       balanceNetAmount: balNet,
     };
   };
-  const enrichedItems = (assembled.items || []).map((item) =>
+  const keepDualUnassigned =
+    isWave10 &&
+    String(mode || "").trim().toLowerCase() === "income" &&
+    dcCfg.useDirectContractorCosts &&
+    dcCfg.useDirectPassthroughCosts &&
+    Array.isArray(assembled.unassignedContractorItems) &&
+    assembled.unassignedContractorItems.length > 0;
+  const mergedAssembledItems = keepDualUnassigned
+    ? [
+        ...(assembled.items || []),
+        ...assembled.unassignedContractorItems.filter(
+          (ci) => ci && !(assembled.items || []).some((it) => it?.id && it.id === ci.id)
+        ),
+      ]
+    : assembled.items || [];
+  const enrichedItems = mergedAssembledItems.map((item) =>
     item?.primaryExpenseUuid ? attachTrSummary(item, trByExpId.get(item.primaryExpenseUuid)) : item
   );
   const enrichedContractors = (monthlyContractors || []).map((c) => {

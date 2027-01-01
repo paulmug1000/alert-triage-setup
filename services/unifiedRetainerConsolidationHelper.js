@@ -16,6 +16,7 @@ import { markClientRelationalInputsDirty } from "./calcEngine/pureRelationalCalc
 import { initializeConfirmedJobBookingsBaseline } from "./bookingAdjustmentsService.js";
 import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { classifyInvoiceEntityTier, classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { parseJobDateToYmdParts } from "../utils/jobRecognitionScheduleEngine.js";
 import { isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE } from "../utils/helpers.js";
 
@@ -71,8 +72,9 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
   const consolidatedNoEnd = Boolean(
     seriesRow.no_end_date || isNoEndDateSentinel(consolidatedEndDate)
   );
+  const isWave10 = isWave10DirectCostsV2Active(state?.tki);
   const combinedBookedRev = ROUND2(sortedSibs.reduce((s, r) => s + (Number(r?.revenue) || 0), 0));
-  const combinedBookedInc = ROUND2(sortedSibs.reduce((s, r) => s + ((Number(r?.revenue) || 0) - (Number(r?.direct_costs) || 0)), 0));
+  const combinedBookedInc = ROUND2(sortedSibs.reduce((s, r) => s + ((Number(r?.revenue) || 0) - (isWave10 ? (Number(r?.jc_external_costs) || 0) : (Number(r?.direct_costs) || 0))), 0));
   const combinedBookedMonths = sortedSibs.length;
 
   const sibYmById = new Map();
@@ -282,13 +284,31 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
     .eq("id", seriesRow.id);
   if (serErr) throw new Error(`Failed upgrading retainer series: ${serErr.message}`);
 
+  const nextAnchorRawScalars =
+    anchorJob.raw_scalars && typeof anchorJob.raw_scalars === "object" ? { ...anchorJob.raw_scalars } : {};
+  const nextAnchorCustomFormulas =
+    anchorJob.custom_formulas && typeof anchorJob.custom_formulas === "object" ? { ...anchorJob.custom_formulas } : {};
+  const nextAnchorFieldFormulas =
+    anchorJob.field_formulas && typeof anchorJob.field_formulas === "object" ? { ...anchorJob.field_formulas } : {};
+  const resolvedAnchorJobName = seriesRow.series_name || anchorJob.job_name;
+  const resolvedAnchorEndDate = consolidatedEndDate || anchorJob.end_date;
+  delete nextAnchorRawScalars["30"];
+  delete nextAnchorCustomFormulas["30"];
+  delete nextAnchorFieldFormulas.uneven_split;
+  if (resolvedAnchorJobName !== undefined) nextAnchorRawScalars["1"] = resolvedAnchorJobName;
+  if (resolvedAnchorEndDate !== undefined) nextAnchorRawScalars["38"] = resolvedAnchorEndDate;
+
   const { error: jobErr } = await supabase
     .from("pulse_jobs")
     .update({
+      job_name: resolvedAnchorJobName,
       uneven_split: "",
       retainer_series_id: seriesRow.id,
-      end_date: consolidatedEndDate || anchorJob.end_date,
+      end_date: resolvedAnchorEndDate,
       no_end_date: consolidatedNoEnd,
+      raw_scalars: nextAnchorRawScalars,
+      custom_formulas: nextAnchorCustomFormulas,
+      field_formulas: nextAnchorFieldFormulas,
       updated_at: new Date().toISOString(),
     })
     .eq("client_id", sbCtx.clientId)
@@ -315,8 +335,8 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
     if (!p) continue;
     const rawOrder = invSlotCounts.get(ym) || 0;
     invSlotCounts.set(ym, rawOrder + 1);
-    const slotIdx = rawOrder % 3;
-    const rowOff = Number(p.period_index) + 1 + Math.floor(rawOrder / 3);
+    const slotIdx = rawOrder;
+    const rowOff = Number(p.period_index) + 1;
     const { error: bindErr } = await supabase
       .from("pulse_job_invoices")
       .update({ retainer_period_id: p.id, row_offset: rowOff, slot_index: slotIdx, slot_order: rawOrder })
@@ -335,8 +355,8 @@ export async function consolidateLegacyVariableRetainerInPlaceImpl({
     if (!p) continue;
     const rawOrder = expSlotCounts.get(ym) || 0;
     expSlotCounts.set(ym, rawOrder + 1);
-    const slotIdx = rawOrder % 3;
-    const rowOff = Number(p.period_index) + 1 + Math.floor(rawOrder / 3);
+    const slotIdx = rawOrder;
+    const rowOff = Number(p.period_index) + 1;
     const { error: bindErr } = await supabase
       .from("pulse_job_expenses")
       .update({ retainer_period_id: p.id, row_offset: rowOff, slot_index: slotIdx, slot_order: rawOrder })

@@ -189,7 +189,7 @@ export default function EomCrossCheckStep1Revenue({
     return rows;
   }, [comparison, notesEdits]);
 
-  const parsedSearch = compileSearchQuery(searchQuery);
+  const parsedSearch = useMemo(() => compileSearchQuery(searchQuery), [searchQuery]);
   const matchesSearch = (r) => {
     if (parsedSearch.isEmpty) return true;
     const fields = [

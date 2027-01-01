@@ -77,7 +77,7 @@ export const PORTAL_HELP_ARTICLES = [
     keywords: ["notes", "comment", "compare", "difference", "variance", "manager"],
     sections: [
       {
-        heading: "Notes on rows and cells",
+        heading: "Notes on rows and figures",
         body: "Hover over any row or metric to leave a note or question. You can notify your Pulse manager directly, and view all open threads and replies using the speech-bubble icon in the top bar.",
       },
       {
@@ -159,7 +159,7 @@ export const PORTAL_HELP_ARTICLES = [
       },
       {
         heading: "Monthly vs. weekly view",
-        body: "Switch between Monthly (Rolling 7m and Rolling 13m views) and Weekly (a 91-day daily-simulated bank balance curve). Sub-zero intra-month dips appear as Low badges on monthly closing cells even when the month-end balance finishes positive.",
+        body: "Switch between Monthly (Rolling 7m and Rolling 13m views) and Weekly (a 91-day daily-simulated bank balance curve). Sub-zero intra-month dips appear as Low badges on monthly closing balances even when the month-end balance finishes positive.",
       },
       {
         heading: "How forecast expense payment dates are estimated",

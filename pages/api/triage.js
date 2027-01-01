@@ -2301,7 +2301,8 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, started: true });
       } catch (err) {
         console.error("❌ Error triggering background refresh:", err);
-        const msg = req.isSystemAuthorized || sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to start refresh.");
+        const isPriv = Boolean(req.isSystemAuthorized || (sessionUser && !isReadOnlySession(sessionUser) && sessionUser.isAdmin));
+        const msg = isPriv ? err.message : sanitizeNonAdminServerErrorMessage(err.message, "Failed to start refresh.");
         return res.status(500).json({ success: false, error: msg });
       }
 
@@ -2323,7 +2324,8 @@ export default async function handler(req, res) {
             };
         return res.status(200).json({ success: true, status });
       } catch (err) {
-        const msg = req.isSystemAuthorized || sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to read refresh status.");
+        const isPriv = Boolean(req.isSystemAuthorized || (sessionUser && !isReadOnlySession(sessionUser) && sessionUser.isAdmin));
+        const msg = isPriv ? err.message : sanitizeNonAdminServerErrorMessage(err.message, "Failed to read refresh status.");
         return res.status(500).json({ success: false, error: msg });
       }
 

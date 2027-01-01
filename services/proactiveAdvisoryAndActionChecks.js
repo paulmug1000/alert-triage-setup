@@ -12,6 +12,7 @@ import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { resolveComposableCategoryMeta, SENSITIVE_TARGET_ROW_KEYS } from "./cashAdjustmentsCompiler.js";
 import { buildClientWeeklyCashflow } from "./weeklyCashflowEngine.js";
 import { formatPulseDateDmy, formatPulseMonthYm, resolveOperatingCashAccounts } from "../utils/cashflowHorizonAndBasisHelper.js";
@@ -3931,10 +3932,14 @@ export async function checkClosedMonthDateChanges_({
           j?.extra_fields?._pendingClosedMonthDateAlert
       );
     } else if (supabase) {
+      const v10 = await checkDirectCostsV2SchemaStatus({ supabase });
+      const jobSelectCols = v10?.jobsReady
+        ? "id, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, uneven_split, extra_fields"
+        : "id, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, jc_contractor_costs, jc_external_costs, uneven_split, extra_fields";
       const { data: rows, error } = await fetchAllPagedRows(() =>
         supabase
           .from("pulse_jobs")
-          .select("id, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, uneven_split, extra_fields")
+          .select(jobSelectCols)
           .eq("client_id", cid)
           .eq("tab_type", "confirmed")
           .order("id", { ascending: true })

@@ -4112,6 +4112,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
     .eq("client_id", sbCtx.clientId);
   if (updJobErr) throw new Error(`Failed updating retainer period override on job: ${updJobErr.message}`);
 
+  const baseMonthlyDc = Number(job.is_job_costing ? (job.jc_contractor_costs ?? job.direct_costs) : job.direct_costs) || 0;
   const updatedPeriods = periodRows.map((p) => {
     if (!matchedPeriodRow || p.id !== matchedPeriodRow.id) return p;
     const nextMeta = { ...(p.metadata && typeof p.metadata === "object" ? p.metadata : {}) };
@@ -4122,7 +4123,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
     }
     return {
       ...p,
-      direct_costs: resetToBase ? 0 : parsedAmt,
+      direct_costs: resetToBase ? baseMonthlyDc : parsedAmt,
       metadata: nextMeta,
     };
   });
@@ -4150,7 +4151,6 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   const updatedJob = { ...job, extra_fields: nextExtra };
 
   // Determine effective period target for response & rebalancing
-  const baseMonthlyDc = Number(job.is_job_costing ? (job.jc_contractor_costs ?? job.direct_costs) : job.direct_costs) || 0;
   const targetInv = jobInvs.find((i) => Number(i.row_offset) === resolvedRowOffset && Number(i.slot_index) === 0) || null;
   const targetPeriodSummary = resolveFixedRetainerPeriodTargetDirectCosts({
     baseMonthlyDirectCosts: baseMonthlyDc,
@@ -4696,7 +4696,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
     const { error: updPeriodErr } = await supabase
       .from("pulse_retainer_periods")
       .update({
-        revenue: resetToBase ? 0 : parsedAmt,
+        revenue: resetToBase ? basePeriodRevenue : parsedAmt,
         metadata: nextMeta,
         ...(Object.prototype.hasOwnProperty.call(matchedPeriodRow, "is_manual_override")
           ? { is_manual_override: resetToBase ? Boolean(nextMeta.directCostOverridden) : true }

@@ -575,8 +575,9 @@ export const textMatchesQuery = (text, query, { matchAll = false } = {}) => {
 };
 
 export const HighlightText = ({ text, query }) => {
+  if (React.isValidElement(text)) return text;
   const str = text !== null && text !== undefined ? String(text) : "";
-  if (!str || !query || !query.trim()) return <>{str}</>;
+  if (!str || compileSearchQuery(query).isEmpty) return <>{str}</>;
 
   const ranges = findSearchHighlightRanges(str, query);
   if (ranges.length === 0) return <>{str}</>;

@@ -153,7 +153,7 @@ test("Cat244.3: Grid memoization guards and CashflowView Rules-of-Hooks safety",
 test("Cat244.4: Batch API/UI waterfalls eliminated and PMA commissions recalc uses scheduleOrRunInteractivePureRecalc", () => {
   const pmaComm = readSrc("pages/api/pma/commissions.js");
   assert.match(pmaComm, /await\s+scheduleOrRunInteractivePureRecalc\(/);
-  assert.match(pmaComm, /invalidatePmaClientCache\(/);
+  assert.match(pmaComm, /finally\s*\{[\s\S]{0,400}invalidatePmaClientCache\(/);
   assert.doesNotMatch(pmaComm, /recalculateClientPureRelational\s*\(/);
 
   const saveTable = readSrc("pages/api/portal/save-table-data.js");

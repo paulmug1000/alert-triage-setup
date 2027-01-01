@@ -15,7 +15,7 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { compileSearchQuery } from "../utils/searchHelpers.js";
+import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { evaluateStage1MasterComparisonTabDirect, STAGE1_RELATIONAL_COMP_TABS } from "./relationalMasterPlTimeService.js";
@@ -31,12 +31,18 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function escapeIlikePattern_(val) {
   return String(val ?? "")
-    .replace(/[\r\n"]/g, " ")
-    .replace(/\\/g, "\\\\")
-    .replace(/%/g, "\\%")
-    .replace(/_/g, "\\_")
-    .replace(/[(),]/g, " ")
+    .replace(/[\r\n"'\\(),%_]/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
+}
+
+function buildIlikeTokens_(terms) {
+  return (Array.isArray(terms) ? terms : [])
+    .slice(0, 6)
+    .flatMap((t) => String(t ?? "").split(/[%_*,()"'\\\r\n]+/))
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 12);
 }
 
 function clampPagination_(limit, offset) {
@@ -839,13 +845,11 @@ export async function inspectRelationalDomain({
   }
 
   const parsedSearch = compileSearchQuery(search);
+  const needsQuoteFilter = !parsedSearch.isEmpty && (parsedSearch.hasQuotes || parsedSearch.terms.some((t) => /[%_*,()"'\\]/.test(t)));
   if (!parsedSearch.isEmpty && spec.searchCols.length > 0) {
-    const safeTerms = parsedSearch.terms
-      .slice(0, 6)
-      .map((t) => escapeIlikePattern_(t))
-      .filter(Boolean);
+    const safeTerms = buildIlikeTokens_(parsedSearch.terms);
     for (const esc of safeTerms) {
-      const orExpr = spec.searchCols.map((c) => `${c}.ilike.%${esc}%`).join(",");
+      const orExpr = spec.searchCols.map((c) => `${c}.ilike.%${escapeIlikePattern_(esc)}%`).join(",");
       query = query.or(orExpr);
     }
   }
@@ -853,9 +857,16 @@ export async function inspectRelationalDomain({
   for (const ord of spec.orderBy || []) {
     query = query.order(ord.col, { ascending: ord.ascending !== false });
   }
-  query = query.range(cleanOffset, cleanOffset + cleanLimit - 1);
+  query = needsQuoteFilter
+    ? query.range(0, Math.min(Math.max((cleanOffset + cleanLimit) * 4, 200), 999))
+    : query.range(cleanOffset, cleanOffset + cleanLimit - 1);
 
-  const { data, count, error } = await query;
+  let { data, count, error } = await query;
+  if (!error && needsQuoteFilter && Array.isArray(data)) {
+    const filtered = data.filter((r) => matchesCompiledSearchQuery(spec.searchCols.map((c) => r?.[c]), parsedSearch));
+    count = filtered.length;
+    data = filtered.slice(cleanOffset, cleanOffset + cleanLimit);
+  }
   if (error) {
     const isMissingTable =
       error.code === "42P01" ||
@@ -1057,19 +1068,25 @@ export async function inspectExecutionLogsDirect({
     .eq("client_id", ctx.clientId);
 
   const parsedSearch = compileSearchQuery(search);
+  const searchCols = cleanSource === "automation" ? ["category", "summary", "details"] : ["function_name", "summary", "status"];
+  const needsQuoteFilter = !parsedSearch.isEmpty && (parsedSearch.hasQuotes || parsedSearch.terms.some((t) => /[%_*,()"'\\]/.test(t)));
   if (!parsedSearch.isEmpty) {
-    const searchCols = cleanSource === "automation" ? ["category", "summary", "details"] : ["function_name", "summary", "status"];
-    const safeTerms = parsedSearch.terms
-      .slice(0, 6)
-      .map((t) => escapeIlikePattern_(t))
-      .filter(Boolean);
+    const safeTerms = buildIlikeTokens_(parsedSearch.terms);
     for (const esc of safeTerms) {
-      query = query.or(searchCols.map((c) => `${c}.ilike.%${esc}%`).join(","));
+      query = query.or(searchCols.map((c) => `${c}.ilike.%${escapeIlikePattern_(esc)}%`).join(","));
     }
   }
 
-  query = query.order("sort_seq", { ascending: false }).range(cleanOffset, cleanOffset + cleanLimit - 1);
-  const { data, count, error } = await query;
+  query = query.order("sort_seq", { ascending: false });
+  query = needsQuoteFilter
+    ? query.range(0, Math.min(Math.max((cleanOffset + cleanLimit) * 4, 200), 999))
+    : query.range(cleanOffset, cleanOffset + cleanLimit - 1);
+  let { data, count, error } = await query;
+  if (!error && needsQuoteFilter && Array.isArray(data)) {
+    const filtered = data.filter((r) => matchesCompiledSearchQuery(searchCols.map((c) => r?.[c]), parsedSearch));
+    count = filtered.length;
+    data = filtered.slice(cleanOffset, cleanOffset + cleanLimit);
+  }
   if (error) {
     throw new Error(`Failed loading ${table}: ${error.message}`);
   }

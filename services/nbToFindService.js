@@ -715,12 +715,16 @@ export async function saveNBToFindSettings({
         }
         await invalidatePmaClientCache(cleanId, null, ["budget", "views", "jobs", "cash", "dashboard"]);
       } catch { }
+      const dcDetail =
+        directContractorCostsPct !== undefined || directPassthroughCostsPct !== undefined
+          ? `Contractor: ${directContractorCostsPct ?? "-"}, Pass-through: ${directPassthroughCostsPct ?? "-"}`
+          : `Direct costs: ${directCostsPercentage}`;
       waitUntil(
         logPmaActivity({
           userEmail: userEmail || "system",
           action: "UPDATE_NBTOFIND_SETTINGS",
           clientName,
-          details: `Updated NB to find settings (Targets: ${useTargets}, Budget: ${useBudgetForIncomeTargets}, Direct costs: ${directCostsPercentage})`,
+          details: `Updated NB to find settings (Targets: ${useTargets}, Budget: ${useBudgetForIncomeTargets}, ${dcDetail})`,
         }).catch(() => { })
       );
     }
@@ -787,12 +791,16 @@ export async function saveNBToFindSettings({
     await invalidatePmaClientCache(cleanId, null, ["views", "jobs", "cash"]);
   } catch { }
 
+  const dcDetailSheet =
+    directContractorCostsPct !== undefined || directPassthroughCostsPct !== undefined
+      ? `Contractor: ${directContractorCostsPct ?? "-"}, Pass-through: ${directPassthroughCostsPct ?? "-"}`
+      : `Direct costs: ${directCostsPercentage}`;
   waitUntil(
     logPmaActivity({
       userEmail: userEmail || "system",
       action: "UPDATE_NBTOFIND_SETTINGS",
       clientName,
-      details: `Updated NB to find settings (Targets: ${useTargets}, Budget: ${useBudgetForIncomeTargets}, Direct costs: ${directCostsPercentage})`,
+      details: `Updated NB to find settings (Targets: ${useTargets}, Budget: ${useBudgetForIncomeTargets}, ${dcDetailSheet})`,
     }).catch(() => { })
   );
 

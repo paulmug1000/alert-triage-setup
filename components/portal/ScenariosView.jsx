@@ -958,16 +958,30 @@ export default function ScenariosView({
     nbtofind: keyData?.nbtofind,
     mode: performanceData?.mode || keyData?.outgoingsMeta?.mode,
     directCostsMode,
-    isDualDirectCostsV2: Boolean(keyData?.customisation?.wave10DirectCostsActive),
-    useDirectContractorCosts: keyData?.customisation?.useDirectContractorCosts,
-    useDirectPassthroughCosts: keyData?.customisation?.useDirectPassthroughCosts,
+    isDualDirectCostsV2: Boolean(
+      keyData?.isDualDirectCostsV2 ??
+        keyData?.formOptions?.isDualDirectCostsV2 ??
+        keyData?.customisation?.wave10DirectCostsActive
+    ),
+    useDirectContractorCosts:
+      keyData?.useDirectContractorCosts ??
+      keyData?.formOptions?.useDirectContractorCosts ??
+      keyData?.customisation?.useDirectContractorCosts,
+    useDirectPassthroughCosts:
+      keyData?.useDirectPassthroughCosts ??
+      keyData?.formOptions?.useDirectPassthroughCosts ??
+      keyData?.customisation?.useDirectPassthroughCosts,
+    jobCostingPct:
+      keyData?.jobCostingPct ??
+      keyData?.formOptions?.jobCostingPct ??
+      keyData?.customisation?.jobCostingPct,
     profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
     profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
     splitEnabled: keyData?.splitEnabled,
     revenueSpreadMethod,
     scenarioCommissions: keyData?.scenarioCommissions || null,
     scenarioMeta: mutatedYearData?.scenarioMeta,
-  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, keyData?.customisation?.useDirectContractorCosts, keyData?.customisation?.useDirectPassthroughCosts, keyData?.customisation?.wave10DirectCostsActive, revenueSpreadMethod, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
+  }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, keyData?.scenarioCommissions, keyData?.isDualDirectCostsV2, keyData?.useDirectContractorCosts, keyData?.useDirectPassthroughCosts, keyData?.jobCostingPct, keyData?.formOptions?.isDualDirectCostsV2, keyData?.formOptions?.useDirectContractorCosts, keyData?.formOptions?.useDirectPassthroughCosts, keyData?.formOptions?.jobCostingPct, keyData?.customisation?.useDirectContractorCosts, keyData?.customisation?.useDirectPassthroughCosts, keyData?.customisation?.wave10DirectCostsActive, keyData?.customisation?.jobCostingPct, revenueSpreadMethod, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
 
   const scenarioSignature = useMemo(() => {
     const base = activeScenarioId || "unsaved";
@@ -1486,7 +1500,11 @@ export default function ScenariosView({
     return <PerformanceSkeleton />;
   }
 
-  const scenDcUi = resolveDirectCostsUiState({ ...scenariosConfig, revenueOrIncomeMode: isIncomeMode ? "Income" : "Revenue", hasLegacyNonZeroJobDc: sortedPipelineJobs.some((j) => Math.abs(Number(j?.directCosts || j?.dcNum) || 0) > 0.005) });
+  const scenDcUi = resolveDirectCostsUiState({
+    ...scenariosConfig,
+    revenueOrIncomeMode: isIncomeMode ? "Income" : "Revenue",
+    hasLegacyNonZeroJobDc: sortedPipelineJobs.some((j) => Math.abs(parseMoney(j?.directCosts ?? j?.dcNum, thousandsSeparator) || 0) > 0.005),
+  });
   return (
     <div
       data-show-kpis={showKpis ? undefined : "false"}

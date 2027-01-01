@@ -185,37 +185,43 @@ export function attachJobCostingOptOutPayload(payload, optOut, { jobsReady = fal
 export function projectTenantKeyInfoDirectCostsV2(row) {
   if (!row || typeof row !== "object") return row;
   const extra = row.key_info_extra && typeof row.key_info_extra === "object" ? row.key_info_extra : {};
+  const tplVer = String(extra.templateVersion ?? row.templateVersion ?? "").trim();
+  const isLegacyUnmigrated = /^v[1-9]\./i.test(tplVer) && extra.wave10DirectCostsMigrated !== true;
+  const extraContr = extra.use_direct_contractor_costs ?? extra.useDirectContractorCosts;
+  const extraPt = extra.use_direct_passthrough_costs ?? extra.useDirectPassthroughCosts;
+  const extraPct = extra.job_costing_pct ?? extra.jobCostingPct;
+  const isDefaultNo_ = (v) => v === undefined || v === null || normalizeYesNoFlag(v, "No") === "No";
+  const isDefaultZero_ = (v) => v === undefined || v === null || normalizeJobCostingPct(v, 0) === 0;
   const useContr =
-    row.use_direct_contractor_costs !== undefined && row.use_direct_contractor_costs !== null
+    row.use_direct_contractor_costs !== undefined && row.use_direct_contractor_costs !== null &&
+    !(isLegacyUnmigrated && isDefaultNo_(row.use_direct_contractor_costs))
       ? normalizeYesNoFlag(row.use_direct_contractor_costs, "No")
-      : extra.use_direct_contractor_costs !== undefined
-        ? normalizeYesNoFlag(extra.use_direct_contractor_costs, "No")
-        : extra.useDirectContractorCosts !== undefined
-          ? normalizeYesNoFlag(extra.useDirectContractorCosts, "No")
-          : undefined;
+      : extraContr !== undefined
+        ? normalizeYesNoFlag(extraContr, "No")
+        : undefined;
   const usePt =
-    row.use_direct_passthrough_costs !== undefined && row.use_direct_passthrough_costs !== null
+    row.use_direct_passthrough_costs !== undefined && row.use_direct_passthrough_costs !== null &&
+    !(isLegacyUnmigrated && isDefaultNo_(row.use_direct_passthrough_costs))
       ? normalizeYesNoFlag(row.use_direct_passthrough_costs, "No")
-      : extra.use_direct_passthrough_costs !== undefined
-        ? normalizeYesNoFlag(extra.use_direct_passthrough_costs, "No")
-        : extra.useDirectPassthroughCosts !== undefined
-          ? normalizeYesNoFlag(extra.useDirectPassthroughCosts, "No")
-          : undefined;
+      : extraPt !== undefined
+        ? normalizeYesNoFlag(extraPt, "No")
+        : undefined;
   const jcPct =
-    row.job_costing_pct !== undefined && row.job_costing_pct !== null
+    row.job_costing_pct !== undefined && row.job_costing_pct !== null &&
+    !(isLegacyUnmigrated && isDefaultZero_(row.job_costing_pct))
       ? normalizeJobCostingPct(row.job_costing_pct, 0)
-      : extra.job_costing_pct !== undefined
-        ? normalizeJobCostingPct(extra.job_costing_pct, 0)
-        : extra.jobCostingPct !== undefined
-          ? normalizeJobCostingPct(extra.jobCostingPct, 0)
-          : undefined;
+      : extraPct !== undefined
+        ? normalizeJobCostingPct(extraPct, 0)
+        : undefined;
 
-  return {
-    ...row,
-    ...(useContr !== undefined ? { use_direct_contractor_costs: useContr } : {}),
-    ...(usePt !== undefined ? { use_direct_passthrough_costs: usePt } : {}),
-    ...(jcPct !== undefined ? { job_costing_pct: jcPct } : {}),
-  };
+  const next = { ...row };
+  if (useContr !== undefined) next.use_direct_contractor_costs = useContr;
+  else if (isLegacyUnmigrated) delete next.use_direct_contractor_costs;
+  if (usePt !== undefined) next.use_direct_passthrough_costs = usePt;
+  else if (isLegacyUnmigrated) delete next.use_direct_passthrough_costs;
+  if (jcPct !== undefined) next.job_costing_pct = jcPct;
+  else if (isLegacyUnmigrated) delete next.job_costing_pct;
+  return next;
 }
 
 export function attachTenantKeyInfoDirectCostsV2Payload(
@@ -366,8 +372,19 @@ export function resolveClientSettingsDirectCostsV2Save(tki, settings, resolveFn)
     : (settings?.customisation?.useDirectPassthroughCosts !== undefined
       ? normalizeYesNoFlag(settings.customisation.useDirectPassthroughCosts, "No")
       : (prev.useDirectPassthroughCosts ? "Yes" : "No"));
+  const prevExtra =
+    tki?.key_info_extra && typeof tki.key_info_extra === "object" && !Array.isArray(tki.key_info_extra)
+      ? tki.key_info_extra
+      : {};
   return {
     active,
-    tkiPatch: active ? { use_direct_contractor_costs: useContr, use_direct_passthrough_costs: usePt, job_costing_pct: pct } : {},
+    tkiPatch: active
+      ? {
+          use_direct_contractor_costs: useContr,
+          use_direct_passthrough_costs: usePt,
+          job_costing_pct: pct,
+          key_info_extra: { ...prevExtra, wave10DirectCostsMigrated: true },
+        }
+      : {},
   };
 }

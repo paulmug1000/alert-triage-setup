@@ -225,10 +225,10 @@ function serializeSchemaForCache(fingerprint, schema) {
   for (const [tbl, cols] of schema.tables.entries()) {
     tablesObj[tbl] = [...cols];
   }
-  /** @type {Record<string, Record<string, { sqlType: string, nullable: boolean }>>} */
+  /** @type {Record<string, Record<string, { sqlType: string, nullable: boolean, hasDefault: boolean }>>} */
   const columnTypesObj = {};
   for (const [tbl, colsMap] of schema.columnTypes.entries()) {
-    /** @type {Record<string, { sqlType: string, nullable: boolean }>} */
+    /** @type {Record<string, { sqlType: string, nullable: boolean, hasDefault: boolean }>} */
     const inner = {};
     for (const [col, meta] of colsMap.entries()) {
       inner[col] = meta;
@@ -266,8 +266,15 @@ function serializeSchemaForCache(fingerprint, schema) {
       partialUniqueObj[tbl] = [...tuplesSet];
     }
   }
+  /** @type {Record<string, string[]>} */
+  const fullUniqueObj = {};
+  if (schema.fullUniqueTuples instanceof Map) {
+    for (const [tbl, tuplesSet] of schema.fullUniqueTuples.entries()) {
+      fullUniqueObj[tbl] = [...tuplesSet];
+    }
+  }
   return JSON.stringify({
-    v: 3,
+    v: 4,
     fingerprint,
     migrationCount: schema.migrationCount,
     tables: tablesObj,
@@ -277,6 +284,7 @@ function serializeSchemaForCache(fingerprint, schema) {
     strippedMigrations: schema.strippedMigrations,
     enumChecks: enumChecksObj,
     partialUniqueIndexes: partialUniqueObj,
+    fullUniqueTuples: fullUniqueObj,
     rpcInsertColumnsRegressions: Array.isArray(schema.rpcInsertColumnsRegressions)
       ? schema.rpcInsertColumnsRegressions
       : [],
@@ -285,7 +293,7 @@ function serializeSchemaForCache(fingerprint, schema) {
 
 function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
   const parsed = JSON.parse(rawJson);
-  if (!parsed || parsed.v !== 3 || parsed.fingerprint !== expectedFingerprint) return null;
+  if (!parsed || parsed.v !== 4 || parsed.fingerprint !== expectedFingerprint) return null;
   if (
     !parsed.tables ||
     !parsed.columnTypes ||
@@ -301,14 +309,18 @@ function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
   for (const [tbl, cols] of Object.entries(parsed.tables)) {
     tables.set(tbl, new Set(Array.isArray(cols) ? cols : []));
   }
-  /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} */
+  /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean, hasDefault: boolean }>>} */
   const columnTypes = new Map();
   for (const [tbl, colsObj] of Object.entries(parsed.columnTypes)) {
-    /** @type {Map<string, { sqlType: string, nullable: boolean }>} */
+    /** @type {Map<string, { sqlType: string, nullable: boolean, hasDefault: boolean }>} */
     const inner = new Map();
     if (colsObj && typeof colsObj === "object") {
       for (const [col, meta] of Object.entries(colsObj)) {
-        inner.set(col, meta);
+        inner.set(col, {
+          sqlType: meta?.sqlType || "TEXT",
+          nullable: meta?.nullable !== false,
+          hasDefault: Boolean(meta?.hasDefault),
+        });
       }
     }
     columnTypes.set(tbl, inner);
@@ -345,6 +357,13 @@ function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
       if (Array.isArray(arr)) partialUniqueIndexes.set(tbl, new Set(arr));
     }
   }
+  /** @type {Map<string, Set<string>>} */
+  const fullUniqueTuples = new Map();
+  if (parsed.fullUniqueTuples && typeof parsed.fullUniqueTuples === "object") {
+    for (const [tbl, arr] of Object.entries(parsed.fullUniqueTuples)) {
+      if (Array.isArray(arr)) fullUniqueTuples.set(tbl, new Set(arr));
+    }
+  }
   return {
     migrationsDir: resolvedDir,
     migrationCount: Number(parsed.migrationCount) || parsed.strippedMigrations.length,
@@ -355,6 +374,7 @@ function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
     strippedMigrations: parsed.strippedMigrations,
     enumChecks,
     partialUniqueIndexes,
+    fullUniqueTuples,
     rpcInsertColumnsRegressions: Array.isArray(parsed.rpcInsertColumnsRegressions)
       ? parsed.rpcInsertColumnsRegressions
       : [],
@@ -444,7 +464,7 @@ function parseSqlFunctionParams(paramsInner) {
  * `original_send_date` / `original_received_date` columns that disappeared.
  * @param {string} prevBodySql
  * @param {string} nextBodySql
- * @param {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} [columnTypes]
+ * @param {Map<string, Map<string, { sqlType: string, nullable: boolean, hasDefault?: boolean }>>} [columnTypes]
  * @returns {Array<{ table: string, droppedColumn: string }>}
  */
 export function detectRpcDroppedInsertColumns(prevBodySql, nextBodySql, columnTypes = null) {
@@ -475,9 +495,15 @@ export function detectRpcDroppedInsertColumns(prevBodySql, nextBodySql, columnTy
     for (const col of prevCols) {
       if (nextCols.has(col)) continue;
       if (tCols && !tCols.has(col)) continue;
-      const isWatchCol = col === "original_send_date" || col === "original_received_date";
+      const isWatchCol =
+        col === "original_send_date" ||
+        col === "original_received_date" ||
+        col === "field_notes" ||
+        col === "cost_category" ||
+        col.endsWith("_id");
       const isNotNull = tCols?.get(col)?.nullable === false;
-      if (isWatchCol || isNotNull) {
+      const isLiveBusinessCol = Boolean(tCols?.has(col) && col !== "created_at" && col !== "updated_at");
+      if (isWatchCol || isNotNull || isLiveBusinessCol) {
         dropped.push({ table: tbl, droppedColumn: col });
       }
     }
@@ -506,6 +532,15 @@ function normalizeIndexColsTuple_(rawColsInner) {
   return splitTopLevelCommas(rawColsInner)
     .map((part) => normalizeIdentifier(part.trim().split(/\s+/)[0]))
     .filter(Boolean)
+    .join(",");
+}
+
+function normalizeSortedUniqueTuple_(tuple) {
+  return String(tuple || "")
+    .split(",")
+    .map((c) => normalizeIdentifier(c))
+    .filter(Boolean)
+    .sort()
     .join(",");
 }
 
@@ -596,7 +631,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
 
   /** @type {Map<string, Set<string>>} */
   const tables = new Map();
-  /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} */
+  /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean, hasDefault?: boolean }>>} */
   const columnTypes = new Map();
   const views = new Set();
   /** @type {Map<string, { params: string[], hasVariadic: boolean, fileName: string, bodySql: string }>} */
@@ -616,7 +651,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
   const addFullUnique = (tbl, tuple) => {
     if (!tbl || !tuple) return;
     if (!fullUniqueTuples.has(tbl)) fullUniqueTuples.set(tbl, new Set());
-    fullUniqueTuples.get(tbl).add(tuple);
+    fullUniqueTuples.get(tbl).add(normalizeSortedUniqueTuple_(tuple));
   };
   const recordEnumCheck = (tbl, constraintName, col, values) => {
     if (!tbl || !col || !values?.length) return;
@@ -635,7 +670,8 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
     );
     const sqlType = typeMatch ? typeMatch[1].replace(/\s+/g, " ").trim() : "TEXT";
     const nullable = !/\b(?:NOT\s+NULL|PRIMARY\s+KEY)\b/i.test(rest);
-    return { colName, sqlType, nullable };
+    const hasDefault = /\b(?:DEFAULT|GENERATED\s+|SERIAL|BIGSERIAL|SMALLSERIAL)\b/i.test(rest);
+    return { colName, sqlType, nullable, hasDefault };
   };
 
   for (const fileName of files) {
@@ -673,7 +709,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
         const meta = extractColDefMeta(trimmed);
         if (meta) {
           cols.add(meta.colName);
-          typesMap.set(meta.colName, { sqlType: meta.sqlType, nullable: meta.nullable });
+          typesMap.set(meta.colName, { sqlType: meta.sqlType, nullable: meta.nullable, hasDefault: meta.hasDefault });
           if (/\b(?:PRIMARY\s+KEY|UNIQUE)\b/i.test(trimmed)) addFullUnique(tableName, meta.colName);
           const ec = parseSimpleEnumCheck_(trimmed);
           if (ec) recordEnumCheck(tableName, `${tableName}_${meta.colName}_check`, meta.colName, ec.values);
@@ -718,7 +754,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
           const meta = extractColDefMeta(addColM[1]);
           if (meta) {
             cols.add(meta.colName);
-            typesMap.set(meta.colName, { sqlType: meta.sqlType, nullable: meta.nullable });
+            typesMap.set(meta.colName, { sqlType: meta.sqlType, nullable: meta.nullable, hasDefault: meta.hasDefault });
           }
           continue;
         }
@@ -749,8 +785,24 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
         if (alterTypeM) {
           const colName = normalizeIdentifier(alterTypeM[1]);
           const nextType = alterTypeM[2].replace(/\s+/g, " ").trim();
-          const prev = typesMap.get(colName) || { sqlType: nextType, nullable: true };
-          typesMap.set(colName, { sqlType: nextType, nullable: prev.nullable });
+          const prev = typesMap.get(colName) || { sqlType: nextType, nullable: true, hasDefault: false };
+          typesMap.set(colName, { sqlType: nextType, nullable: prev.nullable, hasDefault: prev.hasDefault });
+          continue;
+        }
+
+        const setDefaultM = clause.match(/^ALTER\s+(?:COLUMN\s+)?("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+SET\s+DEFAULT\b/i);
+        if (setDefaultM) {
+          const colName = normalizeIdentifier(setDefaultM[1]);
+          const prev = typesMap.get(colName);
+          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: prev.nullable, hasDefault: true });
+          continue;
+        }
+
+        const dropDefaultM = clause.match(/^ALTER\s+(?:COLUMN\s+)?("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+DROP\s+DEFAULT\b/i);
+        if (dropDefaultM) {
+          const colName = normalizeIdentifier(dropDefaultM[1]);
+          const prev = typesMap.get(colName);
+          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: prev.nullable, hasDefault: false });
           continue;
         }
 
@@ -758,7 +810,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
         if (setNotNullM) {
           const colName = normalizeIdentifier(setNotNullM[1]);
           const prev = typesMap.get(colName);
-          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: false });
+          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: false, hasDefault: prev.hasDefault });
           continue;
         }
 
@@ -766,7 +818,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
         if (dropNotNullM) {
           const colName = normalizeIdentifier(dropNotNullM[1]);
           const prev = typesMap.get(colName);
-          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: true });
+          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: true, hasDefault: prev.hasDefault });
           continue;
         }
 
@@ -795,13 +847,16 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
       partialUniqueByIdx.delete(idxName);
       fullUniqueByIdx.delete(idxName);
     }
-    const createUqIdxRe = /\bCREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?("?[a-zA-Z0-9_]+"?)\s+ON\s+(?:ONLY\s+)?([a-zA-Z0-9_."]+)\s*(?:USING\s+[a-zA-Z0-9_]+\s*)?\(([^)]+)\)/gi;
+    const createUqIdxRe = /\bCREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?("?[a-zA-Z0-9_]+"?)\s+ON\s+(?:ONLY\s+)?([a-zA-Z0-9_."]+)\s*(?:USING\s+[a-zA-Z0-9_]+\s*)?\(/gi;
     while ((m = createUqIdxRe.exec(sql)) !== null) {
       const idxName = normalizeIdentifier(m[1]);
       const tbl = normalizeTableName(m[2]);
-      const tuple = normalizeIndexColsTuple_(m[3]);
+      const openIdx = m.index + m[0].length - 1;
+      const parenBlock = readBalancedParens(sql, openIdx);
+      if (!parenBlock) continue;
+      const tuple = normalizeIndexColsTuple_(parenBlock.inner);
       if (!tbl || !tuple) continue;
-      const tailStmt = readUntilSemicolon(sql, m.index + m[0].length);
+      const tailStmt = readUntilSemicolon(sql, parenBlock.endIdx + 1);
       if (/\bWHERE\b/i.test(tailStmt.text)) {
         partialUniqueByIdx.set(idxName, { table: tbl, tuple });
       } else {
@@ -817,7 +872,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
   /** @type {Map<string, Set<string>>} */
   const partialUniqueIndexes = new Map();
   for (const { table, tuple } of partialUniqueByIdx.values()) {
-    if (fullUniqueTuples.get(table)?.has(tuple)) continue;
+    if (fullUniqueTuples.get(table)?.has(normalizeSortedUniqueTuple_(tuple))) continue;
     if (!partialUniqueIndexes.has(table)) partialUniqueIndexes.set(table, new Set());
     partialUniqueIndexes.get(table).add(tuple);
   }
@@ -826,9 +881,16 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
   for (const [tbl, cMap] of namedEnumChecks.entries()) {
     for (const { col, values } of cMap.values()) {
       if (!enumChecks.has(tbl)) enumChecks.set(tbl, new Map());
-      if (!enumChecks.get(tbl).has(col)) enumChecks.get(tbl).set(col, new Set());
-      const target = enumChecks.get(tbl).get(col);
-      for (const v of values) target.add(v);
+      const tblChecks = enumChecks.get(tbl);
+      if (!tblChecks.has(col)) {
+        tblChecks.set(col, new Set(values));
+      } else {
+        const nextAllowed = new Set(values);
+        const existing = tblChecks.get(col);
+        for (const v of existing) {
+          if (!nextAllowed.has(v)) existing.delete(v);
+        }
+      }
     }
   }
 
@@ -842,6 +904,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
     strippedMigrations,
     enumChecks,
     partialUniqueIndexes,
+    fullUniqueTuples,
     rpcInsertColumnsRegressions,
   };
 

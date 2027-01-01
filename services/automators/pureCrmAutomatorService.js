@@ -124,6 +124,7 @@ import {
   getCrmFieldChanges_,
   getCrmSourceColumnPresence_,
   getSettingsToHeadersMap_,
+  hasPopulatedCrmRowIdentity_,
   isJobCostingSheet_,
   resolvePipelineBlankZeroCell_,
   valuesAreDifferent_,
@@ -2025,8 +2026,9 @@ function updateCheckedRowsOnRepo_({
 
           const colToUpdate = sourceDataStartCol + j;
           const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
+          const isCrmNumericCol = [9, 10, 11, 13, 17, 20, 33, 34, 40].includes(colToUpdate);
           if (
-            valuesAreDifferent_(existingValues[j], effectiveVal, undefined, { textOnly: isCrmTextCol }) &&
+            valuesAreDifferent_(existingValues[j], effectiveVal, undefined, { textOnly: isCrmTextCol, numericOnly: isCrmNumericCol }) &&
             effectiveIncomingStr !== "IGNORE" &&
             effectiveIncomingStr !== "<IGNORE>" &&
             effectiveIncomingStr !== ""
@@ -3638,10 +3640,7 @@ export async function runPureCrmSequenceDirect(
         for (let i = 1; i < freshDataFromCrmGrid.length; i++) {
           const r = freshDataFromCrmGrid[i];
           const id = String(r?.[crmColIndices.idIdx] || "").trim();
-          const hasIdentity =
-            (crmColIndices.clientIdx >= 0 && String(r?.[crmColIndices.clientIdx] || "").trim() !== "") ||
-            (crmColIndices.jobIdx >= 0 && String(r?.[crmColIndices.jobIdx] || "").trim() !== "") ||
-            (crmColIndices.codeIdx >= 0 && String(r?.[crmColIndices.codeIdx] || "").trim() !== "");
+          const hasIdentity = hasPopulatedCrmRowIdentity_(r, crmColIndices);
           if (id && hasIdentity) afterCrmMap.set(id, r);
         }
 

@@ -158,11 +158,10 @@ test("Cat206.3: restoreClientSnapshot on a pure-relational client (client_sheet_
         {
           id: makeSyntheticUuid(2063),
           client_id: clientId,
-          surface: "portal",
+          statement_scope: "performance",
           metric_key: "revenue",
           scenario: "excl_pipeline",
-          period_type: "month",
-          period_key: "2027-01",
+          period_ym: "2027-01",
           numeric_value: 0,
         },
       ],

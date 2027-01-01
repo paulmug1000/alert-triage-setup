@@ -14,6 +14,7 @@ import { planOutgoingsContractorCategoryLayout_, applyContractorCategoryLayoutUp
 import { isContractorHeaderByLegacySignals } from "../utils/contractorCategoriesHelpers.js";
 import { canViewSalariesAndDividends } from "./userPermissions.js";
 import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { resolveSupabaseSheetContext } from "./masterEngineCore.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { isPlaceholderExpense, sanitizeFormulaInput, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
@@ -301,6 +302,10 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
   }
 
   const mappedPayeeCol = String(settings.crmFieldMappings?.commissionPayee || "").trim();
+  const dcV2JobsStatus = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false }));
+  const jobSelectCols = dcV2JobsStatus?.jobsReady
+    ? "id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, job_costing_opt_out, extra_fields"
+    : "id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, extra_fields";
   const [agrRes, instRes, aliasRes, jobsRes, seriesRes, accDcRes, crmDealsRes] = await Promise.all([
     fetchAllPagedRows((from, to) =>
       supabase
@@ -318,22 +323,20 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
         .eq("client_id", clientId)
         .order("scheduled_ym", { ascending: true })
         .order("id", { ascending: true })
-        .order("id", { ascending: true })
         .range(from, to)
     ),
     supabase.from("pulse_commission_payee_aliases").select("*").eq("client_id", clientId).order("alias_normalized", { ascending: true }),
     fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_jobs")
-        .select(
-          "id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct"
-        )
+        .select(jobSelectCols)
         .eq("client_id", clientId)
         .order("id", { ascending: true })
         .range(from, to)
     ),
     supabase
       .from("pulse_retainer_series")
+      // coupled-select-ok: pre-0096 safe slim select; Wave 10 bucket read comes from pulse_jobs
       .select(
         "id, tab_type, series_type, customer_name, series_name, project_code, base_revenue, base_direct_costs, start_date, end_date, no_end_date"
       )
@@ -559,8 +562,8 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     const seriesJobs = series ? seriesJobsBySeriesId.get(series.id) || [] : [];
     const firstSJob = seriesJobs[0] || null;
     const lastSJob = seriesJobs[seriesJobs.length - 1] || null;
-    const feeCtx = computeJobFeeAndMarginForCommission(job);
-    const agrIsJobCosting = Boolean(job ? job.is_job_costing : isJobCosting);
+    const feeCtx = computeJobFeeAndMarginForCommission(job, undefined, tenantKeyInfo);
+    const agrIsJobCosting = Boolean((job ? job.is_job_costing : isJobCosting) || isWave10DirectCostsV2Active(tenantKeyInfo));
     const serExtCosts = agrIsJobCosting && firstSJob ? round2(Math.max(0, toNum(firstSJob.jc_external_costs, 0))) : 0;
     const serDeductibleCosts = agrIsJobCosting ? serExtCosts : toNum(series?.base_direct_costs, 0);
     const calculatedTotal = series
@@ -756,7 +759,7 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     if (j.retainer_series_id && addedSeriesIds.has(j.retainer_series_id)) continue;
     const jTab = normText(j.tab_type) === "pipeline" ? "pipeline" : "confirmed";
     if (jTab === "pipeline" && isCopiedToConfirmedFlag(j.copied_to_confirmed)) continue;
-    const feeCtx = computeJobFeeAndMarginForCommission(j);
+    const feeCtx = computeJobFeeAndMarginForCommission(j, undefined, tenantKeyInfo);
     const isVarTag = normText(j.uneven_split).startsWith("[varretainer]");
     const isRet = Boolean(j.retainer_series_id || isVarTag || isRetainerJobRow(j));
     const jNoEnd = Boolean(j.no_end_date);
@@ -2209,6 +2212,7 @@ export async function reconcileClientInvoiceCommissionTriggers({
     fetchAllPagedRows((from, to) =>
       supabase
         .from("accounting_invoices")
+        // fx-columns-not-needed: only status/dates/paid-balance used for commission trigger gating
         .select("id, status, total, amount_due, amount_paid, issue_date, due_date, fully_paid_date")
         .eq("client_id", clientId)
         .order("id", { ascending: true })
@@ -2544,6 +2548,7 @@ export async function reconcileClientContractorCommissionBills({
     fetchAllPagedRows((from, to) =>
       supabase
         .from("accounting_direct_costs")
+        // fx-columns-not-needed: only bill identity/date/status matching for commission reconciliation
         .select("id, external_id, status, net_amount, txn_date, paid_date, supplier_name, description")
         .eq("client_id", clientId)
         .order("id", { ascending: true })

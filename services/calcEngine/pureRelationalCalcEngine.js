@@ -1645,18 +1645,32 @@ async function loadReconGridsForAdjustments_(supabase, cashAdjustments, { client
  * skips loading untouched upstream tables (e.g. `pulse_jobs` / `pulse_employees`).
  */
 export function resolveLatestStoredCalcDateIso(existingRollups = [], dagStateRow = null, existingStatements = []) {
+  let latestMs = -Infinity;
   let latestIso = "";
+  const fmtLondon = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
   const consider = (ts) => {
     if (!ts) return;
-    const d = String(ts).trim().slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d > latestIso) latestIso = d;
+    const raw = String(ts).trim();
+    if (!raw) return;
+    const isBareDate = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const ms = Date.parse(isBareDate ? `${raw}T12:00:00Z` : raw);
+    if (!Number.isFinite(ms)) return;
+    if (ms > latestMs) {
+      latestMs = ms;
+      latestIso = isBareDate ? raw : fmtLondon.format(new Date(ms));
+    }
   };
   consider(dagStateRow?.computed_at);
   consider(dagStateRow?.updated_at);
   if (Array.isArray(existingRollups)) {
     for (const r of existingRollups) consider(r?.updated_at ?? r?.computed_at);
   }
-  if (!latestIso && Array.isArray(existingStatements)) {
+  if (Array.isArray(existingStatements)) {
     for (const s of existingStatements) consider(s?.updated_at);
   }
   return latestIso || null;

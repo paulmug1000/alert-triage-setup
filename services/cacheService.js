@@ -478,7 +478,7 @@ export async function resolvePortalCache({
     if (cleanTargetSheetId || cacheKey) {
       try {
         const postInvTs = await readEffectiveInvTs_(cleanTargetSheetId, cacheKey);
-        if (postInvTs > preInvTs || (preInvTs === 0 && postInvTs > 0 && postInvTs >= fetchStartMs)) {
+        if (postInvTs > preInvTs) {
           return;
         }
       } catch { }

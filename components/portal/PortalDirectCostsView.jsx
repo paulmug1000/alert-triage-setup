@@ -352,7 +352,7 @@ export default function PortalDirectCostsView({
     const parsedSearch = compileSearchQuery(searchTerm);
     const searchFiltered = assignedTableItems.filter((it) => {
       if (!showPrePulse && it?.isPrePulse) return false;
-      if (!parsedSearch.isEmpty && !matchesCompiledSearchQuery(it._searchText || "", parsedSearch)) return false;
+      if (!parsedSearch.isEmpty && !matchesCompiledSearchQuery([it._searchText || "", it.status === "None" ? "not received" : ""], parsedSearch)) return false;
       return true;
     });
 

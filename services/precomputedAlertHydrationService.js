@@ -1,4 +1,5 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { classifyRevenueMismatchInvoiceSlot, parseVariableRetainerTag } from "../utils/helpers.js";
 import { parseMoney } from "../utils/formatMoney.js";
 import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
@@ -252,6 +253,10 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
     const clientIds = [...new Set([...clientIdByLower.values()])];
     if (clientIds.length === 0) return alerts;
 
+    const dcV2Status = await checkDirectCostsV2SchemaStatus({ supabase: sb });
+    const jobCols = dcV2Status?.jobsReady
+      ? "id, client_id, sheet_row_num, customer_name, job_name, project_code, job_type, uneven_split, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out"
+      : "id, client_id, sheet_row_num, customer_name, job_name, project_code, job_type, uneven_split, revenue, direct_costs, jc_contractor_costs, jc_external_costs";
     const jobsByClientId = new Map();
     const jobById = new Map();
     for (let ii = 0; ii < clientIds.length; ii += 200) {
@@ -259,7 +264,7 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
       const { data: jobRows, error: jobsErr } = await fetchAllPagedRows(() =>
         sb
           .from("pulse_jobs")
-          .select("id, client_id, sheet_row_num, customer_name, job_name, project_code, job_type, uneven_split, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out")
+          .select(jobCols)
           .eq("tab_type", "confirmed")
           .in("client_id", idChunk)
           .order("id", { ascending: true })
@@ -466,7 +471,10 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
       const isFixedRet = isRet && !isVarRet;
       const jobTypeLabel = isRet ? "Retainer" : "Project";
       const baseMonthlyRev = r2(parseAmt_(matchedJob.revenue));
-      const baseMonthlyDc = r2(parseAmt_(matchedJob.direct_costs));
+      const rawDc = r2(parseAmt_(matchedJob.direct_costs));
+      const baseMonthlyDc = rawDc !== 0
+        ? rawDc
+        : r2(parseAmt_(matchedJob.jc_contractor_costs) + parseAmt_(matchedJob.jc_external_costs));
       const jobInvs = invoicesByJobId.get(matchedJob.id) || [];
       const jobExps = expensesByJobId.get(matchedJob.id) || [];
 

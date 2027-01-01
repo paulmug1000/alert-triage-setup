@@ -1440,7 +1440,7 @@ export function generateCommissionInstalments({
         const hasPeriodDcOv =
           p.direct_costs !== null &&
           p.direct_costs !== undefined &&
-          (Boolean(p.metadata?.directCostOverridden) || Boolean(p.is_manual_override) || String(p.period_status || "") === "closed_pin" || toNum(p.direct_costs, 0) > 0);
+          (Boolean(p.metadata?.directCostOverridden) || String(p.period_status || "") === "closed_pin" || toNum(p.direct_costs, 0) > 0);
         const rawPeriodDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
         const fallbackBaseDc = round2(Math.max(0, toNum(retainerSeries?.base_direct_costs ?? pJob?.direct_costs, 0)));
         const pAllDirectDc = hasPeriodDcOv ? rawPeriodDc : fallbackBaseDc;
@@ -1627,25 +1627,18 @@ export function generateCommissionInstalments({
     // Standalone project OR one-off retainer commission
     const feeCtx = isRetainer && retainerSeries
       ? (() => {
-          const hasPeriods = Array.isArray(retainerPeriods) && retainerPeriods.length > 0;
-          if (hasPeriods) {
-            const sumPeriodRev = round2(
-              retainerPeriods.reduce((s, p) => s + toNum(p?.revenue, 0), 0)
-            );
-            const sumPeriodDc = round2(
-              retainerPeriods.reduce((s, p) => s + toNum(p?.direct_costs, 0), 0)
-            );
-            if (Math.abs(sumPeriodRev) > 0.005) {
-              const sumAllDm = round2(sumPeriodRev - sumPeriodDc);
-              return { feeRevenue: Math.max(0, sumPeriodRev), grossMargin: sumAllDm, allDirectMargin: sumAllDm };
-            }
-          }
-          const baseAllDm = round2(toNum(retainerSeries.base_revenue, 0) - toNum(retainerSeries.base_direct_costs, 0));
-          return {
-            feeRevenue: round2(Math.max(0, toNum(retainerSeries.base_revenue, 0))),
-            grossMargin: baseAllDm,
-            allDirectMargin: baseAllDm,
-          };
+          const isJcOneOff = Boolean(
+            job?.is_job_costing || String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting" || isWave10DirectCostsV2Active(tenantKeyInfo)
+          );
+          const sortedPeriods = Array.isArray(retainerPeriods) && retainerPeriods.length > 0
+            ? [...retainerPeriods].sort((a, b) => String(a?.period_ym || "").localeCompare(String(b?.period_ym || "")))
+            : [];
+          const p0 = sortedPeriods[0] || null;
+          const p0Rev = p0 ? toNum(p0.revenue, 0) : 0;
+          const feeRev = round2(Math.max(0, p0Rev > 0 ? p0Rev : toNum(retainerSeries.base_revenue, 0)));
+          const allDc = round2(Math.max(0, p0 && (Boolean(p0.metadata?.directCostOverridden) || String(p0.period_status || "") === "closed_pin" || toNum(p0.direct_costs, 0) > 0) ? toNum(p0.direct_costs, 0) : toNum(retainerSeries.base_direct_costs, 0)));
+          const ptDc = isJcOneOff ? round2(Math.max(0, toNum(job?.jc_external_costs, 0))) : allDc;
+          return { feeRevenue: feeRev, grossMargin: round2(feeRev - ptDc), allDirectMargin: round2(feeRev - allDc) };
         })()
       : computeJobFeeAndMarginForCommission(job, invoices, tenantKeyInfo);
     const totalCommission = computeCommissionAgreementTotal({

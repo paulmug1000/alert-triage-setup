@@ -67,6 +67,7 @@ test("cat261.2 >36m (FY4+) Salaries direct writers persist semantic keys without
   await sb.from("tenant_key_info").insert({
     client_id: clientId,
     client_name: clientName,
+    normalized_key: "multify_salaries_co",
     fy_start_date: "2026-04-01",
     fy_count: 5,
     key_info_extra: {},
@@ -198,6 +199,7 @@ test("cat261.4 deleteVariableRetainerSeriesDirect reconciles Confirmed series bo
   await sb.from("tenant_key_info").insert({
     client_id: clientId,
     client_name: clientName,
+    normalized_key: "varret_delete_co",
     fy_start_date: "2026-04-01",
     fy_count: 3,
     revenue_or_income_mode: "Revenue",

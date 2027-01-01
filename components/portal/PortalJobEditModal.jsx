@@ -241,7 +241,7 @@ export default function PortalJobEditModal({ ctx }) {
             display: "flex",
             alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
-            zIndex: modalZIndex,
+            zIndex: resolvedModalZIndex,
             padding: getSafeAreaOverlayPadding(mobileViewport, 6, "1rem"),
             boxSizing: "border-box",
             overscrollBehavior: "contain",
@@ -820,6 +820,21 @@ export default function PortalJobEditModal({ ctx }) {
                       isVarRetainerRow3={Boolean(editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer))}
                       jcRevDisabled={Boolean(isEditFieldLocked("revenue") || editingJob?.externalSheetLinks?.revenue?.linked)}
                       jcRevLockedTitle={editingJob?.externalSheetLinks?.revenue?.linked ? "Synced with linked source" : getFieldLockTitle("revenue")}
+                      dcDisabled={Boolean(isEditFieldLocked("directCosts") || editingJob?.externalSheetLinks?.directCosts?.linked)}
+                      dcLockedTitle={editingJob?.externalSheetLinks?.directCosts?.linked ? "Synced with linked source" : getFieldLockTitle("directCosts")}
+                      isPersistedEditingJob={isPersistedEditingJob}
+                      canManageAdvanced={canManageAdvanced}
+                      externalSheetLinkingEnabled={externalSheetLinkingEnabled}
+                      onOpenExternalFieldLink={(fieldType, currentLink) =>
+                        setExtLinkModalTarget({
+                          jobUuid: editingJob.jobUuid || null,
+                          tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
+                          rowNum: editingJob.rowNumber,
+                          jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                          fieldType,
+                          currentLink: currentLink || null,
+                        })
+                      }
                       applyRechargedSmartAllocation={applyRechargedSmartAllocation}
                       editingJobInvoiceMatchInfo={editingJobInvoiceMatchInfo}
                       editingJobCostMatchInfo={editingJobCostMatchInfo}
@@ -1587,9 +1602,17 @@ export default function PortalJobEditModal({ ctx }) {
                     const baseDcVal = parseMoney(editingJob.directCosts, thousandsSeparator) || 0;
                     const isVarJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
                     const varW10 = Boolean(editingJob.isDualDirectCostsV2);
+                    const varJcPct = Number(editingJob?.jobCostingPct) || 0;
                     const varUseContr = varW10 ? Boolean(editingJob.useDirectContractorCosts) : isVarJc;
                     const varUsePt = varW10 ? Boolean(editingJob.useDirectPassthroughCosts) : isVarJc;
-                    const varBothCols = Boolean(isVarJc && varUseContr && varUsePt);
+                    const varBothCols = Boolean(varW10 ? (varUseContr && varUsePt) : (isVarJc && varUseContr && varUsePt));
+                    const computeVarAutoContr = (revNum, extNum, optOut) => {
+                      if (optOut) return 0;
+                      if (varW10) {
+                        return varJcPct > 0 ? Math.max(0, revNum - Math.max(0, extNum)) * varJcPct : 0;
+                      }
+                      return standardChargeOutRate > 0 ? (revNum / standardChargeOutRate) * contractorDayRate : 0;
+                    };
                     const showVarDc = !varW10 || varUseContr || varUsePt || monthForecasts.some((mf) => Math.abs(parseFloat(mf.directCosts) || 0) > 0.005);
                     const varDcLabel = varW10 ? (varUseContr && varUsePt ? "Direct costs" : varUseContr ? "Contractor costs" : "Pass-through costs") : "Direct costs";
                     const hasAnyVarRech = showVarRechargedCol || monthForecasts.some((mf) => (parseFloat(mf.rechargedExpenses) || 0) > 0.005);
@@ -1770,9 +1793,9 @@ export default function PortalJobEditModal({ ctx }) {
                                                       resetToBase: false,
                                                       isRevOverridden: !isNaN(vNum) && Math.abs(vNum - baseRevVal) > 0.005,
                                                     };
-                                                    if (isVarJc && String(mf.contractorCosts ?? "").trim() === "" && standardChargeOutRate > 0) {
-                                                      const autoContractor = ((isNaN(vNum) ? 0 : vNum) / standardChargeOutRate) * contractorDayRate;
+                                                    if ((isVarJc || (varW10 && varUseContr && varJcPct > 0)) && String(mf.contractorCosts ?? "").trim() === "") {
                                                       const extN = parseFloat(mf.externalCosts) || 0;
+                                                      const autoContractor = computeVarAutoContr(isNaN(vNum) ? 0 : vNum, extN, Boolean(editingJob.jobCostingOptOut));
                                                       const recomputedDc = Math.round((autoContractor + extN) * 100) / 100;
                                                       nextPatch.directCosts = String(recomputedDc);
                                                       nextPatch.isDcOverridden = Math.abs(recomputedDc - baseDcVal) > 0.005;
@@ -1848,7 +1871,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                 const revN = parseFloat(mf.revenue) || 0;
                                                 const extN = parseFloat(mf.externalCosts) || 0;
                                                 const cN = v.trim() === ""
-                                                  ? (standardChargeOutRate > 0 ? (revN / standardChargeOutRate) * contractorDayRate : 0)
+                                                  ? computeVarAutoContr(revN, extN, Boolean(editingJob.jobCostingOptOut))
                                                   : (parseFloat(v) || 0);
                                                 const nextDc = Math.round((cN + extN) * 100) / 100;
                                                 updateMonthForecastField(mfId, {
@@ -1872,10 +1895,11 @@ export default function PortalJobEditModal({ ctx }) {
                                                 const v = e.target.value;
                                                 const revN = parseFloat(mf.revenue) || 0;
                                                 const cStr = String(mf.contractorCosts ?? "").trim();
+                                                const extN = parseFloat(v) || 0;
                                                 const cN = cStr === ""
-                                                  ? (standardChargeOutRate > 0 ? (revN / standardChargeOutRate) * contractorDayRate : 0)
+                                                  ? computeVarAutoContr(revN, extN, Boolean(editingJob.jobCostingOptOut))
                                                   : (parseFloat(cStr) || 0);
-                                                const nextDc = Math.round((cN + (parseFloat(v) || 0)) * 100) / 100;
+                                                const nextDc = Math.round((cN + extN) * 100) / 100;
                                                 updateMonthForecastField(mfId, {
                                                   externalCosts: v,
                                                   directCosts: String(nextDc),
@@ -1900,7 +1924,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                   step="0.01"
                                                   disabled={isReadOnly || isDcExtLinked || varBothCols}
                                                   readOnly={isDcExtLinked || varBothCols}
-                                                  title={isDcExtLinked ? "Synced with linked source" : varBothCols ? "Computed from Contractor + Pass-through costs" : undefined}
+                                                  title={isDcExtLinked ? "Synced with linked source" : varBothCols ? "Computed from contractor + pass-through costs" : undefined}
                                                   value={mf.directCosts}
                                                   onChange={(e) => {
                                                     if (isDcExtLinked || varBothCols) return;
@@ -2794,7 +2818,7 @@ export default function PortalJobEditModal({ ctx }) {
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              zIndex: Math.max(10003, modalZIndex + 3),
+              zIndex: Math.max(10003, resolvedModalZIndex + 3),
               padding: SAFE_AREA_MODAL_PADDING,
               boxSizing: "border-box",
             }}
@@ -3055,7 +3079,7 @@ export default function PortalJobEditModal({ ctx }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: Math.max(10002, modalZIndex + 2),
+            zIndex: Math.max(10002, resolvedModalZIndex + 2),
             padding: SAFE_AREA_MODAL_PADDING,
             boxSizing: "border-box",
           }}
@@ -3350,13 +3374,19 @@ export default function PortalJobEditModal({ ctx }) {
                       !String(prev.projectRetainer || "").toLowerCase().includes("retainer") &&
                       (prev.isJobCosting || isClientJobCosting)
                     ) {
-                      const realAttachedBills = sumRealReceivedJobExpenses(next.directExpenses);
+                      const isDualV2 = Boolean(prev.isDualDirectCostsV2);
+                      const defaultBucket = prev.useDirectContractorCosts ? "contractor" : "passthrough";
+                      const realAttachedBills = isDualV2
+                        ? sumRealReceivedJobExpenses(next.directExpenses.filter((exp) => exp && (exp.costCategory || exp.cost_category || defaultBucket) === "contractor"))
+                        : sumRealReceivedJobExpenses(next.directExpenses);
                       const extCostsNum = Math.max(0, parseMoney(next.externalCosts, thousandsSeparator) || 0);
-                      const lockedContractor = computeJobCostingContractorFromBills({
-                        realAttachedBills,
-                        externalCosts: extCostsNum,
-                        legacyPropSuccFeeAmt: 0,
-                      });
+                      const lockedContractor = isDualV2
+                        ? realAttachedBills
+                        : computeJobCostingContractorFromBills({
+                            realAttachedBills,
+                            externalCosts: extCostsNum,
+                            legacyPropSuccFeeAmt: 0,
+                          });
                       next.contractorCosts = formatMoney(lockedContractor, 2, currencySymbol, thousandsSeparator);
                       next.directCosts = computeJobCostingTotals(next).totalDcFormatted;
                     }
@@ -3508,6 +3538,7 @@ export default function PortalJobEditModal({ ctx }) {
         prompt={closedMonthChoicePrompt}
         isSaving={closedMonthChoiceSaving}
         currencySymbol={currencySymbol || "£"}
+        thousandsSeparator={thousandsSeparator}
         zIndex={subModalZIndex}
         onSelectMode={(nextMode) =>
           setClosedMonthChoicePrompt((prev) =>

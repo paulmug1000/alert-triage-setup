@@ -3039,12 +3039,18 @@ export default function PortalOutgoingsView({
     downloadCsv(`Pulse_${pageTitle}_${fyName}_${dateStr}.csv`, [header, ...rowsData]);
   };
 
-  const contrW10Active = Boolean(directCostsData?.isDualDirectCostsV2 ?? data?.customisation?.wave10DirectCostsActive);
-  const contrW10UseContr = Boolean(
-    directCostsData?.useDirectContractorCosts ??
-      (String(data?.customisation?.useDirectContractorCosts || "").toLowerCase() === "yes" ||
-        data?.customisation?.useDirectContractorCosts === true)
+  const contrW10Active = Boolean(
+    data?.isDualDirectCostsV2 ??
+      directCostsData?.isDualDirectCostsV2 ??
+      data?.customisation?.wave10DirectCostsActive
   );
+  const contrW10UseContr = (() => {
+    const raw =
+      data?.useDirectContractorCosts ??
+      directCostsData?.useDirectContractorCosts ??
+      data?.customisation?.useDirectContractorCosts;
+    return raw === true || String(raw || "").trim().toLowerCase() === "yes";
+  })();
   const isContractorsStackedEligible =
     category === "contractors" &&
     (contrW10Active
@@ -3054,7 +3060,12 @@ export default function PortalOutgoingsView({
   const hasRealMonthlyContractors = hasMonthlyContractorsInOutgoings(outgoingsData) || Boolean(makingUpCosRow?.hasAnyActiveMakingUpCos);
   const hasMonthlyContractors = hasNamedMonthlyContractors || Boolean(makingUpCosRow?.hasAnyActiveMakingUpCos);
   const hasJobBasedContractors = Boolean(
-    isContractorsStackedEligible && Number(directCostsData?.jobEntriesCount || 0) > 0
+    isContractorsStackedEligible &&
+      Number(
+        contrW10Active
+          ? (directCostsData?.jobContractorEntriesCount ?? 0)
+          : (directCostsData?.jobEntriesCount || 0)
+      ) > 0
   );
   const waitingForInitialDirectCostsCheck = Boolean(
     isContractorsStackedEligible && !directCostsData && !directCostsError && loadingDirectCosts

@@ -1271,12 +1271,17 @@ export function filterNonCashAdditions(
       inNum > 0 ? String(inNum) : "",
       displayNum > 0 ? String(displayNum) : "",
     ];
+    const fieldsNormalized = fields
+      .filter((v) => v !== null && v !== undefined)
+      .map((v) => String(v).trim().toLowerCase())
+      .filter(Boolean)
+      .join("\n");
 
     const numericAmounts = [outNum, inNum, displayNum];
     if (
       parsedSearch.phrases.length > 0 &&
       !matchesCompiledSearchQuery(
-        fields,
+        fieldsNormalized,
         { raw: parsedSearch.raw, rawLower: parsedSearch.rawLower, phrases: parsedSearch.phrases, tokens: [], terms: parsedSearch.phrases, hasQuotes: true, isEmpty: false },
         { matchAll: true, emptyReturnsFalse: true }
       )
@@ -1286,7 +1291,7 @@ export function filterNonCashAdditions(
     return parsedSearch.tokens.every((token) => {
       if (
         matchesCompiledSearchQuery(
-          fields,
+          fieldsNormalized,
           { raw: token, rawLower: token, phrases: [], tokens: [token], terms: [token], hasQuotes: false, isEmpty: false },
           { matchAll: true, emptyReturnsFalse: true, numericAmounts }
         )

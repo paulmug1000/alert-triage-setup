@@ -208,7 +208,7 @@ export async function withDeferredClientCommit(ctxOrClientInfo, fn) {
         );
       }
     }
-  } else if (frame.hasPendingDirectRecalc && (frame.idKey || frame.latestCtx?.clientId)) {
+  } else if ((frame.hasPendingProjectionCommit || frame.hasPendingDirectRecalc) && (frame.idKey || frame.latestCtx?.clientId)) {
     const directFlushRes = await scheduleOrRunInteractivePureRecalc({
       clientId: frame.latestCtx?.clientId || frame.idKey,
       clientName: frame.latestCtx?.clientName || "",
@@ -458,7 +458,14 @@ export async function scheduleOrRunInteractivePureRecalc({
       _flushingDeferredCommit: true,
     });
     if (typeof onPersisted === "function") {
-      await onPersisted(res);
+      try {
+        await onPersisted(res);
+      } catch (err) {
+        console.warn(
+          `[deferredCommitCoordinator] onPersisted callback warning (${clientName || cid}):`,
+          err?.message || err
+        );
+      }
     }
     return res;
   };
@@ -467,6 +474,13 @@ export async function scheduleOrRunInteractivePureRecalc({
     const res = await execTask();
     return { deferred: false, result: res };
   }
+
+  try {
+    const { markClientRelationalInputsDirty } = await import(
+      "./calcEngine/pureRelationalCalcEngine.js"
+    );
+    await markClientRelationalInputsDirty(cid);
+  } catch { }
 
   const prev = _bgInteractiveRecalcByClient.get(cid);
   const bgPromise = (async () => {
@@ -520,7 +534,8 @@ export async function ensureClientPureRelationalFreshForRead(clientId, clientNam
   } = await import("./calcEngine/pureRelationalCalcEngine.js");
 
   if (hasInFlightPersistRecalc(cid)) {
-    await _inFlightPersistRecalcByClient.get(cid)?.catch?.(() => {});
+    const entry = _inFlightPersistRecalcByClient.get(cid);
+    await (entry?.promise || entry)?.catch?.(() => {});
     waitedForInFlight = true;
   }
 

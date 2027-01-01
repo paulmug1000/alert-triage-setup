@@ -1396,9 +1396,10 @@ export async function loadTenantKeyInfo(
   }
   if (!sb) return null;
 
-  const [status, horizonStatus] = await Promise.all([
+  const [status, horizonStatus, dcV2Status] = await Promise.all([
     checkPhase9FoundationSchemaStatus({ supabase: sb }),
     !includeConnectorState ? checkHorizonSchemaStatus({ supabase: sb }) : Promise.resolve(null),
+    !includeConnectorState ? checkDirectCostsV2SchemaStatus({ supabase: sb }) : Promise.resolve(null),
   ]);
   const slimSelectCols =
     !includeConnectorState && status?.tenantKeyInfoExpandedReady && horizonStatus?.tenantKeyInfoHorizonReady
@@ -1406,6 +1407,7 @@ export async function loadTenantKeyInfo(
           ...LEGACY_TENANT_KEY_INFO_COLUMNS,
           ...EXPANDED_TENANT_KEY_INFO_COLUMNS,
           ...HORIZON_TENANT_KEY_INFO_COLUMNS,
+          ...(dcV2Status?.tenantKeyInfoReady ? DIRECT_COSTS_V2_TKI_COLUMNS : []),
         ]
           .filter((c) => c !== "connector_state")
           .join(", ")

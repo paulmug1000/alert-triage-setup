@@ -256,28 +256,8 @@ export default async function handler(req, res) {
       "views",
       ...(action === "save_settings" ? ["jobs", "retainers"] : []),
     ];
-    if (shouldRecalc) {
-      await markClientRelationalInputsDirty(clientId);
-      const effDomains = commDirtyDomains.length > 0 ? commDirtyDomains : ["confirmed", "pipeline", "salaries", "outgoings"];
-      await scheduleOrRunInteractivePureRecalc({
-        clientId,
-        clientName,
-        dirtyDomains: effDomains,
-        skipCommissionsSync: hasSyncRes,
-        onPersisted: () => invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {}),
-      });
-      await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
-    }
-    const [payload] = await Promise.all([
-      loadClientCommissionsPayload({ clientId, clientName }),
-      clientName ? markClientRecentDirectEdit(clientName).catch(() => {}) : Promise.resolve(),
-    ]);
-
-    await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
-    clearPortalFeatureFlagsMemoryCache(clientId);
-    if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
-
-    if (clientName && Array.isArray(commDirtyDomains) && commDirtyDomains.length > 0) {
+    const scheduleBridge_ = () => {
+      if (!clientName || !Array.isArray(commDirtyDomains) || commDirtyDomains.length === 0) return;
       const bridgeTabs = [];
       if (commDirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
       if (commDirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
@@ -290,7 +270,34 @@ export default async function handler(req, res) {
           waitUntil(bridgePromise);
         } catch {}
       }
+    };
+    try {
+      if (shouldRecalc) {
+        await markClientRelationalInputsDirty(clientId);
+        const effDomains = commDirtyDomains.length > 0 ? commDirtyDomains : ["confirmed", "pipeline", "salaries", "outgoings"];
+        await scheduleOrRunInteractivePureRecalc({
+          clientId,
+          clientName,
+          dirtyDomains: effDomains,
+          awaitRecalc: !hasSyncRes,
+          skipCommissionsSync: hasSyncRes,
+          onPersisted: () => {
+            scheduleBridge_();
+            return invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
+          },
+        });
+      }
+    } finally {
+      await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
+      clearPortalFeatureFlagsMemoryCache(clientId);
+      if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
     }
+    const [payload] = await Promise.all([
+      loadClientCommissionsPayload({ clientId, clientName }),
+      clientName ? markClientRecentDirectEdit(clientName).catch(() => {}) : Promise.resolve(),
+    ]);
+
+    scheduleBridge_();
 
     logPmaActivity({
       clientName,

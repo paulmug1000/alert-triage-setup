@@ -378,6 +378,11 @@ export function computeScheduledBookedTotalsForJob({
   const baseMonthlyRev = ROUND2(toNum_(job.revenue, 0) * fxMult);
   const baseMonthlyDc = ROUND2(toNum_(job.direct_costs, 0) * fxMult);
   const baseMonthlyPtDc = ROUND2(toNum_(job.jc_external_costs, 0) * fxMult);
+  const baseMonthlyContrDc = ROUND2(
+    job.jc_contractor_costs !== undefined && job.jc_contractor_costs !== null && job.jc_contractor_costs !== ""
+      ? Math.max(0, toNum_(job.jc_contractor_costs, 0) * fxMult)
+      : Math.max(0, baseMonthlyDc - baseMonthlyPtDc)
+  );
   const baseMonthlyInc = ROUND2(baseMonthlyRev - (v10Bookings ? baseMonthlyPtDc : baseMonthlyDc));
 
   if (!isRetainer) {
@@ -452,6 +457,7 @@ export function computeScheduledBookedTotalsForJob({
             revenue: baseMonthlyRev,
             directCosts: baseMonthlyDc,
             income: baseMonthlyInc,
+            ...(v10Bookings ? { monthlyContractorCosts: baseMonthlyContrDc, monthlyPassthroughCosts: baseMonthlyPtDc } : {}),
             status: "active",
             isManualOverride: false,
           };
@@ -512,6 +518,7 @@ export function computeScheduledBookedTotalsForJob({
     let mDc = baseMonthlyDc;
     let st = "active";
     let isOv = false;
+    let dcOverriddenByLegacy = false;
 
     if (cp) {
       mRev = toNum_(cp.monthlyRevenue, 0) * fxMult;
@@ -563,6 +570,7 @@ export function computeScheduledBookedTotalsForJob({
         if (rawAmt !== undefined && rawAmt !== null && Number.isFinite(toNum_(rawAmt, NaN))) {
           mDc = ROUND2(toNum_(rawAmt, mDc) * fxMult);
           isOv = true;
+          dcOverriddenByLegacy = true;
         }
       }
     }
@@ -573,8 +581,25 @@ export function computeScheduledBookedTotalsForJob({
       pausedCount += 1;
     }
 
-    const mPt = st === "paused" ? 0 : (cp?.monthlyPassthroughCosts != null ? toNum_(cp.monthlyPassthroughCosts, 0) * fxMult : 0);
-    const mContr = st === "paused" ? 0 : (cp?.monthlyContractorCosts != null ? toNum_(cp.monthlyContractorCosts, 0) * fxMult : 0);
+    let mPt = 0;
+    let mContr = 0;
+    if (st !== "paused") {
+      const hasCpSplit = cp && (cp.monthlyPassthroughCosts != null || cp.monthlyContractorCosts != null);
+      if (hasCpSplit && !dcOverriddenByLegacy) {
+        mPt = ROUND2(toNum_(cp.monthlyPassthroughCosts, 0) * fxMult);
+        mContr = ROUND2(toNum_(cp.monthlyContractorCosts, 0) * fxMult);
+      } else {
+        const refPt = hasCpSplit ? toNum_(cp.monthlyPassthroughCosts, 0) * fxMult : baseMonthlyPtDc;
+        const refContr = hasCpSplit ? toNum_(cp.monthlyContractorCosts, 0) * fxMult : baseMonthlyContrDc;
+        const refTotal = refPt + refContr;
+        if (refTotal > 0.0001) {
+          mPt = ROUND2((mDc * refPt) / refTotal);
+          mContr = ROUND2(Math.max(0, mDc - mPt));
+        } else {
+          mContr = ROUND2(mDc);
+        }
+      }
+    }
     const mInc = ROUND2(v10Bookings ? mRev - mPt : mRev - mDc);
     totalRev = ROUND2(totalRev + mRev);
     totalInc = ROUND2(totalInc + mInc);
@@ -595,7 +620,7 @@ export function computeScheduledBookedTotalsForJob({
     if (lastActive) {
       ongoingMonthlyRev = ROUND2(toNum_(lastActive.monthlyRevenue, baseMonthlyRev) * fxMult);
       ongoingMonthlyInc = ROUND2(v10Bookings
-        ? (toNum_(lastActive.monthlyRevenue, baseMonthlyRev) - (lastActive.monthlyPassthroughCosts != null ? toNum_(lastActive.monthlyPassthroughCosts, 0) : 0)) * fxMult
+        ? (toNum_(lastActive.monthlyRevenue, baseMonthlyRev) - (lastActive.monthlyPassthroughCosts != null ? toNum_(lastActive.monthlyPassthroughCosts, 0) : toNum_(job.jc_external_costs, 0))) * fxMult
         : (toNum_(lastActive.monthlyRevenue, baseMonthlyRev) - toNum_(lastActive.monthlyDirectCosts, baseMonthlyDc)) * fxMult);
     }
   }

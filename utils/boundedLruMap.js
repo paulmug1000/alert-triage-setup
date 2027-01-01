@@ -21,6 +21,13 @@ export function safeCloneCacheValue(value) {
   }
 }
 
+function isTestFreezeEnv_() {
+  return Boolean(
+    (typeof process !== "undefined" && process.env && (process.env.NODE_ENV === "test" || process.env.NODE_TEST_CONTEXT)) ||
+    /** @type {any} */ (globalThis).__pulseOfflineFetchInstalled
+  );
+}
+
 /**
  * Recursively freezes an object/array tree in non-production test environments
  * so accidental in-place mutation of L1 cache entries throws loudly in tests.
@@ -30,13 +37,7 @@ export function safeCloneCacheValue(value) {
  * @returns {T}
  */
 export function deepFreezeInTests(value, seen = new WeakSet()) {
-  if (
-    !(
-      process.env.NODE_ENV === "test" ||
-      process.env.NODE_TEST_CONTEXT ||
-      /** @type {any} */ (globalThis).__pulseOfflineFetchInstalled
-    )
-  ) {
+  if (!isTestFreezeEnv_()) {
     return value;
   }
   if (value === null || value === undefined || typeof value !== "object") return value;
@@ -165,7 +166,7 @@ export class BoundedLruMap {
         }
       }
     }
-    const storedVal = this._freezeInTests ? deepFreezeInTests(safeCloneCacheValue(value)) : value;
+    const storedVal = this._freezeInTests && isTestFreezeEnv_() ? deepFreezeInTests(safeCloneCacheValue(value)) : value;
     this._map.set(key, storedVal);
     return this;
   }
@@ -180,23 +181,33 @@ export class BoundedLruMap {
   }
 
   keys() {
+    this._sweepExpired();
     return this._map.keys();
   }
 
-  values() {
-    return this._map.values();
+  *values() {
+    this._sweepExpired();
+    for (const v of this._map.values()) {
+      yield this._cloneOnRead ? safeCloneCacheValue(v) : v;
+    }
   }
 
-  entries() {
-    return this._map.entries();
+  *entries() {
+    this._sweepExpired();
+    for (const [k, v] of this._map.entries()) {
+      yield [k, this._cloneOnRead ? safeCloneCacheValue(v) : v];
+    }
   }
 
   forEach(callbackFn, thisArg) {
-    this._map.forEach((v, k) => callbackFn.call(thisArg, v, k, this));
+    this._sweepExpired();
+    this._map.forEach((v, k) => {
+      callbackFn.call(thisArg, this._cloneOnRead ? safeCloneCacheValue(v) : v, k, this);
+    });
   }
 
   [Symbol.iterator]() {
-    return this._map[Symbol.iterator]();
+    return this.entries();
   }
 }
 

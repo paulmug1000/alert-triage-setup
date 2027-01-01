@@ -1243,11 +1243,19 @@ export function run() {
     if (
       rel.startsWith("components/") &&
       rel.endsWith("Modal.jsx") &&
-      !LEGACY_MODALS_MISSING_READONLY.has(rel) &&
-      /fetch\s*\([\s\S]{0,200}method\s*:\s*["'`](?:POST|PUT|PATCH|DELETE)["'`]/i.test(src) &&
-      !/\bisReadOnly\b|\breadOnly\b/.test(src)
+      !LEGACY_MODALS_MISSING_READONLY.has(rel)
     ) {
-      modalMissingReadOnlyHits.push({ file: rel });
+      const hasMutatingFetch = totalFetchCalls.some(
+        (fc) => fc.file === rel && fc.method && fc.method !== "GET"
+      );
+      if (hasMutatingFetch) {
+        const codeOnly = src
+          .replace(/\/\*[\s\S]*?\*\//g, " ")
+          .replace(/\/\/[^\n]*/g, "");
+        if (!/\bisReadOnly\b|\breadOnly\b/.test(codeOnly)) {
+          modalMissingReadOnlyHits.push({ file: rel });
+        }
+      }
     }
   }
 

@@ -1947,8 +1947,7 @@ async function fetchExternalGoogleSheetCrm_({
   const populatedGoogleRows = googleRows.filter(
     (r) =>
       String(r[inKeyIdx.client] ?? "").trim() !== "" ||
-      String(r[inKeyIdx.job] ?? "").trim() !== "" ||
-      String(r[uuidColIdx] ?? "").trim() !== ""
+      String(r[inKeyIdx.job] ?? "").trim() !== ""
   );
   const bridgeData = Array.isArray(existingBridgeGrid) ? existingBridgeGrid : [];
   const bridgeHeaders = bridgeData.length > 0 ? bridgeData[0] : [];
@@ -2108,8 +2107,7 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
   const populatedExcelRows = excelRows.filter(
     (r) =>
       String(r[idxClient] ?? "").trim() !== "" ||
-      String(r[idxJob] ?? "").trim() !== "" ||
-      String(r[uuidColIdx] ?? "").trim() !== ""
+      String(r[idxJob] ?? "").trim() !== ""
   );
 
   const bridgeData = Array.isArray(existingBridgeGrid) ? existingBridgeGrid : [];

@@ -1478,7 +1478,11 @@ export async function restoreClientSnapshot({
       if (tableName === "pulse_note_replies") {
         delete clean.client_id;
       }
-      if ("client_name" in clean) clean.client_name = canonicalClient;
+      if (tableName !== "pulse_note_replies") {
+        clean.client_name = canonicalClient;
+      } else {
+        delete clean.client_name;
+      }
       if (tableName === "pulse_automation_logs" || tableName === "pulse_execution_logs") {
         delete clean.sort_seq;
       }

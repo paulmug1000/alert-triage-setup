@@ -1678,6 +1678,7 @@ export function computeNbToFind({
   const nb = nbToFindRow || {};
 
   const v10 = isWave10DirectCostsV2Active(tenantKeyInfo);
+  const dcCfgOutg = v10 ? resolveDirectCostsSettings(tenantKeyInfo) : null;
   const useTargets = isYes_(nb.use_targets);
   const useBudget = isYes_(nb.use_budget_for_targets);
   const dualNbPcts = v10 ? resolveNbToFindDualPcts(nb, tenantKeyInfo) : null;
@@ -1888,6 +1889,7 @@ export function computeOutgoingsRollups({
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
   const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const v10 = isWave10DirectCostsV2Active(tenantKeyInfo);
+  const dcCfgOutg = v10 ? resolveDirectCostsSettings(tenantKeyInfo) : null;
   const vatRate = toNumOrZero(tenantKeyInfo.vat_rate ?? 0.2);
   const profitSharePct = toNumOrZero(tenantKeyInfo.profit_share_pct);
   const profitShareAccrual = String(tenantKeyInfo.profit_share_accrual || "None").trim();
@@ -2223,11 +2225,11 @@ export function computeOutgoingsRollups({
 
     const confRev = toNumOrZero(c.confirmed_revenue);
     const confDc = toNumOrZero(c.confirmed_direct_costs);
-    const confContrDc = v10 ? toNumOrZero(c.confirmed_contractor_costs) : (isIncome ? 0 : isContrDC ? confDc : 0);
+    const confContrDc = v10 ? (dcCfgOutg.useDirectContractorCosts ? toNumOrZero(c.confirmed_contractor_costs) : 0) : (isIncome ? 0 : isContrDC ? confDc : 0);
     const confPtDc = v10 ? toNumOrZero(c.confirmed_passthrough_costs) : (isIncome || !isContrDC ? confDc : 0);
     const pipeRev = toNumOrZero(c.pipeline_revenue);
     const pipeDc = toNumOrZero(c.pipeline_direct_costs);
-    const pipeContrDc = v10 ? toNumOrZero(c.pipeline_contractor_costs) : (isIncome ? 0 : isContrDC ? pipeDc : 0);
+    const pipeContrDc = v10 ? (dcCfgOutg.useDirectContractorCosts ? toNumOrZero(c.pipeline_contractor_costs) : 0) : (isIncome ? 0 : isContrDC ? pipeDc : 0);
     const pipePtDc = v10 ? toNumOrZero(c.pipeline_passthrough_costs) : (isIncome || !isContrDC ? pipeDc : 0);
     const nbContrDc = v10 ? toNumOrZero(nbToFindResult?.R23_contractor?.[m]) : (isIncome ? 0 : isContrDC ? nb23 : 0);
     const nbPtDc = v10 ? toNumOrZero(nbToFindResult?.R23_passthrough?.[m]) : (isIncome || !isContrDC ? nb23 : 0);

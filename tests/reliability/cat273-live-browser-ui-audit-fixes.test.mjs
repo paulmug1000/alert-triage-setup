@@ -301,8 +301,13 @@ test("Cat273.8 — Group 5: snooze deduplication across 31 Dec, bill split categ
   // 31 Dec 2026: tomorrow is Fri 1 Jan 2027, so Next month must advance & never collide
   const dec31 = new Date("2026-12-31T10:00:00.000Z");
   const presets = getAlertSnoozePresets(dec31);
+  assert.equal(presets.length, 5, "Snooze presets on 31 Dec 2026 must keep all 5 presets");
   const isos = presets.map((p) => p.iso);
   assert.equal(new Set(isos).size, isos.length, "Snooze presets on 31 Dec 2026 must have distinct ISO timestamps");
+  const nextMonthPreset = presets.find((p) => p.key === "next_month");
+  assert.ok(nextMonthPreset, "next_month preset must exist");
+  assert.equal(nextMonthPreset.iso, "2027-02-01T07:00:00");
+  assert.equal(nextMonthPreset.title, "Following month");
 
   const billSvc = readAppFile("services/billLineAllocationService.js");
   assert.ok(

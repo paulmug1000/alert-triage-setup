@@ -37,6 +37,12 @@ test("Cat279.1: normalizeDateToYmd_ and valuesAreDifferent_ reject arbitrary yea
 
   assert.equal(valuesAreDifferent_("1-Jan-27", "2027-01-01"), false);
   assert.equal(valuesAreDifferent_("1-Jan-27", "2027-01-01", "Europe/London", { textOnly: true }), true);
+
+  assert.equal(valuesAreDifferent_("12 Marketing 2027 Plan A", "12 Market 2027 Plan B"), true);
+  assert.equal(normalizeDateToYmd_("04/25/2026"), "2026-04-25");
+  assert.equal(normalizeDateToYmd_("15.04.2026"), "2026-04-15");
+  assert.equal(valuesAreDifferent_(25000, 25000.75), true);
+  assert.equal(valuesAreDifferent_(45000, "45000"), false);
 });
 
 test("Cat279.2: findPreviousIgnoreReason blocks sibling ignored-row theft and uses (Pulse) wording", async () => {

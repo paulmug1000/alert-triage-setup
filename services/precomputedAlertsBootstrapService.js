@@ -7,7 +7,7 @@ import {
   getCanonicalAcSheetId,
   canViewSalariesAndDividends,
 } from "./userPermissions.js";
-import { buildAlertFingerprint } from "./alertFingerprint.js";
+import { buildAlertFingerprint, buildCrmLegacyCompatFingerprints } from "./alertFingerprint.js";
 import {
   ADMIN_ONLY_ALERT_TYPES,
   isRetiredAlertType,
@@ -843,6 +843,13 @@ export async function readHandledAlertHashesFast(
   const supabaseActive = await isSupabaseControlPlaneActive().catch(() => false);
   if (supabaseActive) {
     try {
+      let preReadVer = null;
+      if (redisClient?.isOpen && automationCommanderSheetId) {
+        try {
+          const v = await redisClient.get(verKey);
+          preReadVer = v ? String(v) : null;
+        } catch { }
+      }
       const sb = getSupabaseAdmin();
       const { loadClientsAlertsExecModeMap, readHandledPulseAlertHashes } = await import("./relationalAlertsService.js");
       const modeMap = await loadClientsAlertsExecModeMap(sb);
@@ -892,39 +899,52 @@ export async function readHandledAlertHashesFast(
       }
 
       let mergedHandledMap = handledMap;
-      let existingVer = null;
       if (redisClient?.isOpen && automationCommanderSheetId) {
+        let shouldWrite = true;
+        let existingVer = null;
         try {
           const [latestRaw, latestVer] = await redisClient.mGet([cacheKey, verKey]);
           existingVer = latestVer ? String(latestVer) : null;
           if (latestRaw) {
             const latestObj = JSON.parse(latestRaw);
             if (latestObj && typeof latestObj === "object" && !Array.isArray(latestObj)) {
-              mergedHandledMap = { ...handledMap, ...latestObj };
+              if (existingVer) _fastHandledHashesVer = existingVer;
+              _fastHandledHashesCache = latestObj;
+              _fastHandledHashesAcId = automationCommanderSheetId;
+              _fastHandledHashesCachedAt = now;
+              return latestObj;
             }
           }
+          if (preReadVer !== existingVer) shouldWrite = false;
         } catch { }
-        const wroteIfAbsent = await redisClient
-          .set(cacheKey, JSON.stringify(mergedHandledMap), { EX: 86400 * 7, NX: true })
-          .catch(() => null);
-        if (wroteIfAbsent) {
-          try {
-            const nextVer = await redisClient.incr(verKey);
-            redisClient.expire(verKey, 86400 * 7).catch(() => { });
-            _fastHandledHashesVer = String(nextVer);
-          } catch { }
-        } else {
-          try {
-            const [raceRaw, raceVer] = await redisClient.mGet([cacheKey, verKey]);
-            if (raceRaw) {
-              const raceObj = JSON.parse(raceRaw);
-              if (raceObj && typeof raceObj === "object" && !Array.isArray(raceObj)) {
-                mergedHandledMap = { ...handledMap, ...raceObj };
+        if (shouldWrite) {
+          const wroteIfAbsent = await redisClient
+            .set(cacheKey, JSON.stringify(mergedHandledMap), { EX: 86400 * 7, NX: true })
+            .catch(() => null);
+          if (wroteIfAbsent) {
+            try {
+              const nextVer = await redisClient.incr(verKey);
+              redisClient.expire(verKey, 86400 * 7).catch(() => { });
+              _fastHandledHashesVer = String(nextVer);
+            } catch { }
+          } else {
+            try {
+              const [raceRaw, raceVer] = await redisClient.mGet([cacheKey, verKey]);
+              if (raceRaw) {
+                const raceObj = JSON.parse(raceRaw);
+                if (raceObj && typeof raceObj === "object" && !Array.isArray(raceObj)) {
+                  if (raceVer) _fastHandledHashesVer = String(raceVer);
+                  else if (existingVer) _fastHandledHashesVer = existingVer;
+                  _fastHandledHashesCache = raceObj;
+                  _fastHandledHashesAcId = automationCommanderSheetId;
+                  _fastHandledHashesCachedAt = now;
+                  return raceObj;
+                }
               }
-            }
-            if (raceVer) _fastHandledHashesVer = String(raceVer);
-            else if (existingVer) _fastHandledHashesVer = existingVer;
-          } catch { }
+              if (raceVer) _fastHandledHashesVer = String(raceVer);
+              else if (existingVer) _fastHandledHashesVer = existingVer;
+            } catch { }
+          }
         }
       }
       _fastHandledHashesCache = mergedHandledMap;
@@ -957,6 +977,20 @@ export {
  *   - SSR `getSsrInitialPmaData` (persistSession: false, hydrateAlerts: false, allowSupabaseFallbacks: false)
  * @returns {Promise<Record<string, any>>}
  */
+/**
+ * @param {any} val
+ * @returns {any}
+ */
+function sanitizePrevIgnoreReason_(val) {
+  if (typeof val === "string") return val ? sanitizeSpreadsheetTerms(val) : val;
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    const out = { ...val };
+    if (typeof out.ignoreReason === "string" && out.ignoreReason) out.ignoreReason = sanitizeSpreadsheetTerms(out.ignoreReason);
+    if (typeof out.changeReason === "string" && out.changeReason) out.changeReason = sanitizeSpreadsheetTerms(out.changeReason);
+    return out;
+  }
+  return val;
+}
 function sanitizeNonAdminPrecomputedAlertFields_(alerts) {
   if (!Array.isArray(alerts)) return alerts;
   return sanitizeTriageAlertCollectionForNonAdmin_(alerts).map((a) => {
@@ -965,8 +999,21 @@ function sanitizeNonAdminPrecomputedAlertFields_(alerts) {
     if (typeof copy.sheetName === "string" && copy.sheetName) {
       copy.sheetName = sanitizeSpreadsheetTerms(copy.sheetName);
     }
-    if (typeof copy.previousIgnoreReason === "string" && copy.previousIgnoreReason) {
-      copy.previousIgnoreReason = sanitizeSpreadsheetTerms(copy.previousIgnoreReason);
+    if (copy.previousIgnoreReason !== undefined) {
+      copy.previousIgnoreReason = sanitizePrevIgnoreReason_(copy.previousIgnoreReason);
+    }
+    if (copy.metadata && typeof copy.metadata === "object" && !Array.isArray(copy.metadata)) {
+      const m = { ...copy.metadata };
+      if (m.previousIgnoreReason !== undefined) {
+        m.previousIgnoreReason = sanitizePrevIgnoreReason_(m.previousIgnoreReason);
+      }
+      delete m.clientSheetId;
+      delete m.masterSheetId;
+      delete m.reconSheetId;
+      delete m.cellRef;
+      delete m.spreadsheetId;
+      delete m.sheetId;
+      copy.metadata = m;
     }
     delete copy.clientSheetId;
     delete copy.masterSheetId;
@@ -1080,6 +1127,17 @@ export async function buildScopedPrecomputedAlertsPayload({
       if (recomputed && recomputed !== hash) {
         status = handledMap[recomputed];
       }
+      if (!status && alert.legacyFingerprint) {
+        status = handledMap[alert.legacyFingerprint];
+      }
+      if (!status) {
+        for (const compatFp of buildCrmLegacyCompatFingerprints(alert)) {
+          if (compatFp && handledMap[compatFp]) {
+            status = handledMap[compatFp];
+            break;
+          }
+        }
+      }
     }
     if (!status) return true;
     return status === "cached";
@@ -1166,7 +1224,10 @@ export async function buildScopedPrecomputedAlertsPayload({
     map[clientKey].add(clean);
   };
 
-  for (const alert of scopedAlerts) {
+  const clonedScopedAlerts = [];
+  for (const rawAlert of scopedAlerts) {
+    const alert = rawAlert && typeof rawAlert === "object" ? { ...rawAlert } : rawAlert;
+    clonedScopedAlerts.push(alert);
     const key = alert.clientName;
     let flagKey = alert.flagType || alert.alertType || alert.type;
 
@@ -1209,6 +1270,7 @@ export async function buildScopedPrecomputedAlertsPayload({
     }
   }
 
+  scopedAlerts = clonedScopedAlerts;
   for (const map of [
     activeExpenseIdsByClient,
     activeContractorExpenseIdsByClient,
@@ -1220,7 +1282,10 @@ export async function buildScopedPrecomputedAlertsPayload({
     }
   }
 
-  for (const alert of scopedNoAction) {
+  const clonedScopedNoAction = [];
+  for (const rawAlert of scopedNoAction) {
+    const alert = rawAlert && typeof rawAlert === "object" ? { ...rawAlert } : rawAlert;
+    clonedScopedNoAction.push(alert);
     if (alert.flagType === "crmCopiedConfDelete") {
       alert.flagName = resolveCrmCopiedDeleteLabel(alert);
     } else if (alert.flagType && FLAG_NAMES[alert.flagType]) {
@@ -1244,6 +1309,7 @@ export async function buildScopedPrecomputedAlertsPayload({
       }
     }
   }
+  scopedNoAction = clonedScopedNoAction;
 
   let clientsSource = (data.clientsWithFlags || []).filter(c => !isClientExcluded(c.clientName));
   if (!isAdminSession && sessionUser.assignedClients !== "*") {

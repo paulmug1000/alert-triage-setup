@@ -92,9 +92,16 @@ export function computeDualBucketExpenseSummary({
     const amt = Number(parseMoney(ex.amount ?? ex.net_amount ?? 0)) || 0;
     if (amt === 0) continue;
     const cat = getExpenseCostCategoryFromItem(ex, defaultCategory);
+    const appIdUpper = String(ex.external_app_id ?? ex.appId ?? ex.transactionId ?? "").trim().toUpperCase();
+    const stLow = String(ex.status || "").trim().toLowerCase();
     const isPh =
       Boolean(ex.is_placeholder || ex.isPlaceholder) ||
-      String(ex.status || "").trim().toLowerCase() === "placeholder";
+      stLow === "placeholder" ||
+      stLow === "none" ||
+      stLow === "draft" ||
+      appIdUpper.startsWith("PLACE-") ||
+      appIdUpper.startsWith("MANUAL-") ||
+      appIdUpper.startsWith("UNRECON-");
     if (cat === "passthrough") {
       if (isPh) placeholderPassthrough += amt;
       else billedPassthrough += amt;
@@ -116,6 +123,6 @@ export function computeDualBucketExpenseSummary({
     placeholderPassthrough: r2(placeholderPassthrough),
     leftToReceiveContractor: r2(Math.max(0, bContr - billedContractor)),
     leftToReceivePassthrough: r2(Math.max(0, bPt - billedPassthrough)),
-    leftToReceiveTotal: r2(Math.max(0, bContr + bPt - (billedContractor + billedPassthrough))),
+    leftToReceiveTotal: r2(Math.max(0, bContr - billedContractor) + Math.max(0, bPt - billedPassthrough)),
   };
 }

@@ -16,6 +16,7 @@
 import { isPlaceholderExpense } from "../utils/helpers.js";
 import { parseMoney } from "../utils/formatMoney.js";
 import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { checkRetainerLifecycleSchemaStatus } from "./retainerLifecycleSchemaStatus.js";
 
 if (typeof window !== "undefined") {
@@ -52,24 +53,42 @@ export function buildChildDirectCostColumnsFromSplit({
 } = {}) {
   const amt = Math.round((Number(dirCostVal) || 0) * 100) / 100;
   const dcCfg = resolveDirectCostsSettings(tenantKeyInfo || {});
-  const posAmt = amt > 0 ? amt : null;
+  const valOrNull = amt >= 0 ? amt : null;
   if (isJobCosting) {
-    const hasParentExt = parentJob?.jc_external_costs !== null && parentJob?.jc_external_costs !== undefined && Number(parentJob.jc_external_costs) > 0;
-    const hasParentContr = parentJob?.jc_contractor_costs !== null && parentJob?.jc_contractor_costs !== undefined && Number(parentJob.jc_contractor_costs) > 0;
+    const parentExtRaw = parentJob?.jc_external_costs;
+    const parentContrRaw = parentJob?.jc_contractor_costs;
+    const hasParentExt = parentExtRaw !== null && parentExtRaw !== undefined && Number(parentExtRaw) > 0;
+    const hasParentContr = parentContrRaw !== null && parentContrRaw !== undefined && Number(parentContrRaw) > 0;
     if (dcCfg.wave10Active && !dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) {
-      return { jc_contractor_costs: null, jc_external_costs: posAmt };
+      return { jc_contractor_costs: null, jc_external_costs: valOrNull };
+    }
+    if (dcCfg.wave10Active && dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts && hasParentExt && hasParentContr) {
+      const pContr = Number(parentContrRaw);
+      const pExt = Number(parentExtRaw);
+      const contrShare = Math.round(amt * (pContr / (pContr + pExt)) * 100) / 100;
+      return { jc_contractor_costs: contrShare, jc_external_costs: Math.round((amt - contrShare) * 100) / 100 };
     }
     if (hasParentExt && !hasParentContr) {
-      return { jc_contractor_costs: null, jc_external_costs: posAmt };
+      return { jc_contractor_costs: null, jc_external_costs: valOrNull };
     }
-    return { jc_contractor_costs: posAmt, jc_external_costs: null };
+    return { jc_contractor_costs: valOrNull, jc_external_costs: null };
   }
   if (dcCfg.wave10Active) {
+    if (dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) {
+      const pContr = Number(parentJob?.jc_contractor_costs) || 0;
+      const pExt = Number(parentJob?.jc_external_costs) || 0;
+      if (pContr > 0 && pExt > 0) {
+        const contrShare = Math.round(amt * (pContr / (pContr + pExt)) * 100) / 100;
+        return { jc_contractor_costs: contrShare, jc_external_costs: Math.round((amt - contrShare) * 100) / 100 };
+      }
+      if (pExt > 0 && pContr <= 0) return { jc_contractor_costs: null, jc_external_costs: valOrNull };
+      return { jc_contractor_costs: valOrNull, jc_external_costs: null };
+    }
     if (dcCfg.useDirectContractorCosts && !dcCfg.useDirectPassthroughCosts) {
-      return { jc_contractor_costs: posAmt, jc_external_costs: null };
+      return { jc_contractor_costs: valOrNull, jc_external_costs: null };
     }
     if (!dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) {
-      return { jc_contractor_costs: null, jc_external_costs: posAmt };
+      return { jc_contractor_costs: null, jc_external_costs: valOrNull };
     }
   }
   return { jc_contractor_costs: null, jc_external_costs: null };
@@ -194,6 +213,15 @@ export async function seedBaselineTierForSplitRetainerSeries({
     resolvedDay = Number.isInteger(rawDay) && rawDay >= 1 && rawDay <= 31 ? rawDay : 28;
   }
   const safeDay = Math.min(31, Math.max(1, resolvedDay));
+  const roundedDc = Math.round((Number(monthlyDirectCosts) || 0) * 100) / 100;
+  const dcCfgTier = resolveDirectCostsSettings(tenantKeyInfo || {});
+  const dcV2Status = dcCfgTier.wave10Active
+    ? await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ retainerTiersReady: false }))
+    : { retainerTiersReady: false };
+  const tierSplit =
+    dcCfgTier.wave10Active && dcV2Status?.retainerTiersReady
+      ? buildChildDirectCostColumnsFromSplit({ tenantKeyInfo, dirCostVal: roundedDc })
+      : null;
   const { error } = await supabase
     .from("pulse_retainer_rate_tiers")
     .upsert(
@@ -204,7 +232,13 @@ export async function seedBaselineTierForSplitRetainerSeries({
         effective_from_ym: String(effectiveFromYm).trim(),
         effective_to_ym: null,
         monthly_revenue: Math.round((Number(monthlyRevenue) || 0) * 100) / 100,
-        monthly_direct_costs: Math.round((Number(monthlyDirectCosts) || 0) * 100) / 100,
+        monthly_direct_costs: roundedDc,
+        ...(tierSplit
+          ? {
+              monthly_contractor_costs: tierSplit.jc_contractor_costs ?? 0,
+              monthly_passthrough_costs: tierSplit.jc_external_costs ?? 0,
+            }
+          : {}),
         billing_interval_months: interval,
         billing_timing: resolvedTiming,
         invoice_send_day: safeDay,

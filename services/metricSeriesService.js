@@ -1223,13 +1223,27 @@ export function buildPortalHomeAndPerformanceFromSeries({
       let label = baseLabels[i] || "";
       const lowerLabel = label.trim().toLowerCase();
       if (splitEnabled && mode === "Revenue") {
-        if (i === 12) {
+        if (isWave10DirectCostsV2Active(series?.tenantKeyInfo)) {
+          if (i === 12) {
+            const dcSettingsMb = resolveDirectCostsSettings(series?.tenantKeyInfo);
+            const hasAnyPt = (dashScope?.rowsByKey?.R13 || []).some((v) => Math.abs(Number(v) || 0) > 0.005);
+            label = dcSettingsMb.useDirectPassthroughCosts || hasAnyPt ? "Direct pass-through costs" : "Hide";
+          } else if (i === 13) {
+            label = "Other expenses - delivery";
+          }
+        } else if (i === 12) {
           label = directCostsMode === "Pass-through" ? "Pass-through costs" : "Other expenses - delivery";
         } else if (i === 13) {
           label = directCostsMode === "Pass-through" ? "Other expenses - delivery" : "Hide";
         }
       } else if (lowerLabel === "direct costs" || lowerLabel === "pass-through costs") {
-        label = mode === "Revenue" && directCostsMode === "Pass-through" ? "Pass-through costs" : "Hide";
+        if (isWave10DirectCostsV2Active(series?.tenantKeyInfo)) {
+          const dcSettingsMb = resolveDirectCostsSettings(series?.tenantKeyInfo);
+          const hasAnyPt = (dashScope?.rowsByKey?.R13 || []).some((v) => Math.abs(Number(v) || 0) > 0.005);
+          label = mode === "Revenue" && (dcSettingsMb.useDirectPassthroughCosts || hasAnyPt) ? "Direct pass-through costs" : "Hide";
+        } else {
+          label = mode === "Revenue" && directCostsMode === "Pass-through" ? "Pass-through costs" : "Hide";
+        }
       }
 
       let rawVal = entry ? entry.getVal(i) : i === 0 ? fallbackHdr : "";
@@ -2074,8 +2088,14 @@ export function buildPortalBudgetPayloadFromSeries({
       let rowLabel = String(rawVals[r0][0] || "").trim();
       if (!rowLabel) continue;
       if (r0 === 29 && mode.toLowerCase() !== "income") {
-        if (directCostsMode === "Contractors") continue;
-        if (directCostsMode === "Pass-through") rowLabel = "Pass-through costs";
+        if (isWave10DirectCostsV2Active(series?.tenantKeyInfo)) {
+          const dcCfgBudView = resolveDirectCostsSettings(series?.tenantKeyInfo);
+          if (!dcCfgBudView.useDirectPassthroughCosts) continue;
+          rowLabel = "Direct pass-through costs";
+        } else {
+          if (directCostsMode === "Contractors") continue;
+          if (directCostsMode === "Pass-through") rowLabel = "Pass-through costs";
+        }
       }
 
       const budMeta = getBudgetLineSemanticMeta(r0 + 1, rowLabel);

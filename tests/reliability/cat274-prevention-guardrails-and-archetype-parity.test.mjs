@@ -38,6 +38,8 @@ import {
   scanUnsafePulseJobsDirectDelete,
 } from "../../scripts/lib/astSweepPreventionGuards.mjs";
 import { asCleanString } from "../../utils/helpers.js";
+import { parseMoney as parseMoneyFast } from "../../utils/formatMoney.js";
+import { parseMoney as parseMoneyDeepDive } from "../../services/deepDiveHelper.js";
 import { createBoundedMap } from "../../utils/boundedLruMap.js";
 import { resolveDirectCostsSettings } from "../../services/calcEngine/wave10DirectCostsVersion.js";
 import { extractWave10JobModalFieldsFromRelJob } from "../../services/directCostsV2JobReadWriteHelpers.js";
@@ -56,8 +58,8 @@ test("Cat274.1 — In-memory Supabase enforces 23502, 23514, 42P10, batch null-f
   // Batch upsert omitting NOT NULL field_notes on row 2 -> 23502
   const batchNotNull = await sb.from("pulse_job_expenses").upsert(
     [
-      { id: "e1", client_id: "c1", job_id: "j1", field_notes: "", description: "A" },
-      { id: "e2", client_id: "c1", job_id: "j1", description: "B" },
+      { id: "e1", client_id: "c1", client_name: "Test Co", job_id: "j1", field_notes: {}, description: "A" },
+      { id: "e2", client_id: "c1", client_name: "Test Co", job_id: "j1", description: "B" },
     ],
     { onConflict: "id" }
   );
@@ -67,6 +69,7 @@ test("Cat274.1 — In-memory Supabase enforces 23502, 23514, 42P10, batch null-f
   const singleNull = await sb.from("pulse_job_expenses").insert({
     id: "e3",
     client_id: "c1",
+    client_name: "Test Co",
     job_id: "j1",
     field_notes: null,
     description: "C",
@@ -75,8 +78,8 @@ test("Cat274.1 — In-memory Supabase enforces 23502, 23514, 42P10, batch null-f
 
   // Batch insert fills omitted nullable keys with null (PostgREST parity)
   const batchFill = await sb.from("pulse_job_expenses").insert([
-    { id: "e4", client_id: "c1", job_id: "j1", field_notes: "", description: "Row1", days_to_pay: 30 },
-    { id: "e5", client_id: "c1", job_id: "j1", field_notes: "", description: "Row2" },
+    { id: "e4", client_id: "c1", client_name: "Test Co", job_id: "j1", field_notes: {}, description: "Row1", days_to_pay: 30 },
+    { id: "e5", client_id: "c1", client_name: "Test Co", job_id: "j1", field_notes: {}, description: "Row2" },
   ]);
   assert.equal(batchFill.error, null);
   const storedE5 = sb.__getRows("pulse_job_expenses").find((r) => r.id === "e5");
@@ -86,28 +89,32 @@ test("Cat274.1 — In-memory Supabase enforces 23502, 23514, 42P10, batch null-f
   const badCheck = await sb.from("pulse_retainer_series").insert({
     id: "s-bad",
     client_id: "c1",
+    client_name: "Test Co",
     tab_type: "confirmed",
     series_type: "unified",
+    series_key: "sk-bad",
   });
   assert.equal(badCheck.error?.code, "23514", "series_type='unified' must fail CHECK constraint 23514");
 
   const goodCheck = await sb.from("pulse_retainer_series").insert({
     id: "s-ok",
     client_id: "c1",
+    client_name: "Test Co",
     tab_type: "confirmed",
     series_type: "fixed",
+    series_key: "sk-ok",
   });
   assert.equal(goodCheck.error, null);
 
   // Partial unique index ON CONFLICT -> 42P10
   const partialUpsert = await sb.from("pulse_retainer_periods").upsert(
-    { id: "p1", client_id: "c1", job_id: "j1", period_ym: "2026-04" },
+    { id: "p1", client_id: "c1", tab_type: "confirmed", job_id: "j1", period_ym: "2026-04" },
     { onConflict: "job_id,period_ym" }
   );
   assert.equal(partialUpsert.error?.code, "42P10", "Upsert on partial unique index must fail with 42P10");
 
   const pkUpsert = await sb.from("pulse_retainer_periods").upsert(
-    { id: "p1", client_id: "c1", job_id: "j1", period_ym: "2026-04" },
+    { id: "p1", client_id: "c1", tab_type: "confirmed", job_id: "j1", period_ym: "2026-04" },
     { onConflict: "id" }
   );
   assert.equal(pkUpsert.error, null);
@@ -138,10 +145,15 @@ test("Cat274.2 — Static & AST prevention guards detect every targeted bug clas
     true
   );
 
-  // Coupled FX select guard
+  // Coupled FX select guard (both missing and single column omission)
   const badFxSel = `const r = await sb.from("accounting_invoices").select("id, sub_total").eq("client_id", cid);`;
   assert.equal(
     scanCoupledSelectAndPartialConflictGuards(badFxSel, "services/sample.js", schema).some((v) => v.rule === "COUPLED_FX_COLUMNS_SELECT_MISSING"),
+    true
+  );
+  const badFxSingleOmit = `const r = await sb.from("accounting_invoices").select("id, sub_total, currency_code").eq("client_id", cid);`;
+  assert.equal(
+    scanCoupledSelectAndPartialConflictGuards(badFxSingleOmit, "services/sample.js", schema).some((v) => v.rule === "COUPLED_FX_COLUMNS_SELECT_MISSING"),
     true
   );
 
@@ -183,6 +195,8 @@ test("Cat274.3 — asCleanString, BoundedLruMap immutability & live Chrome v3.24
   assert.equal(asCleanString({ id: "victim-uuid" }), "");
   assert.equal(asCleanString(123), "");
   assert.equal(asCleanString("  hello  "), "hello");
+  assert.equal(parseMoneyFast("=IF(AG34=0,0,MAX(0,AG34-N(Q34))*KeyInfo!D12)"), 0);
+  assert.equal(parseMoneyDeepDive("=IF(AG34=0,0,MAX(0,AG34-N(Q34))*KeyInfo!D12)"), 0);
 
   // Chrome v3.240 follow-up checks: CRM drives optionLabels, ssrSession wave10DirectCostsActive, Portal Col K/Q hidden
   assert.equal(FLEET_SETTINGS_BY_ID["crm.crmDrives"].optionLabels?.PipeAndConf, "From CRM and confirmed");
@@ -202,7 +216,7 @@ test("Cat274.3 — asCleanString, BoundedLruMap immutability & live Chrome v3.24
   read1.nested.flag = false;
   const read2 = cache.get("k");
   assert.equal(read2.nested.flag, true, "Caller mutating returned copy must not poison cached entry");
-  const internalVal = [...cache.values()][0];
+  const internalVal = [...cache._map.values()][0];
   assert.equal(Object.isFrozen(internalVal), true, "Stored cache value must be frozen in test mode");
 });
 

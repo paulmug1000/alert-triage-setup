@@ -929,6 +929,7 @@ export default function SettingsView({
 
                     <PmaAlertDefinitionsSection
                       effectiveIsAdmin={effectiveIsAdmin}
+                      isReadOnly={Boolean(user?.isReadOnly)}
                       isLoading={isLoading}
                       refreshTriage={refreshTriage}
                     />
@@ -1067,6 +1068,7 @@ export default function SettingsView({
                       const requested = securityLogs.filter(l => l.action?.includes("REQUESTED") || l.action?.includes("OTP")).length;
                       const blocked = securityLogs.filter(l => l.action?.includes("FAILED") || l.action?.includes("BLOCKED") || l.action?.includes("LOCKED")).length;
 
+                      const parsedSecSearch = securitySearch.trim() ? compileSearchQuery(securitySearch) : null;
                       const filtered = securityLogs.filter(item => {
                         if (securityFilter === "success") {
                           if (!item.action?.includes("SUCCESS") && !item.action?.includes("ENTERED")) return false;
@@ -1076,10 +1078,7 @@ export default function SettingsView({
                           if (!item.action?.includes("FAILED") && !item.action?.includes("BLOCKED") && !item.action?.includes("LOCKED")) return false;
                         }
 
-                        if (securitySearch.trim()) {
-                          const parsedSecSearch = compileSearchQuery(securitySearch);
-                          if (!parsedSecSearch.isEmpty && !matchesCompiledSearchQuery([item.user, item.client, item.action, item.ip, item.summary, item.provider], parsedSecSearch)) return false;
-                        }
+                        if (parsedSecSearch && !parsedSecSearch.isEmpty && !matchesCompiledSearchQuery([item.user, item.client, item.action, item.ip, item.summary, item.provider], parsedSecSearch)) return false;
                         return true;
                       });
 

@@ -123,6 +123,7 @@ export default function NewClientDefaultsSection({
   const pNb = profile.nbToFind || {};
 
   const isIncomeMode = pMain.revenueOrIncomeMode === "Income";
+  const isContrLocked = Number(pMain.jobCostingPct) > 0;
 
   const updateProfile = (updater) => {
     if (isReadOnly) return;
@@ -143,6 +144,18 @@ export default function NewClientDefaultsSection({
   const updateMainField = (field, nextVal) => {
     updateProfile((base) => {
       const nextMain = { ...base.main, [field]: nextVal };
+      if (field === "revenueOrIncomeMode" && nextVal === "Income") {
+        nextMain.useDirectPassthroughCosts = "Yes";
+      }
+      if (field === "jobCostingPct" && Number(nextVal) > 0) {
+        nextMain.useDirectContractorCosts = "Yes";
+      }
+      if (nextMain.revenueOrIncomeMode === "Income") {
+        nextMain.useDirectPassthroughCosts = "Yes";
+      }
+      if (Number(nextMain.jobCostingPct) > 0) {
+        nextMain.useDirectContractorCosts = "Yes";
+      }
       return { ...base, main: nextMain };
     });
   };
@@ -302,13 +315,14 @@ export default function NewClientDefaultsSection({
   );
 
   /**
+   * @param {string} draftId
    * @param {string} label
    * @param {number | string} currentValue
    * @param {(n: number) => void} onCommitNumber
    * @param {{ min?: number, max?: number, step?: number | string, helperText?: string }} [opts]
    */
-  const renderNumberField = (label, currentValue, onCommitNumber, { min = 0, max = 1000000, step = "any", helperText = "" } = {}) => {
-    const draftKey = `${activeProfileKey}:num:${label}`;
+  const renderNumberField = (draftId, label, currentValue, onCommitNumber, { min = 0, max = 1000000, step = "any", helperText = "" } = {}) => {
+    const draftKey = `${activeProfileKey}:num:${draftId}`;
     const displayValue = numDrafts[draftKey] !== undefined ? numDrafts[draftKey] : (currentValue ?? "");
     return (
       <div>
@@ -485,17 +499,27 @@ export default function NewClientDefaultsSection({
             )}
             {renderSelect(
               "Use direct contractor costs?",
-              pMain.useDirectContractorCosts || "No",
+              isContrLocked ? "Yes" : (pMain.useDirectContractorCosts || "No"),
               ["No", "Yes"],
               (v) => updateMainField("useDirectContractorCosts", v),
-              { helperText: "Default for new clients is No." }
+              {
+                disabled: isContrLocked,
+                helperText: isContrLocked
+                  ? "Enabled automatically while job costing % is above 0%."
+                  : "Default for new clients is No.",
+              }
             )}
             {renderSelect(
               "Use direct pass-through costs?",
-              pMain.useDirectPassthroughCosts || "No",
+              isIncomeMode ? "Yes" : (pMain.useDirectPassthroughCosts || "No"),
               ["No", "Yes"],
               (v) => updateMainField("useDirectPassthroughCosts", v),
-              { helperText: "Default for new clients is No." }
+              {
+                disabled: isIncomeMode,
+                helperText: isIncomeMode
+                  ? "Required while revenue or income focus is set to Income."
+                  : "Default for new clients is No.",
+              }
             )}
             {renderSelect(
               "Contractors handling",
@@ -510,6 +534,7 @@ export default function NewClientDefaultsSection({
               (v) => updateMainField("useGrossProfitMethod", v)
             )}
             {renderNumberField(
+              "main.fyCount",
               "Financial years in forecast",
               pMain.fyCount ?? 3,
               (n) => updateMainField("fyCount", Math.max(3, Math.min(10, Math.trunc(n)))),
@@ -570,6 +595,7 @@ export default function NewClientDefaultsSection({
               (v) => updateMainField("employmentAllowanceEligible", v)
             )}
             {renderNumberField(
+              "main.employmentAllowanceAmount",
               "Employment allowance amount",
               pMain.employmentAllowanceAmount ?? 0,
               (n) => updateMainField("employmentAllowanceAmount", Math.max(0, n)),
@@ -607,6 +633,7 @@ export default function NewClientDefaultsSection({
               (v) => updateMainField("unevenSplit", v)
             )}
             {renderNumberField(
+              "main.noEndDateRetainerMonths",
               "No-end-date retainer months",
               pMain.noEndDateRetainerMonths ?? 18,
               (n) => updateMainField("noEndDateRetainerMonths", Math.max(1, Math.min(120, Math.trunc(n)))),
@@ -619,6 +646,7 @@ export default function NewClientDefaultsSection({
               (v) => updateMainField("hoursPerWorkday", Number(v) || 7.5)
             )}
             {renderNumberField(
+              "main.jobCostingPct",
               "Job costing %",
               Math.round((Number(pMain.jobCostingPct) || 0) * 10000) / 100,
               (n) => updateMainField("jobCostingPct", Math.max(0, Math.min(100, n)) / 100),
@@ -770,14 +798,14 @@ export default function NewClientDefaultsSection({
                     {renderSelect("Months to compare", pInv.monthsToCompare || "6", NEW_CLIENT_DEFAULTS_OPTIONS.monthsCompare, (v) => updateAutoSubField("invoices", "monthsToCompare", v))}
                     {renderSelect("Months for others", pInv.monthsForOthers || "6", NEW_CLIENT_DEFAULTS_OPTIONS.monthsCompare, (v) => updateAutoSubField("invoices", "monthsForOthers", v))}
                     {renderSelect("Handling method", pInv.handlingMethod || "Look for slot", NEW_CLIENT_DEFAULTS_OPTIONS.invoiceHandlingMethod, (v) => updateAutoSubField("invoices", "handlingMethod", v))}
-                    {renderNumberField("Month tolerance", pInv.monthTolerance ?? "0", (n) => updateAutoSubField("invoices", "monthTolerance", String(Math.max(0, Math.min(12, Math.trunc(n))))), { min: 0, max: 12, step: 1 })}
+                    {renderNumberField("invoices.monthTolerance", "Month tolerance", pInv.monthTolerance ?? "0", (n) => updateAutoSubField("invoices", "monthTolerance", String(Math.max(0, Math.min(12, Math.trunc(n))))), { min: 0, max: 12, step: 1 })}
                     {renderSelect("Include half / third matches?", pInv.includeHalfThird || "Yes", NEW_CLIENT_DEFAULTS_OPTIONS.yesNo, (v) => updateAutoSubField("invoices", "includeHalfThird", v))}
                     {renderSelect("Default project invoicing split", pInv.defaultProjectInvoiceDetails || "50-50", NEW_CLIENT_DEFAULTS_OPTIONS.defaultProjectSplit, (v) => updateAutoSubField("invoices", "defaultProjectInvoiceDetails", v))}
-                    {renderNumberField("Default retainer invoice day", pInv.defaultRetainerInvoiceDate ?? "28", (n) => updateAutoSubField("invoices", "defaultRetainerInvoiceDate", String(Math.max(1, Math.min(31, Math.trunc(n))))), { min: 1, max: 31, step: 1 })}
-                    {renderNumberField("Default days to pay", pInv.defaultDaysToPay ?? "30", (n) => updateAutoSubField("invoices", "defaultDaysToPay", String(Math.max(0, Math.min(365, Math.trunc(n))))), { min: 0, max: 365, step: 1 })}
+                    {renderNumberField("invoices.defaultRetainerInvoiceDate", "Default retainer invoice day", pInv.defaultRetainerInvoiceDate ?? "28", (n) => updateAutoSubField("invoices", "defaultRetainerInvoiceDate", String(Math.max(1, Math.min(31, Math.trunc(n))))), { min: 1, max: 31, step: 1 })}
+                    {renderNumberField("invoices.defaultDaysToPay", "Default days to pay", pInv.defaultDaysToPay ?? "30", (n) => updateAutoSubField("invoices", "defaultDaysToPay", String(Math.max(0, Math.min(365, Math.trunc(n))))), { min: 0, max: 365, step: 1 })}
                     {renderSelect("Update days to pay each month?", pInv.updateDaysToPayNewMonth || "Yes", NEW_CLIENT_DEFAULTS_OPTIONS.yesNo, (v) => updateAutoSubField("invoices", "updateDaysToPayNewMonth", v))}
                     {renderSelect("Create invoice rows for retainers?", pInv.createInvoiceRowsRetainers || "Yes", NEW_CLIENT_DEFAULTS_OPTIONS.yesNo, (v) => updateAutoSubField("invoices", "createInvoiceRowsRetainers", v))}
-                    {renderNumberField("Stale push days", pInv.stalePushDays ?? "7", (n) => updateAutoSubField("invoices", "stalePushDays", String(Math.max(0, Math.min(365, Math.trunc(n))))), { min: 0, max: 365, step: 1 })}
+                    {renderNumberField("invoices.stalePushDays", "Stale push days", pInv.stalePushDays ?? "7", (n) => updateAutoSubField("invoices", "stalePushDays", String(Math.max(0, Math.min(365, Math.trunc(n))))), { min: 0, max: 365, step: 1 })}
                     {renderSelect("Auto-match drafts", pInv.autoMatchDrafts || "No", NEW_CLIENT_DEFAULTS_OPTIONS.autoMatchDrafts, (v) => updateAutoSubField("invoices", "autoMatchDrafts", v))}
                   </div>
                   <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "700", color: "#475569", marginBottom: "8px" }}>
@@ -818,9 +846,9 @@ export default function NewClientDefaultsSection({
                     {renderSelect("Handling method", pExp.handlingMethod || "Look for slot", NEW_CLIENT_DEFAULTS_OPTIONS.expenseHandlingMethod, (v) => updateAutoSubField("expenses", "handlingMethod", v))}
                     {renderSelect("Default direct cost receiving", pExp.defaultDirectCostDetails || "50-50", NEW_CLIENT_DEFAULTS_OPTIONS.defaultProjectSplit, (v) => updateAutoSubField("expenses", "defaultDirectCostDetails", v))}
                     {renderSelect("Default direct cost VAT", pExp.defaultDirectCostVat || "Yes", NEW_CLIENT_DEFAULTS_OPTIONS.defaultDirectCostVat, (v) => updateAutoSubField("expenses", "defaultDirectCostVat", v))}
-                    {renderNumberField("Default retainer expense day", pExp.defaultRetainerExpenseDate ?? "28", (n) => updateAutoSubField("expenses", "defaultRetainerExpenseDate", String(Math.max(1, Math.min(31, Math.trunc(n))))), { min: 1, max: 31, step: 1 })}
-                    {renderNumberField("Month tolerance", pExp.monthTolerance ?? "0", (n) => updateAutoSubField("expenses", "monthTolerance", String(Math.max(0, Math.min(12, Math.trunc(n))))), { min: 0, max: 12, step: 1 })}
-                    {renderNumberField("Stale push days", pExp.stalePushDays ?? "7", (n) => updateAutoSubField("expenses", "stalePushDays", String(Math.max(0, Math.min(365, Math.trunc(n))))), { min: 0, max: 365, step: 1 })}
+                    {renderNumberField("expenses.defaultRetainerExpenseDate", "Default retainer expense day", pExp.defaultRetainerExpenseDate ?? "28", (n) => updateAutoSubField("expenses", "defaultRetainerExpenseDate", String(Math.max(1, Math.min(31, Math.trunc(n))))), { min: 1, max: 31, step: 1 })}
+                    {renderNumberField("expenses.monthTolerance", "Month tolerance", pExp.monthTolerance ?? "0", (n) => updateAutoSubField("expenses", "monthTolerance", String(Math.max(0, Math.min(12, Math.trunc(n))))), { min: 0, max: 12, step: 1 })}
+                    {renderNumberField("expenses.stalePushDays", "Stale push days", pExp.stalePushDays ?? "7", (n) => updateAutoSubField("expenses", "stalePushDays", String(Math.max(0, Math.min(365, Math.trunc(n))))), { min: 0, max: 365, step: 1 })}
                   </div>
                   <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "700", color: "#475569", marginBottom: "8px" }}>
                     Expense discrepancy rules

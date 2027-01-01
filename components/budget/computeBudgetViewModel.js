@@ -74,6 +74,18 @@ export function computeBudgetViewModel({
     const revPipe = getMonthVals(5);
     const revNb = getMonthVals(6);
     const grossRevTotal = revConf.map((v, i) => v + revPipe[i] + revNb[i]);
+    const isWave10Both = Boolean(
+      budgetData?.wave10DirectCostsActive &&
+        budgetData?.useDirectContractorCosts &&
+        budgetData?.useDirectPassthroughCosts
+    );
+    const activeContrShareRatio = (() => {
+      if (!isWave10Both || !activeAssumedDc?.enabled) return 0;
+      const cPct = Number(activeAssumedDc.contractorPctOfRevenue);
+      const pPct = Number(activeAssumedDc.passthroughPctOfRevenue);
+      const tot = (Number.isFinite(cPct) && cPct > 0 ? cPct : 0) + (Number.isFinite(pPct) && pPct > 0 ? pPct : 0);
+      return tot > 0 ? (Number.isFinite(cPct) && cPct > 0 ? cPct : 0) / tot : 0;
+    })();
     const dcConf = activeAssumedDc?.enabled
       ? revConf.map((v, i) => {
           const pct = resolveAssumedDirectCostPctForMonth(activeAssumedDc, i) || 0;
@@ -92,17 +104,23 @@ export function computeBudgetViewModel({
           return Math.round(Math.max(0, v) * pct * 100) / 100;
         })
       : getMonthVals(14);
-    const conf = isRevMode ? revConf : revConf.map((v, i) => v - dcConf[i]);
-    const pipe = isRevMode ? revPipe : revPipe.map((v, i) => v - dcPipe[i]);
-    const nb = isRevMode ? revNb : revNb.map((v, i) => v - dcNb[i]);
+    const rawDirCosts = dcConf.map((v, i) => v + (dcPipe[i] || 0) + (dcNb[i] || 0));
+    const contrDirCostsSplit = isWave10Both && activeAssumedDc?.enabled
+      ? rawDirCosts.map((v) => Math.round(v * activeContrShareRatio * 100) / 100)
+      : new Array(12).fill(0);
+    const ptDirCostsSplit = isWave10Both && activeAssumedDc?.enabled
+      ? rawDirCosts.map((v, i) => Math.round((v - contrDirCostsSplit[i]) * 100) / 100)
+      : rawDirCosts;
+    const ptRatio = isWave10Both && activeAssumedDc?.enabled ? (1 - activeContrShareRatio) : 1;
+    const conf = isRevMode ? revConf : revConf.map((v, i) => v - Math.round(dcConf[i] * ptRatio * 100) / 100);
+    const pipe = isRevMode ? revPipe : revPipe.map((v, i) => v - Math.round(dcPipe[i] * ptRatio * 100) / 100);
+    const nb = isRevMode ? revNb : revNb.map((v, i) => v - Math.round(dcNb[i] * ptRatio * 100) / 100);
     const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
 
     // 2. Direct / Pass-through Costs
-    const rawDirCosts =
-      dcConf.map((v, i) => v + (dcPipe[i] || 0) + (dcNb[i] || 0));
     const dirCosts =
       isRevMode && directCostsMode === "Pass-through"
-        ? rawDirCosts
+        ? (isWave10Both && activeAssumedDc?.enabled ? ptDirCostsSplit : rawDirCosts)
         : new Array(12).fill(0);
     const isContrDC = !isRevMode || directCostsMode !== "Pass-through";
 
@@ -237,9 +255,16 @@ export function computeBudgetViewModel({
           let fD15 = parseNum(matrix[14]?.[fcIdx]?.v);
           if (fAssumedDc?.enabled) {
             const p = resolveAssumedDirectCostPctForMonth(fAssumedDc, mIdx) || 0;
-            fD13 = Math.round(Math.max(0, fR5) * p * 100) / 100;
-            fD14 = Math.round(Math.max(0, fR6) * p * 100) / 100;
-            fD15 = Math.round(Math.max(0, fR7) * p * 100) / 100;
+            const fPtRatio = (() => {
+              if (!isWave10Both) return 1;
+              const fc = Number(fAssumedDc.contractorPctOfRevenue);
+              const fp = Number(fAssumedDc.passthroughPctOfRevenue);
+              const fTot = (Number.isFinite(fc) && fc > 0 ? fc : 0) + (Number.isFinite(fp) && fp > 0 ? fp : 0);
+              return fTot > 0 ? (Number.isFinite(fp) && fp > 0 ? fp : 0) / fTot : 1;
+            })();
+            fD13 = Math.round(Math.max(0, fR5) * p * fPtRatio * 100) / 100;
+            fD14 = Math.round(Math.max(0, fR6) * p * fPtRatio * 100) / 100;
+            fD15 = Math.round(Math.max(0, fR7) * p * fPtRatio * 100) / 100;
           }
           fR26 = (fR5 - fD13) + (fR6 - fD14) + (fR7 - fD15);
         }
@@ -738,7 +763,7 @@ export function computeBudgetViewModel({
           solved.r145 +
           solved.r259 +
           solved.r260 +
-          (v91Budget && isRevMode && isContrDC ? (rawDirCosts[m] || 0) : 0);
+          (v91Budget && isRevMode && isContrDC ? (rawDirCosts[m] || 0) : (isWave10Both && activeAssumedDc?.enabled ? (contrDirCostsSplit[m] || 0) : 0));
         expDelEffective[m] = 0;
         expNonDelEffective[m] = r41;
       } else {
@@ -747,7 +772,7 @@ export function computeBudgetViewModel({
           divDel[m] +
           solved.r144 +
           solved.r259 +
-          (isRevMode && isContrDC ? rawDirCosts[m] : 0);
+          (isRevMode && isContrDC ? rawDirCosts[m] : (isWave10Both && activeAssumedDc?.enabled ? (contrDirCostsSplit[m] || 0) : 0));
         staffNonDel[m] =
           salaryNonDel[m] +
           divNonDel[m] +

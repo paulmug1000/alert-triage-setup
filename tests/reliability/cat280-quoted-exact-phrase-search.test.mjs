@@ -236,11 +236,11 @@ test("Cat280.4: End-to-end Pulse & PMA helper integration with quoted exact phra
   assert.equal(searchPmaHelp('"').articles.length, 0);
   assert.equal(searchClientSettings('"').length, 0);
 
-  const exactHelp = searchPmaHelp('"cash flow"', { isAdmin: true });
+  const exactHelp = searchPmaHelp('"cashflow timing"', { isAdmin: true });
   const scatteredHelp = searchPmaHelp('"zzzz nonexistent phrase"', { isAdmin: true });
   assert.equal(scatteredHelp.articles.length, 0);
   assert.equal(scatteredHelp.settings.length, 0);
-  assert.ok(exactHelp.articles.length + exactHelp.settings.length >= 0);
+  assert.ok(exactHelp.articles.length + exactHelp.settings.length > 0);
 
   // Settings exact phrase enforces word boundaries ("bank accounts" matches; singular "bank account" does not)
   const unquotedSettings = searchClientSettings("bank account", { isAdmin: true });

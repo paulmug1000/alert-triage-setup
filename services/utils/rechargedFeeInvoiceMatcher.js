@@ -8,6 +8,7 @@
  * ============================================================================
  */
 
+import { isPlaceholderInvoice } from "../../utils/helpers.js";
 import { evaluateDraftMatchPolicy_ } from "../invoiceMatchingHelpers.js";
 import { shouldBlockRetainerPeriodLeapfrog } from "./retainerMatchingAndOriginalDateHelpers.js";
 
@@ -389,17 +390,22 @@ export function applyRechargedExpensesUpdateOnRepo_(
     return "";
   }
   const curJobRech = round2_(parseMoneyLocal_(job.recharged_expenses));
-    const totalCommittedRech = round2_(
+  const totalCommittedRech = round2_(
     (repo.getInvoicesForJob(job.id) || []).reduce((sum, ji) => {
-      const r = String(ji?.invoice_ref || "").trim().toUpperCase();
-      if (r.startsWith("PLACE-INV-")) return sum;
+      if (ji?.is_placeholder || isPlaceholderInvoice(ji?.invoice_ref, ji?.status)) return sum;
       const v = parseMoneyLocal_(ji?.of_which_recharged);
       return Math.abs(v) > 0.005 ? sum + v : sum;
     }, 0)
   );
   if (totalCommittedRech <= curJobRech + 0.01) return "";
   const hasRechFormula = Boolean(
-    String(job.field_formulas?.recharged_expenses || job.custom_formulas?.["17"] || "")
+    String(
+      job.field_formulas?.recharged_expenses ||
+        job.custom_formulas?.["17"] ||
+        job.custom_formulas?.["0:17"] ||
+        job.semantic_formulas?.recharged_expenses ||
+        ""
+    )
       .trim()
       .startsWith("=")
   );

@@ -24,7 +24,7 @@ import { getCurrencySymbol, parseMoney } from "../utils/formatMoney.js";
 import { parseInvoiceDateToYmd } from "../utils/portalInvoicesHelpers.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
-import { resolveAuthorizedApiTenant } from "./userPermissions.js";
+import { resolveAuthorizedApiTenant, isReadOnlySession } from "./userPermissions.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
@@ -528,6 +528,8 @@ export async function computeRetainerMoveInvoicePreviewDirect({
   possibleMatchVatAmount = 0,
   possibleMatchStatus = "",
   possibleMatchConfirmedRow = null,
+  possibleMatchJobUuid = null,
+  sourceJobUuid = null,
 } = {}) {
   const cleanSheetId = unwrapSheetId(clientSheetId) || "";
   const sbCtx = await resolveSupabaseSheetContext({
@@ -595,6 +597,7 @@ export async function computeRetainerMoveInvoicePreviewDirect({
     acctInvId: acctInv?.id || null,
     invoiceNo: canonicalRef,
     possibleMatchConfirmedRow,
+    sourceJobUuid: sourceJobUuid || possibleMatchJobUuid || null,
   });
 
   const difference = round2_(invoiceNetFee - targetPeriod.expectedPeriodAmount);
@@ -664,6 +667,7 @@ export async function applyRetainerMoveInvoiceDirect({
   invoiceSentDate = "",
   invoiceStatus = "Sent",
   overridePeriodRevenue = true,
+  possibleMatchJobUuid = null,
   sourceJobUuid = null,
   sourceInvoiceUuid = null,
   sourceConfirmedRow = null,
@@ -692,9 +696,10 @@ export async function applyRetainerMoveInvoiceDirect({
     return { handled: true, success: false, statusCode: 400, error: "Missing invoice reference." };
   }
 
+  const effSourceJobUuid = sourceJobUuid || possibleMatchJobUuid || null;
   const targetedBundle = await loadTargetedJobsBundleForMove_(supabase, sbCtx, {
     jobUuid,
-    sourceJobUuid,
+    sourceJobUuid: effSourceJobUuid,
     acctInvId: acctInv?.id || null,
     invoiceNo: canonicalRef,
     sourceConfirmedRow,
@@ -755,7 +760,7 @@ export async function applyRetainerMoveInvoiceDirect({
     acctInvId: acctInv?.id || null,
     invoiceNo: canonicalRef,
     possibleMatchConfirmedRow: sourceConfirmedRow,
-    sourceJobUuid,
+    sourceJobUuid: effSourceJobUuid,
     sourceInvoiceUuid,
   });
 
@@ -787,6 +792,7 @@ export async function applyRetainerMoveInvoiceDirect({
   const amountDiffers = Math.abs(effNetFee - targetPeriod.expectedPeriodAmount) > 0.01;
   let deletedSourceJob = false;
   let periodRevenueUpdated = false;
+  let effectiveDestJobId = targetJob.id;
 
   const applyPeriodRevenueOverrideIfNeeded_ = async () => {
     if (!Boolean(overridePeriodRevenue) || !amountDiffers) return;
@@ -799,9 +805,19 @@ export async function applyRetainerMoveInvoiceDirect({
         baseDC: varTag?.baseDC ?? parseMoney(targetJob.direct_costs),
         overrideRev: true,
       });
+      const nextRawScalars = targetJob.raw_scalars && typeof targetJob.raw_scalars === "object" ? { ...targetJob.raw_scalars } : {};
+      nextRawScalars["30"] = nextTag;
+      nextRawScalars["32"] = effNetFee;
+      const nextCustomFormulas = targetJob.custom_formulas && typeof targetJob.custom_formulas === "object" ? { ...targetJob.custom_formulas } : {};
+      if (!/^=/.test(String(effNetFee))) delete nextCustomFormulas["32"];
       const { error: varJobUpdErr } = await supabase
         .from("pulse_jobs")
-        .update({ revenue: effNetFee, uneven_split: nextTag })
+        .update({
+          revenue: effNetFee,
+          uneven_split: nextTag,
+          raw_scalars: nextRawScalars,
+          custom_formulas: nextCustomFormulas,
+        })
         .eq("id", targetJob.id)
         .eq("client_id", sbCtx.clientId);
       if (varJobUpdErr) {
@@ -826,6 +842,7 @@ export async function applyRetainerMoveInvoiceDirect({
         isSysAdmin,
         userEmail: sessionUser?.email || "",
       });
+      if (ovRes?.newJobUuid) effectiveDestJobId = ovRes.newJobUuid;
       periodRevenueUpdated = Boolean(ovRes?.success);
     }
   };
@@ -936,6 +953,7 @@ export async function applyRetainerMoveInvoiceDirect({
       const extraChildRows = effIsVar
         ? 0
         : Math.max(0, effRowOffset - Math.max(0, Number(targetJob.sheet_child_row_count) || 0));
+      let targetSlotIdx = 0;
       const reconcRes = await reconcileAndPersistJobSlotsDirect_({
         sbCtx,
         supabase,
@@ -946,14 +964,35 @@ export async function applyRetainerMoveInvoiceDirect({
         repackSlots: false,
         skipBridgeSync: true,
         skipCommit: true,
-        mutateProjectedGridFn: async ({ writeCell }) => {
+        mutateProjectedGridFn: async ({ writeCell, existingInvs }) => {
           const vRowIdx0 = 1 + effRowOffset;
-          writeCell(vRowIdx0, 41, effAmount);
-          writeCell(vRowIdx0, 42, canonicalRef);
-          if (effSentStr) writeCell(vRowIdx0, 43, effSentStr);
-          writeCell(vRowIdx0, 44, effDaysToPay);
-          writeCell(vRowIdx0, 45, effStatus);
-          if (Math.abs(effRecharged) > 0.005) writeCell(vRowIdx0, 46, effRecharged);
+          const invSlotBases = [41, 48, 55];
+          for (let s = 0; s < invSlotBases.length; s++) {
+            const occ = (existingInvs || []).find(
+              (i) => Number(i.row_offset) === effRowOffset && Number(i.slot_index) === s
+            );
+            if (
+              !occ ||
+              occ.is_placeholder ||
+              isPlaceholderInvoice(occ.invoice_ref, occ.status) ||
+              !String(occ.invoice_ref || "").trim()
+            ) {
+              targetSlotIdx = s;
+              break;
+            }
+          }
+          const baseCol = invSlotBases[targetSlotIdx];
+          writeCell(vRowIdx0, baseCol, effAmount);
+          writeCell(vRowIdx0, baseCol + 1, canonicalRef);
+          if (effSentStr) writeCell(vRowIdx0, baseCol + 2, effSentStr);
+          writeCell(vRowIdx0, baseCol + 3, effDaysToPay);
+          writeCell(vRowIdx0, baseCol + 4, effStatus);
+          if (Math.abs(effRecharged) > 0.005) {
+            writeCell(vRowIdx0, baseCol + 5, effRecharged);
+          } else {
+            writeCell(vRowIdx0, baseCol + 5, "");
+            writeCell(vRowIdx0, baseCol + 6, "");
+          }
           return {};
         },
       });
@@ -962,7 +1001,7 @@ export async function applyRetainerMoveInvoiceDirect({
       }
 
       const placedInv = (reconcRes.persistedInvs || []).find(
-        (i) => Number(i.row_offset) === effRowOffset && Number(i.slot_index) === 0
+        (i) => Number(i.row_offset) === effRowOffset && Number(i.slot_index) === targetSlotIdx
       );
       if (placedInv?.id) {
         const srcInv = srcHit?.sourceInv || null;
@@ -1006,7 +1045,7 @@ export async function applyRetainerMoveInvoiceDirect({
         }
         if (allLineIds.length > 0) {
           await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, targetJob.id, [
-            { rowOffset: effRowOffset, slotIndex: 0, invoiceRef: canonicalRef, accountingLineIds: allLineIds },
+            { rowOffset: effRowOffset, slotIndex: targetSlotIdx, invoiceRef: canonicalRef, accountingLineIds: allLineIds },
           ]).catch(() => {});
         }
         // Repoint child invoice FKs (0074 payment tranches & 0050 commission instalments) before source deletion
@@ -1058,7 +1097,7 @@ export async function applyRetainerMoveInvoiceDirect({
         ]) {
           const { error: rpErr } = await supabase
             .from(tbl)
-            .update({ [col]: targetJob.id })
+            .update({ [col]: effectiveDestJobId })
             .eq("client_id", sbCtx.clientId)
             .eq(col, srcHit.sourceJob.id);
           if (rpErr && !["42P01", "42703", "PGRST205", "PGRST204"].includes(String(rpErr.code || ""))) {
@@ -1070,7 +1109,7 @@ export async function applyRetainerMoveInvoiceDirect({
           clientId: sbCtx.clientId,
           fromJobId: srcHit.sourceJob.id,
           fromRetainerSeriesId: srcHit.sourceJob.retainer_series_id || null,
-          toJobId: targetJob.id,
+          toJobId: effectiveDestJobId,
           toRetainerSeriesId: targetJob.retainer_series_id || null,
           toTabType: "confirmed",
           clearRetainerSeriesIfAbsent: true,
@@ -1168,6 +1207,9 @@ export async function handleComputeRetainerMoveInvoicePreview(req, res) {
 }
 
 export async function handleApplyRetainerMoveInvoice(req, res, sheets, sessionUser) {
+  if (!sessionUser || isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Read-only session." });
+  }
   const isAdminUser = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   try {
     const body = req.body || {};

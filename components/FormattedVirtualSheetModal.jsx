@@ -764,7 +764,7 @@ export default function FormattedVirtualSheetModal({
           : false)
   );
 
-  useModalEscape(Boolean(isOpen && spec), onClose, {
+  useModalEscape(Boolean(isOpen && spec && isSysAdmin), onClose, {
     isSaving: Boolean(isMutating),
     hasUnsavedChanges: hasUnsavedCellEdit,
   });

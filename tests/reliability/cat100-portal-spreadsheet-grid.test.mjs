@@ -143,7 +143,7 @@ describe("Cat100: Portal spreadsheet grid helpers & UI contracts", () => {
     );
     assert.deepEqual(
       normalizeOutgoingGridValue("=100+200", { thousandsSeparator: ",", parseMoneyFn: parseMoney, allowFormula: false }),
-      { valid: true, numeric: 100200, isFormula: false, raw: "100200" }
+      { valid: false }
     );
     assert.deepEqual(
       normalizeOutgoingGridValue("abc", { thousandsSeparator: ",", parseMoneyFn: parseMoney }),

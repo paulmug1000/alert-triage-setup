@@ -529,6 +529,9 @@ export function MarkPipelineAlreadyConfirmedButton({
                 borderRadius: "12px",
                 padding: "22px 24px",
                 width: "min(92vw, 440px)",
+                maxHeight: "min(90dvh, 100%)",
+                overflowY: "auto",
+                WebkitOverflowScrolling: "touch",
                 boxShadow: "0 20px 60px rgba(15, 23, 42, 0.3)",
                 border: "1px solid #e2e8f0",
               }}

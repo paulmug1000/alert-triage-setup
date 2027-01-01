@@ -229,23 +229,30 @@ export function buildClientTargetsViewPayload({
   const fyMonthYms = [];
   const fyStartYms = [];
   const row0 = Array.isArray(matrix?.[0]) ? matrix[0] : [];
-  // bridge-36m-only: 3-FY Google Sheet Bridge matrix column starts (G/V/AK)
+  // bridge-36m-only: 3-FY Google Sheet Bridge matrix column starts (G/V/AK); extends to >3 FYs via fyConfigs/horizon
   const fyStartCols = [6, 21, 36];
-  for (let f = 0; f < 3; f++) {
+  const fyCount = Math.max(3, Array.isArray(fyConfigs) ? fyConfigs.length : 0);
+  for (let f = 0; f < fyCount; f++) {
     const cfg = fyConfigs?.[f];
+    const hasBridgeCol = f < 3;
     const mCols = Array.isArray(cfg?.months) && cfg.months.length === 12
       ? cfg.months
-      : Array.from({ length: 12 }, (_, i) => {
-          const cIdx = fyStartCols[f] + i;
-          const lbl = row0[cIdx]?.v || "";
-          return { colIdx: cIdx, parsed: parseBudgetMonthHeader(lbl) };
-        });
+      : hasBridgeCol
+        ? Array.from({ length: 12 }, (_, i) => {
+            const cIdx = fyStartCols[f] + i;
+            const lbl = row0[cIdx]?.v || "";
+            return { colIdx: cIdx, parsed: parseBudgetMonthHeader(lbl) };
+          })
+        : [];
     let fyStart = "";
     for (let m = 0; m < 12; m++) {
       const mObj = mCols[m];
       let ym = String(mObj?.parsed?.isoMonth || mObj?.isoMonth || "").trim();
-      if (!ISO_YM_RE.test(ym)) {
+      if (!ISO_YM_RE.test(ym) && hasBridgeCol) {
         ym = headerValToIsoYm_(row0[fyStartCols[f] + m]?.v) || "";
+      }
+      if (!ISO_YM_RE.test(ym) && f >= 3 && ISO_YM_RE.test(fyStartYms[0] || "")) {
+        ym = addMonthsToIsoYm_(fyStartYms[0], f * 12 + m);
       }
       if (m === 0 && ISO_YM_RE.test(ym)) fyStart = ym;
       fyMonthYms.push(ym);

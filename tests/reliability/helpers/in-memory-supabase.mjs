@@ -375,13 +375,15 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
   const maxRows = Number.isFinite(options.maxRows) ? options.maxRows : DEFAULT_MAX_ROWS;
   const strictSchema = Boolean(options.strictSchema);
   const strictConstraints = options.strictConstraints !== false;
+  const strictSeedSchema = Boolean(options.strictSeedSchema);
   const allowUnmigratedRpc = Boolean(options.allowUnmigratedRpc);
-  const schemaObj = strictSchema || strictConstraints ? getMigrationSchema() : null;
-  const schemaTables = strictSchema && schemaObj ? schemaObj.tables : null;
+  const schemaObj = strictSchema || strictConstraints || strictSeedSchema ? getMigrationSchema() : null;
+  const schemaTables = (strictSchema || strictSeedSchema) && schemaObj ? schemaObj.tables : null;
   const schemaColumnTypes = schemaObj ? schemaObj.columnTypes : null;
   const schemaFunctions = strictSchema && schemaObj ? schemaObj.functions : null;
-  const schemaEnumChecks = strictConstraints && schemaObj ? schemaObj.enumChecks : null;
+  const schemaEnumChecks = (strictConstraints || strictSeedSchema) && schemaObj ? schemaObj.enumChecks : null;
   const schemaPartialUnique = strictConstraints && schemaObj ? schemaObj.partialUniqueIndexes : null;
+  const schemaFullUnique = strictConstraints && schemaObj ? schemaObj.fullUniqueTuples : null;
   const tables = new Map();
   const conflictIndexes = new Map();
   const scopeBuckets = new Map();
@@ -391,13 +393,44 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
   const rpcHandlers = new Map(Object.entries(options.rpcHandlers || {}));
   const rpcHandlerOpts = new Map();
 
+  function validateSeedRows(tableName, rows) {
+    if (!strictSeedSchema || !Array.isArray(rows) || rows.length === 0) return;
+    const tblLower = String(tableName || "").toLowerCase();
+    const allowedCols = strictSchema && strictConstraints && schemaTables ? schemaTables.get(tblLower) : null;
+    const enumMap = strictConstraints && schemaEnumChecks ? schemaEnumChecks.get(tblLower) : null;
+    if (!allowedCols && !enumMap) return;
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      if (allowedCols) {
+        for (const k of Object.keys(row)) {
+          const clean = String(k).trim().toLowerCase();
+          if (clean && !allowedCols.has(clean)) {
+            throw new Error(`column ${tableName}.${clean} does not exist (strictSchema seed)`);
+          }
+        }
+      }
+      if (enumMap) {
+        for (const [colLower, allowedVals] of enumMap.entries()) {
+          if (Object.prototype.hasOwnProperty.call(row, colLower)) {
+            const ev = row[colLower];
+            if (ev !== null && ev !== undefined && !allowedVals.has(String(ev))) {
+              throw new Error(`new row for relation "${tableName}" violates check constraint on "${colLower}" (23514)`);
+            }
+          }
+        }
+      }
+    }
+  }
+
   function invalidateTableIndexes(tableName) {
     conflictIndexes.delete(tableName);
     scopeBuckets.delete(tableName);
   }
 
   for (const [tableName, rows] of Object.entries(seedTables || {})) {
-    tables.set(tableName, Array.isArray(rows) ? rows.map((r) => clone(r)) : []);
+    const arr = Array.isArray(rows) ? rows.map((r) => clone(r)) : [];
+    validateSeedRows(tableName, arr);
+    tables.set(tableName, arr);
   }
 
   if (options.storage && typeof options.storage === "object") {
@@ -566,48 +599,6 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             }
           }
         }
-        if (
-          (state.op === "insert" || state.op === "upsert") &&
-          Array.isArray(state.payload) &&
-          state.payload.length > 1
-        ) {
-          const mutOpts = state.op === "upsert" ? state.upsertOpts : state.insertOpts;
-          if (mutOpts?.defaultToNull !== false) {
-            const colTypesMap = schemaColumnTypes?.get(String(state.table || "").toLowerCase()) || null;
-            const unionKeys = new Set();
-            for (const item of state.payload) {
-              if (!item || typeof item !== "object") continue;
-              for (const k of Object.keys(item)) {
-                if (item[k] !== undefined) unionKeys.add(k);
-              }
-            }
-            for (const key of unionKeys) {
-              const keyLower = String(key).trim().toLowerCase();
-              const isNotNull =
-                keyLower === "id" ||
-                (colTypesMap ? colTypesMap.get(keyLower)?.nullable === false : false);
-              if (!isNotNull) continue;
-              const missing = state.payload.some(
-                (x) =>
-                  !x ||
-                  typeof x !== "object" ||
-                  !Object.prototype.hasOwnProperty.call(x, key) ||
-                  x[key] === undefined
-              );
-              if (missing) {
-                return {
-                  data: null,
-                  error: {
-                    message: `null value in column "${key}" of relation "${state.table}" violates not-null constraint`,
-                    code: "23502",
-                  },
-                  count: null,
-                  status: 400,
-                };
-              }
-            }
-          }
-        }
       }
 
       if (strictConstraints && (state.op === "insert" || state.op === "update" || state.op === "upsert") && state.payload && typeof state.payload === "object") {
@@ -618,16 +609,24 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
 
         if (state.op === "upsert") {
           const conflictCols = normalizeConflictCols(state.upsertOpts?.onConflict);
-          if (conflictCols.length > 0 && schemaPartialUnique?.get(tblLower)?.has(conflictCols.map((c) => c.toLowerCase()).join(","))) {
-            return {
-              data: null,
-              error: {
-                message: "there is no unique or exclusion constraint matching the ON CONFLICT specification",
-                code: "42P10",
-              },
-              count: null,
-              status: 400,
-            };
+          if (conflictCols.length > 0) {
+            const rawTuple = conflictCols.map((c) => c.toLowerCase()).join(",");
+            const sortedTuple = [...conflictCols].map((c) => c.toLowerCase()).sort().join(",");
+            const isPartial = Boolean(schemaPartialUnique?.get(tblLower)?.has(rawTuple));
+            const hasFullSet = Boolean(schemaFullUnique && schemaFullUnique.size > 0);
+            const tableFullSet = schemaFullUnique?.get(tblLower) || null;
+            const isValidFull = !hasFullSet || Boolean(tableFullSet?.has(sortedTuple));
+            if (isPartial || !isValidFull) {
+              return {
+                data: null,
+                error: {
+                  message: "there is no unique or exclusion constraint matching the ON CONFLICT specification",
+                  code: "42P10",
+                },
+                count: null,
+                status: 400,
+              };
+            }
           }
         }
 
@@ -892,6 +891,28 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
 
       if (state.op === "insert") {
         const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+        const tblLower = String(state.table || "").toLowerCase();
+        const colTypesMap = strictConstraints ? schemaColumnTypes?.get(tblLower) || null : null;
+        if (strictConstraints && colTypesMap) {
+          for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            if (!item || typeof item !== "object") continue;
+            for (const [colName, meta] of colTypesMap.entries()) {
+              if (colName === "id" || meta.nullable !== false || meta.hasDefault) continue;
+              if (!Object.prototype.hasOwnProperty.call(item, colName) || item[colName] === undefined) {
+                return {
+                  data: null,
+                  error: {
+                    message: `null value in column "${colName}" of relation "${state.table}" violates not-null constraint`,
+                    code: "23502",
+                  },
+                  count: null,
+                  status: 400,
+                };
+              }
+            }
+          }
+        }
         const unionKeys =
           items.length > 1 && state.insertOpts?.defaultToNull !== false
             ? new Set(items.flatMap((it) => (it && typeof it === "object" ? Object.keys(it).filter((k) => it[k] !== undefined) : [])))
@@ -917,9 +938,12 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
 
       if (state.op === "upsert") {
         const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+        const tblLower = String(state.table || "").toLowerCase();
+        const colTypesMap = strictConstraints ? schemaColumnTypes?.get(tblLower) || null : null;
         const conflictCols = normalizeConflictCols(state.upsertOpts?.onConflict);
         const effectiveConflictCols = conflictCols.length > 0 ? conflictCols : ["id"];
-        if (!state.upsertOpts?.ignoreDuplicates) {
+        const ignoreDuplicates = Boolean(state.upsertOpts?.ignoreDuplicates);
+        if (!ignoreDuplicates) {
           const seenConflictKeys = new Set();
           for (let i = 0; i < items.length; i++) {
             const item = items[i];
@@ -960,14 +984,15 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           for (let ri = 0; ri < rows.length; ri++) {
             const r = rows[ri];
             if (!r) continue;
-            let allDef = true;
+            let allNonNull = true;
             for (let ci = 0; ci < effectiveConflictCols.length; ci++) {
-              if (r[effectiveConflictCols[ci]] === undefined) {
-                allDef = false;
+              const v = r[effectiveConflictCols[ci]];
+              if (v === undefined || v === null) {
+                allNonNull = false;
                 break;
               }
             }
-            if (allDef) m.set(buildConflictTupleKey(r, effectiveConflictCols), ri);
+            if (allNonNull) m.set(buildConflictTupleKey(r, effectiveConflictCols), ri);
           }
           tblIdx.bySpec.set(specKey, m);
           return m;
@@ -993,12 +1018,13 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           if (conflictCols.length > 0) {
             hasConflictLookup = true;
             for (let ci = 0; ci < conflictCols.length; ci++) {
-              if (incoming[conflictCols[ci]] === undefined) {
+              const cv = incoming[conflictCols[ci]];
+              if (cv === undefined || cv === null) {
                 hasConflictLookup = false;
                 break;
               }
             }
-          } else if (incoming.id !== undefined) {
+          } else if (incoming.id !== undefined && incoming.id !== null) {
             hasConflictLookup = true;
           }
 
@@ -1026,15 +1052,33 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           }
 
           if (existingIdx !== -1) {
-            rows[existingIdx] = { ...rows[existingIdx], ...incoming };
-            upserted.push(rows[existingIdx]);
+            if (!ignoreDuplicates) {
+              rows[existingIdx] = { ...rows[existingIdx], ...incoming };
+              upserted.push(rows[existingIdx]);
+            }
           } else {
+            if (strictConstraints && colTypesMap) {
+              for (const [colName, meta] of colTypesMap.entries()) {
+                if (colName === "id" || meta.nullable !== false || meta.hasDefault) continue;
+                if (!Object.prototype.hasOwnProperty.call(incoming, colName) || incoming[colName] === undefined) {
+                  return {
+                    data: null,
+                    error: {
+                      message: `null value in column "${colName}" of relation "${state.table}" violates not-null constraint`,
+                      code: "23502",
+                    },
+                    count: null,
+                    status: 400,
+                  };
+                }
+              }
+            }
             if (incoming.id === undefined) incoming.id = crypto.randomUUID();
             const nextIdx = rows.length;
             rows.push(incoming);
             if (conflictKey !== null) {
               indexMap.set(conflictKey, nextIdx);
-            } else if (conflictCols.length === 0 && incoming.id !== undefined) {
+            } else if (conflictCols.length === 0 && incoming.id !== undefined && incoming.id !== null) {
               indexMap.set(buildConflictTupleKey(incoming, effectiveConflictCols), nextIdx);
             }
             upserted.push(incoming);
@@ -1357,6 +1401,216 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       if (rpcHandlers.has(fnName)) {
         return await rpcHandlers.get(fnName)(args, client);
       }
+      if (String(fnName || "").trim().replace(/^public\./i, "").toLowerCase() === "allocate_supplier_bill_tx") {
+        const p = args && typeof args === "object" ? args : {};
+        const clientId = p.p_client_id;
+        const billId = p.p_accounting_direct_cost_id;
+        if (!clientId || !billId) {
+          return { data: null, error: { message: "p_client_id and p_accounting_direct_cost_id are required", code: "P0001" } };
+        }
+        const billExists = ensureTable("accounting_direct_costs").some((r) => r.id === billId && r.client_id === clientId);
+        if (!billExists) {
+          return { data: null, error: { message: `Supplier bill ${billId} not found for client ${clientId}`, code: "P0001" } };
+        }
+        const parseNullableUuid = (v, label) => {
+          const s = v === null || v === undefined ? "" : String(v).trim();
+          if (!s) return null;
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) {
+            throw Object.assign(new Error(`invalid input syntax for type uuid: "${s}" (${label})`), { code: "22P02" });
+          }
+          return s;
+        };
+        const parseNullableNum = (v, label) => {
+          const s = v === null || v === undefined ? "" : String(v).trim();
+          if (!s) return null;
+          const n = Number(s);
+          if (!Number.isFinite(n)) {
+            throw Object.assign(new Error(`invalid input syntax for type numeric: "${s}" (${label})`), { code: "22P02" });
+          }
+          return n;
+        };
+        try {
+          const jobExpRows = ensureTable("pulse_job_expenses");
+          const contrRows = ensureTable("pulse_contractor_entries");
+          const allocRows = ensureTable("pulse_direct_cost_allocations");
+          const jobsRows = ensureTable("pulse_jobs");
+          const outgRows = ensureTable("pulse_outgoing_items");
+          const delExpIds = new Set(Array.isArray(p.p_del_job_exp_ids) ? p.p_del_job_exp_ids : []);
+          const delContrIds = new Set(Array.isArray(p.p_del_contr_ids) ? p.p_del_contr_ids : []);
+          if (delExpIds.size > 0) {
+            tables.set("pulse_job_expenses", jobExpRows.filter((r) => !(r.client_id === clientId && delExpIds.has(r.id))));
+            invalidateTableIndexes("pulse_job_expenses");
+          }
+          if (delContrIds.size > 0) {
+            tables.set("pulse_contractor_entries", contrRows.filter((r) => !(r.client_id === clientId && delContrIds.has(r.id))));
+            invalidateTableIndexes("pulse_contractor_entries");
+          }
+          if (p.p_clear_prev_allocs) {
+            tables.set("pulse_direct_cost_allocations", allocRows.filter((r) => !(r.client_id === clientId && r.accounting_direct_cost_id === billId)));
+            invalidateTableIndexes("pulse_direct_cost_allocations");
+          }
+          const curAllocRows = ensureTable("pulse_direct_cost_allocations");
+          const incomingAllocs = Array.isArray(p.p_allocations) ? p.p_allocations : [];
+          if (p.p_max_abs_net_gbp !== null && p.p_max_abs_net_gbp !== undefined && Number(p.p_max_abs_net_gbp) >= 0) {
+            const existSum = curAllocRows
+              .filter((r) => r.client_id === clientId && r.accounting_direct_cost_id === billId)
+              .reduce((acc, r) => acc + Math.abs(Number(r.net_amount) || 0), 0);
+            const newSum = incomingAllocs.reduce(
+              (acc, elem) => acc + Math.abs(parseNullableNum(elem?.net_amount, "net_amount") ?? 0),
+              0
+            );
+            if (existSum + newSum > Number(p.p_max_abs_net_gbp) + 0.05) {
+              return { data: null, error: { message: `Total supplier bill allocation (${existSum + newSum}) exceeds bill net GBP (${p.p_max_abs_net_gbp})`, code: "P0001" } };
+            }
+          }
+          const nowIso = new Date().toISOString();
+          const expIds = [];
+          const targetExpRows = ensureTable("pulse_job_expenses");
+          for (const rec of Array.isArray(p.p_job_expenses) ? p.p_job_expenses : []) {
+            const id = rec?.id || crypto.randomUUID();
+            targetExpRows.push({
+              ...clone(rec),
+              id,
+              client_id: clientId,
+              client_name: rec?.client_name ?? "",
+              accounting_direct_cost_id: billId,
+              row_offset: rec?.row_offset ?? 0,
+              slot_index: rec?.slot_index ?? 0,
+              slot_order: rec?.slot_order ?? 0,
+              description: rec?.description ?? "",
+              amount: rec?.amount ?? 0,
+              vat_applicable: rec?.vat_applicable ?? "",
+              received_date: rec?.received_date ?? "",
+              original_received_date: rec?.original_received_date ?? "",
+              status: rec?.status ?? "",
+              external_app_id: rec?.external_app_id ?? "",
+              is_placeholder: Boolean(rec?.is_placeholder),
+              cost_category: rec?.cost_category === "passthrough" ? "passthrough" : "contractor",
+              terms_due_date: rec?.terms_due_date ?? "",
+              override_payment_date: rec?.override_payment_date ?? "",
+              override_note: rec?.override_note ?? "",
+              override_status: rec?.override_status ?? "",
+              override_set_by: rec?.override_set_by ?? "",
+              payment_date_source: rec?.payment_date_source ?? "",
+              field_notes: rec?.field_notes && typeof rec.field_notes === "object" ? clone(rec.field_notes) : {},
+              raw_cells: Array.isArray(rec?.raw_cells) ? clone(rec.raw_cells) : [],
+              accounting_line_ids: Array.isArray(rec?.accounting_line_ids) ? clone(rec.accounting_line_ids) : [],
+              updated_at: nowIso,
+            });
+            expIds.push(id);
+          }
+          if (expIds.length > 0) invalidateTableIndexes("pulse_job_expenses");
+          const ceIds = [];
+          const targetContrRows = ensureTable("pulse_contractor_entries");
+          for (const rec of Array.isArray(p.p_contractor_entries) ? p.p_contractor_entries : []) {
+            const id = rec?.id || crypto.randomUUID();
+            targetContrRows.push({
+              ...clone(rec),
+              id,
+              client_id: clientId,
+              client_name: rec?.client_name ?? "",
+              accounting_direct_cost_id: billId,
+              entry_type: rec?.entry_type ?? "bill",
+              period_ym: rec?.period_ym ?? "",
+              block_order: rec?.block_order ?? 0,
+              external_app_id: rec?.external_app_id ?? "",
+              amount: rec?.amount ?? 0,
+              status: rec?.status ?? "",
+              received_date: rec?.received_date ?? "",
+              payment_date: rec?.payment_date ?? "",
+              description: rec?.description ?? "",
+              is_placeholder: Boolean(rec?.is_placeholder),
+              terms_due_date: rec?.terms_due_date ?? "",
+              override_payment_date: rec?.override_payment_date ?? "",
+              override_note: rec?.override_note ?? "",
+              override_status: rec?.override_status ?? "",
+              override_set_by: rec?.override_set_by ?? "",
+              payment_date_source: rec?.payment_date_source ?? "",
+              raw_block: rec?.raw_block ?? "",
+              accounting_line_ids: Array.isArray(rec?.accounting_line_ids) ? clone(rec.accounting_line_ids) : [],
+              updated_at: nowIso,
+            });
+            ceIds.push(id);
+          }
+          if (ceIds.length > 0) invalidateTableIndexes("pulse_contractor_entries");
+          for (const vElem of Array.isArray(p.p_job_budget_patches) ? p.p_job_budget_patches : []) {
+            const jId = parseNullableUuid(vElem?.id, "p_job_budget_patches.id");
+            if (!jId) continue;
+            const job = jobsRows.find((r) => r.client_id === clientId && r.id === jId);
+            if (!job) continue;
+            if (Object.prototype.hasOwnProperty.call(vElem, "direct_costs")) {
+              job.direct_costs = parseNullableNum(vElem.direct_costs, "direct_costs") ?? 0;
+            }
+            if (Object.prototype.hasOwnProperty.call(vElem, "jc_contractor_costs")) {
+              job.jc_contractor_costs = parseNullableNum(vElem.jc_contractor_costs, "jc_contractor_costs");
+            }
+            if (Object.prototype.hasOwnProperty.call(vElem, "jc_external_costs")) {
+              job.jc_external_costs = parseNullableNum(vElem.jc_external_costs, "jc_external_costs");
+            }
+            job.updated_at = nowIso;
+          }
+          for (const vElem of Array.isArray(p.p_overhead_patches) ? p.p_overhead_patches : []) {
+            if (!vElem?.monthly_ym_amounts || typeof vElem.monthly_ym_amounts !== "object" || Array.isArray(vElem.monthly_ym_amounts)) continue;
+            const oId = parseNullableUuid(vElem?.id, "p_overhead_patches.id");
+            if (!oId) continue;
+            const outg = outgRows.find((r) => r.client_id === clientId && r.id === oId);
+            if (!outg) continue;
+            outg.monthly_ym_amounts = {
+              ...(outg.monthly_ym_amounts && typeof outg.monthly_ym_amounts === "object" ? outg.monthly_ym_amounts : {}),
+              ...clone(vElem.monthly_ym_amounts),
+            };
+            outg.updated_at = nowIso;
+          }
+          for (const vElem of Array.isArray(p.p_touched_contractor_months) ? p.p_touched_contractor_months : []) {
+            const outgId = parseNullableUuid(vElem?.outgoing_item_id, "outgoing_item_id");
+            const ym = String(vElem?.period_ym ?? "");
+            if (!outgId || !ym) continue;
+            const sum = Math.round(
+              ensureTable("pulse_contractor_entries")
+                .filter((r) => r.client_id === clientId && r.outgoing_item_id === outgId && r.period_ym === ym && r.entry_type !== "note")
+                .reduce((acc, r) => acc + (Number(r.amount) || 0), 0) * 100
+            ) / 100;
+            const outg = outgRows.find((r) => r.client_id === clientId && r.id === outgId);
+            if (outg) {
+              outg.monthly_ym_amounts = {
+                ...(outg.monthly_ym_amounts && typeof outg.monthly_ym_amounts === "object" ? outg.monthly_ym_amounts : {}),
+                [ym]: sum,
+              };
+              outg.updated_at = nowIso;
+            }
+          }
+          const allocIds = [];
+          for (const rec of incomingAllocs) {
+            const id = rec?.id || crypto.randomUUID();
+            curAllocRows.push({
+              ...clone(rec),
+              id,
+              client_id: clientId,
+              client_name: rec?.client_name ?? "",
+              accounting_direct_cost_id: billId,
+              external_app_id: rec?.external_app_id ?? "",
+              accounting_line_ids: Array.isArray(rec?.accounting_line_ids) ? clone(rec.accounting_line_ids) : [],
+              period_ym: rec?.period_ym ?? "",
+              net_amount: rec?.net_amount ?? 0,
+              vat_amount: rec?.vat_amount ?? 0,
+              gross_amount: rec?.gross_amount ?? 0,
+              vat_applicable: rec?.vat_applicable ?? "Yes",
+              description: rec?.description ?? "",
+              notes: rec?.notes ?? "",
+              created_by: rec?.created_by ?? "",
+              updated_at: nowIso,
+            });
+            allocIds.push(id);
+          }
+          if (allocIds.length > 0) invalidateTableIndexes("pulse_direct_cost_allocations");
+          return {
+            data: { ok: true, job_expense_ids: expIds, contractor_entry_ids: ceIds, allocation_ids: allocIds },
+            error: null,
+          };
+        } catch (rpcErr) {
+          return { data: null, error: { message: rpcErr.message, code: rpcErr.code || "P0001" } };
+        }
+      }
       return {
         data: null,
         error: { message: `Could not find the function public.${fnName} in the schema cache`, code: "PGRST202" },
@@ -1425,7 +1679,9 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       return ensureTable(tableName).map((r) => clone(r));
     },
     __setRows(tableName, rows) {
-      tables.set(tableName, Array.isArray(rows) ? rows.map((r) => clone(r)) : []);
+      const arr = Array.isArray(rows) ? rows.map((r) => clone(r)) : [];
+      validateSeedRows(tableName, arr);
+      tables.set(tableName, arr);
       invalidateTableIndexes(tableName);
     },
     __registerRpc(fnName, handler, handlerOpts = {}) {

@@ -12,7 +12,7 @@
  *   - `Confirmed` / `Pipeline`:
  *       Col K (idx 10): Direct contractor costs
  *       Col M (idx 12): Retired (`""`, always hidden)
- *       Col N (idx 13): Equiv. contractor costs (`=IF(OR(AG{r}="",KeyInfo!$D$12=0),"",MAX(0,AG{r}-N(Q{r}))*KeyInfo!$D$12)`)
+ *       Col N (idx 13): Equiv. contractor costs (`=IF(OR(AG{r}="",KeyInfo!$D$12=0),"",MAX(0,AG{r}-MAX(0,N(Q{r})))*KeyInfo!$D$12)`)
  *       Col O (idx 14): Contractor costs check (`=IF(AND(N{r}="",K{r}=""),"",N(N{r})-N(K{r}))`)
  *       Col Q (idx 16): Direct pass-through costs
  *       Col AG (idx 32): Revenue
@@ -44,10 +44,10 @@ export function isWave10GrossEquivColNFormula(formulaStr) {
 export function buildWave10JobRowFormulas(row1) {
   const r = Math.max(2, Math.trunc(Number(row1) || 2));
   return {
-    equivContractorFormula: `=IF(OR(AG${r}="",KeyInfo!$D$12=0),"",MAX(0,AG${r}-N(Q${r}))*KeyInfo!$D$12)`,
+    equivContractorFormula: `=IF(OR(AG${r}="",KeyInfo!$D$12=0),"",MAX(0,AG${r}-MAX(0,N(Q${r})))*KeyInfo!$D$12)`,
     contractorCheckFormula: `=IF(AND(N${r}="",K${r}=""),"",N(N${r})-N(K${r}))`,
     totalDirectCostsFormula: `=IF(N(K${r})+N(Q${r})=0,"",N(K${r})+N(Q${r}))`,
-    autoContractorFormula: `=IF(AG${r}="","",MAX(0,AG${r}-N(Q${r}))*KeyInfo!$D$12)`,
+    autoContractorFormula: `=IF(AG${r}="","",MAX(0,AG${r}-MAX(0,N(Q${r})))*KeyInfo!$D$12)`,
   };
 }
 
@@ -139,7 +139,7 @@ export function buildWave10CalcsContractorRollupFormula(_sourceFormula, { row1 =
   if (isPipeline) {
     return `=IF(OR(B${r}="",C${r}=""),"",LET(m_start,B${r},m_end,C${r},sp,LOWER(SUBSTITUTE(TRIM(KeyInfo!$D$15)," ","")),is_day,OR(sp="evenbyday",sp="evenbydayflatmonths"),ret_k,SUMPRODUCT((PipeCalcs!$AJ$2:$AJ$1000="Retainer")*(LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes")*(PipeCalcs!$ER$2:$ER$1000>=m_start)*(PipeCalcs!$EQ$2:$EQ$1000<=m_end)*N(PipeCalcs!$K$2:$K$1000)*N(PipeCalcs!$AN$2:$AN$1000)),std_k,SUM(ARRAYFORMULA(IFERROR(LET(not_spl,(PipeCalcs!$IT$2:$IT$1000<>TRUE)+(KeyInfo!$D$16<>"Yes")>0,ok,(PipeCalcs!$AJ$2:$AJ$1000<>"Retainer")*(PipeCalcs!$AJ$2:$AJ$1000<>"")*not_spl*(LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes")*(PipeCalcs!$ER$2:$ER$1000>=m_start)*(PipeCalcs!$EQ$2:$EQ$1000<=m_end),k_col,IF(ISNUMBER(PipeCalcs!$K$2:$K$1000),PipeCalcs!$K$2:$K$1000,0),prob,IF(ISNUMBER(PipeCalcs!$AN$2:$AN$1000),PipeCalcs!$AN$2:$AN$1000,0),m_cnt,IF(ISNUMBER(PipeCalcs!$IX$2:$IX$1000)*(PipeCalcs!$IX$2:$IX$1000>0),PipeCalcs!$IX$2:$IX$1000,1),jd_n,IF(ISNUMBER(PipeCalcs!$JD$2:$JD$1000),PipeCalcs!$JD$2:$JD$1000,40000),je_n,IF(ISNUMBER(PipeCalcs!$JE$2:$JE$1000),PipeCalcs!$JE$2:$JE$1000,40000),iu_n,IF(ISNUMBER(PipeCalcs!$IU$2:$IU$1000)*(PipeCalcs!$IU$2:$IU$1000>0),PipeCalcs!$IU$2:$IU$1000,1),ja_n,IF(ISNUMBER(PipeCalcs!$JA$2:$JA$1000)*(PipeCalcs!$JA$2:$JA$1000>0),PipeCalcs!$JA$2:$JA$1000,1),same_m,(PipeCalcs!$JF$2:$JF$1000=PipeCalcs!$JG$2:$JG$1000),sm_days,DAY(EOMONTH(jd_n,0)),em_days,DAY(EOMONTH(je_n,0)),ov_d,IF(same_m,je_n-jd_n+1,IF(PipeCalcs!$JF$2:$JF$1000=m_start,sm_days-DAY(jd_n)+1,IF(PipeCalcs!$JG$2:$JG$1000=m_start,DAY(je_n),m_end-m_start+1))),frac,IF(is_day,IF(same_m,1,IF(sp="evenbyday",ov_d/iu_n,IF(PipeCalcs!$JF$2:$JF$1000=m_start,(ov_d/sm_days)/ja_n,IF(PipeCalcs!$JG$2:$JG$1000=m_start,(ov_d/em_days)/ja_n,1/ja_n)))),1/m_cnt),ok*k_col*frac*prob),0))),split_k,IF(KeyInfo!$D$16<>"Yes",0,SUM(ARRAYFORMULA(IFERROR(LET(split_str,FILTER(PipeCalcs!$AE$2:$AE$1000,PipeCalcs!$AJ$2:$AJ$1000<>"Retainer",PipeCalcs!$IT$2:$IT$1000=TRUE,LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes",PipeCalcs!$ER$2:$ER$1000>=m_start,PipeCalcs!$EQ$2:$EQ$1000<=m_end),tot_rev,FILTER(PipeCalcs!$AG$2:$AG$1000,PipeCalcs!$AJ$2:$AJ$1000<>"Retainer",PipeCalcs!$IT$2:$IT$1000=TRUE,LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes",PipeCalcs!$ER$2:$ER$1000>=m_start,PipeCalcs!$EQ$2:$EQ$1000<=m_end),k_amt,FILTER(PipeCalcs!$K$2:$K$1000,PipeCalcs!$AJ$2:$AJ$1000<>"Retainer",PipeCalcs!$IT$2:$IT$1000=TRUE,LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes",PipeCalcs!$ER$2:$ER$1000>=m_start,PipeCalcs!$EQ$2:$EQ$1000<=m_end),prob,FILTER(PipeCalcs!$AN$2:$AN$1000,PipeCalcs!$AJ$2:$AJ$1000<>"Retainer",PipeCalcs!$IT$2:$IT$1000=TRUE,LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes",PipeCalcs!$ER$2:$ER$1000>=m_start,PipeCalcs!$EQ$2:$EQ$1000<=m_end),split_rev_val,VALUE(REGEXEXTRACT(LOWER(split_str),LOWER(TEXT(m_start,"mmm-yy"))&"\\s*:\\s*(\\-?[0-9\\.]+)")),(IF(ISNUMBER(k_amt),k_amt,0)*(split_rev_val/tot_rev))*prob),0)))),ret_k+std_k+split_k))`;
   }
-  return `=IF(OR(B${r}="",C${r}=""),"",LET(m_start,B${r},m_end,C${r},sp,LOWER(SUBSTITUTE(TRIM(KeyInfo!$D$15)," ","")),is_day,OR(sp="evenbyday",sp="evenbydayflatmonths"),c_mask,ARRAYFORMULA((ConfCalcs!$AJ$2:$AJ$5002="")*(ConfCalcs!$ES$2:$ES$5002>0)*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end)),has_child,COUNTIF(c_mask,1)>0,child_k,IF(AND(KeyInfo!$D$8="Yes",KeyInfo!$D$11="No"),SUM(ARRAYFORMULA(IFERROR(c_mask*((IF(ISNUMBER(ConfCalcs!$BY$2:$BY$5002),ConfCalcs!$BY$2:$BY$5002,0)+IF(ISNUMBER(ConfCalcs!$CF$2:$CF$5002),ConfCalcs!$CF$2:$CF$5002,0)+IF(ISNUMBER(ConfCalcs!$CM$2:$CM$5002),ConfCalcs!$CM$2:$CM$5002,0))/IF(ConfCalcs!$ES$2:$ES$5002>0,ConfCalcs!$ES$2:$ES$5002,1)),0))),0),parent_k,IF(has_child,LET(ck,FILTER(ConfCalcs!$A$2:$A$5002&"|"&ConfCalcs!$B$2:$B$5002,c_mask=1),SUM(IFERROR(FILTER(N(ConfCalcs!$K$2:$K$5002),(ConfCalcs!$AJ$2:$AJ$5002="Retainer")*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end)*(COUNTIF(ck,ConfCalcs!$A$2:$A$5002&"|"&ConfCalcs!$B$2:$B$5002)=0)),0))),SUMIFS(ConfCalcs!$K$2:$K$5002,ConfCalcs!$AJ$2:$AJ$5002,"Retainer",ConfCalcs!$ER$2:$ER$5002,">="&m_start,ConfCalcs!$EQ$2:$EQ$5002,"<="&m_end)),std_k,SUM(ARRAYFORMULA(IFERROR(LET(not_spl,(ConfCalcs!$IT$2:$IT$5002<>TRUE)+(KeyInfo!$D$16<>"Yes")>0,ok,(ConfCalcs!$AJ$2:$AJ$5002<>"Retainer")*(ConfCalcs!$AJ$2:$AJ$5002<>"")*not_spl*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end),k_col,IF(ISNUMBER(ConfCalcs!$K$2:$K$5002),ConfCalcs!$K$2:$K$5002,0),m_cnt,IF(ISNUMBER(ConfCalcs!$IX$2:$IX$5002)*(ConfCalcs!$IX$2:$IX$5002>0),ConfCalcs!$IX$2:$IX$5002,1),jd_n,IF(ISNUMBER(ConfCalcs!$JD$2:$JD$5002),ConfCalcs!$JD$2:$JD$5002,40000),je_n,IF(ISNUMBER(ConfCalcs!$JE$2:$JE$5002),ConfCalcs!$JE$2:$JE$5002,40000),iu_n,IF(ISNUMBER(ConfCalcs!$IU$2:$IU$5002)*(ConfCalcs!$IU$2:$IU$5002>0),ConfCalcs!$IU$2:$IU$5002,1),ja_n,IF(ISNUMBER(ConfCalcs!$JA$2:$JA$5002)*(ConfCalcs!$JA$2:$JA$5002>0),ConfCalcs!$JA$2:$JA$5002,1),same_m,(ConfCalcs!$JF$2:$JF$5002=ConfCalcs!$JG$2:$JG$5002),sm_days,DAY(EOMONTH(jd_n,0)),em_days,DAY(EOMONTH(je_n,0)),ov_d,IF(same_m,je_n-jd_n+1,IF(ConfCalcs!$JF$2:$JF$5002=m_start,sm_days-DAY(jd_n)+1,IF(ConfCalcs!$JG$2:$JG$5002=m_start,DAY(je_n),m_end-m_start+1))),frac,IF(is_day,IF(same_m,1,IF(sp="evenbyday",ov_d/iu_n,IF(ConfCalcs!$JF$2:$JF$5002=m_start,(ov_d/sm_days)/ja_n,IF(ConfCalcs!$JG$2:$JG$5002=m_start,(ov_d/em_days)/ja_n,1/ja_n)))),1/m_cnt),ok*k_col*frac),0))),split_k,IF(KeyInfo!$D$16<>"Yes",0,SUM(ARRAYFORMULA(IFERROR(LET(split_str,FILTER(ConfCalcs!$AE$2:$AE$5002,ConfCalcs!$AJ$2:$AJ$5002<>"Retainer",ConfCalcs!$IT$2:$IT$5002=TRUE,ConfCalcs!$ER$2:$ER$5002>=m_start,ConfCalcs!$EQ$2:$EQ$5002<=m_end),tot_rev,FILTER(ConfCalcs!$AG$2:$AG$5002,ConfCalcs!$AJ$2:$AJ$5002<>"Retainer",ConfCalcs!$IT$2:$IT$5002=TRUE,ConfCalcs!$ER$2:$ER$5002>=m_start,ConfCalcs!$EQ$2:$EQ$5002<=m_end),k_amt,FILTER(ConfCalcs!$K$2:$K$5002,ConfCalcs!$AJ$2:$AJ$5002<>"Retainer",ConfCalcs!$IT$2:$IT$5002=TRUE,ConfCalcs!$ER$2:$ER$5002>=m_start,ConfCalcs!$EQ$2:$EQ$5002<=m_end),split_rev_val,VALUE(REGEXEXTRACT(LOWER(split_str),LOWER(TEXT(m_start,"mmm-yy"))&"\\s*:\\s*(\\-?[0-9\\.]+)")),IF(ISNUMBER(k_amt),k_amt,0)*(split_rev_val/tot_rev)),0)))),child_k+parent_k+std_k+split_k))`;
+  return `=IF(OR(B${r}="",C${r}=""),"",LET(m_start,B${r},m_end,C${r},sp,LOWER(SUBSTITUTE(TRIM(KeyInfo!$D$15)," ","")),is_day,OR(sp="evenbyday",sp="evenbydayflatmonths"),c_mask,ARRAYFORMULA((ConfCalcs!$AJ$2:$AJ$5002="")*(ConfCalcs!$ES$2:$ES$5002>0)*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end)),has_child,COUNTIF(c_mask,1)>0,child_k,IF(KeyInfo!$D$8="Yes",SUM(ARRAYFORMULA(IFERROR(c_mask*((IF(ISNUMBER(ConfCalcs!$BY$2:$BY$5002),ConfCalcs!$BY$2:$BY$5002,0)+IF(ISNUMBER(ConfCalcs!$CF$2:$CF$5002),ConfCalcs!$CF$2:$CF$5002,0)+IF(ISNUMBER(ConfCalcs!$CM$2:$CM$5002),ConfCalcs!$CM$2:$CM$5002,0))/IF(ConfCalcs!$ES$2:$ES$5002>0,ConfCalcs!$ES$2:$ES$5002,1)),0))),0),parent_k,IF(has_child,LET(ck,FILTER(ConfCalcs!$A$2:$A$5002&"|"&ConfCalcs!$B$2:$B$5002,c_mask=1),SUM(IFERROR(FILTER(N(ConfCalcs!$K$2:$K$5002),(ConfCalcs!$AJ$2:$AJ$5002="Retainer")*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end)*(COUNTIF(ck,ConfCalcs!$A$2:$A$5002&"|"&ConfCalcs!$B$2:$B$5002)=0)),0))),SUMIFS(ConfCalcs!$K$2:$K$5002,ConfCalcs!$AJ$2:$AJ$5002,"Retainer",ConfCalcs!$ER$2:$ER$5002,">="&m_start,ConfCalcs!$EQ$2:$EQ$5002,"<="&m_end)),std_k,SUM(ARRAYFORMULA(IFERROR(LET(not_spl,(ConfCalcs!$IT$2:$IT$5002<>TRUE)+(KeyInfo!$D$16<>"Yes")>0,ok,(ConfCalcs!$AJ$2:$AJ$5002<>"Retainer")*(ConfCalcs!$AJ$2:$AJ$5002<>"")*not_spl*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end),k_col,IF(ISNUMBER(ConfCalcs!$K$2:$K$5002),ConfCalcs!$K$2:$K$5002,0),m_cnt,IF(ISNUMBER(ConfCalcs!$IX$2:$IX$5002)*(ConfCalcs!$IX$2:$IX$5002>0),ConfCalcs!$IX$2:$IX$5002,1),jd_n,IF(ISNUMBER(ConfCalcs!$JD$2:$JD$5002),ConfCalcs!$JD$2:$JD$5002,40000),je_n,IF(ISNUMBER(ConfCalcs!$JE$2:$JE$5002),ConfCalcs!$JE$2:$JE$5002,40000),iu_n,IF(ISNUMBER(ConfCalcs!$IU$2:$IU$5002)*(ConfCalcs!$IU$2:$IU$5002>0),ConfCalcs!$IU$2:$IU$5002,1),ja_n,IF(ISNUMBER(ConfCalcs!$JA$2:$JA$5002)*(ConfCalcs!$JA$2:$JA$5002>0),ConfCalcs!$JA$2:$JA$5002,1),same_m,(ConfCalcs!$JF$2:$JF$5002=ConfCalcs!$JG$2:$JG$5002),sm_days,DAY(EOMONTH(jd_n,0)),em_days,DAY(EOMONTH(je_n,0)),ov_d,IF(same_m,je_n-jd_n+1,IF(ConfCalcs!$JF$2:$JF$5002=m_start,sm_days-DAY(jd_n)+1,IF(ConfCalcs!$JG$2:$JG$5002=m_start,DAY(je_n),m_end-m_start+1))),frac,IF(is_day,IF(same_m,1,IF(sp="evenbyday",ov_d/iu_n,IF(ConfCalcs!$JF$2:$JF$5002=m_start,(ov_d/sm_days)/ja_n,IF(ConfCalcs!$JG$2:$JG$5002=m_start,(ov_d/em_days)/ja_n,1/ja_n)))),1/m_cnt),ok*k_col*frac),0))),split_k,IF(KeyInfo!$D$16<>"Yes",0,SUM(ARRAYFORMULA(IFERROR(LET(split_str,FILTER(ConfCalcs!$AE$2:$AE$5002,ConfCalcs!$AJ$2:$AJ$5002<>"Retainer",ConfCalcs!$IT$2:$IT$5002=TRUE,ConfCalcs!$ER$2:$ER$5002>=m_start,ConfCalcs!$EQ$2:$EQ$5002<=m_end),tot_rev,FILTER(ConfCalcs!$AG$2:$AG$5002,ConfCalcs!$AJ$2:$AJ$5002<>"Retainer",ConfCalcs!$IT$2:$IT$5002=TRUE,ConfCalcs!$ER$2:$ER$5002>=m_start,ConfCalcs!$EQ$2:$EQ$5002<=m_end),k_amt,FILTER(ConfCalcs!$K$2:$K$5002,ConfCalcs!$AJ$2:$AJ$5002<>"Retainer",ConfCalcs!$IT$2:$IT$5002=TRUE,ConfCalcs!$ER$2:$ER$5002>=m_start,ConfCalcs!$EQ$2:$EQ$5002<=m_end),split_rev_val,VALUE(REGEXEXTRACT(LOWER(split_str),LOWER(TEXT(m_start,"mmm-yy"))&"\\s*:\\s*(\\-?[0-9\\.]+)")),IF(ISNUMBER(k_amt),k_amt,0)*(split_rev_val/tot_rev)),0)))),child_k+parent_k+std_k+split_k))`;
 }
 
 /**
@@ -186,7 +186,7 @@ export const WAVE10_PERFORMANCE_LABEL_FORMULAS = Object.freeze({
 /**
  * Enriches a Wave 10 job object before `projectRelationalModelToTabGrid`:
  * - Leaves `Col M` (`12`) blank/retired
- * - Applies `Col K` auto-formula `=IF(AG{r}="","",MAX(0,AG{r}-N(Q{r}))*KeyInfo!$D$12)` when
+ * - Applies `Col K` auto-formula `=IF(AG{r}="","",MAX(0,AG{r}-MAX(0,N(Q{r})))*KeyInfo!$D$12)` when
  *   `useDirectContractorCosts && jobCostingPct > 0 && !job_costing_opt_out`
  *   and no explicit override is present
  * - Upgrades stale gross `AG{r}*KeyInfo!$D$12` auto-formulas while keeping custom formulas intact
@@ -218,9 +218,22 @@ export function enrichWave10JobForSheetBridgeProjection(job, baseRow, dcCfg = {}
     nextCustom["0:10"] = f.autoContractorFormula;
   }
 
+  const nextRawScalars =
+    job.raw_scalars && typeof job.raw_scalars === "object" && !Array.isArray(job.raw_scalars)
+      ? { ...job.raw_scalars }
+      : {};
+  delete nextRawScalars["12"];
+  if (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined) {
+    delete nextRawScalars["10"];
+  }
+  if (job.jc_external_costs === null || job.jc_external_costs === undefined) {
+    delete nextRawScalars["16"];
+  }
+
   return {
     ...job,
     is_job_costing: true,
+    raw_scalars: nextRawScalars,
     custom_formulas: nextCustom,
   };
 }

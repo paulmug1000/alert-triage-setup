@@ -1883,7 +1883,7 @@ export function filterAndSortPortalInvoices(
     if (!widenAllDates && !matchesDateRange(inv.sendDate, windowBounds.fromYmd, windowBounds.toYmd)) {
       return false;
     }
-    if (!parsedQ.isEmpty && !matchesCompiledSearchQuery(inv._searchText || "", parsedQ)) {
+    if (!parsedQ.isEmpty && !matchesCompiledSearchQuery(inv._searchText || "", parsedQ, { numericAmounts: [inv.netAmount, inv.grossAmount, inv.balanceNetAmount, inv.balanceGrossAmount, inv.nativeNetAmount, inv.nativeGrossAmount] })) {
       return false;
     }
     return true;
@@ -2512,10 +2512,26 @@ function clipPortalSearchSnippet(text, query, maxLen = 76) {
   if (!str || str.length <= maxLen) return str;
 
   const lower = str.toLowerCase();
-  const matchIdx = findFirstSearchMatchIndex(lower, query);
+  const lowerMatchIdx = findFirstSearchMatchIndex(lower, query);
 
-  if (matchIdx === -1) {
+  if (lowerMatchIdx === -1) {
     return `${str.slice(0, maxLen - 1).trimEnd()}…`;
+  }
+
+  let matchIdx = lowerMatchIdx;
+  if (lower.length !== str.length) {
+    let lPos = 0;
+    for (let oIdx = 0; oIdx < str.length; ) {
+      const cp = str.codePointAt(oIdx);
+      const ch = String.fromCodePoint(cp);
+      const chLower = ch.toLowerCase();
+      if (lPos + chLower.length > lowerMatchIdx) {
+        matchIdx = oIdx;
+        break;
+      }
+      lPos += chLower.length;
+      oIdx += ch.length;
+    }
   }
 
   let start = matchIdx > 20 ? matchIdx - 20 : 0;
@@ -2616,6 +2632,8 @@ function getPortalJobSearchIndex(job) {
     addDateTo(metaParts, src.dateConfirmed);
     addAmountTo(metaParts, src.revenue, src.revNum);
     addAmountTo(metaParts, src.directCosts, src.costsNum);
+    addAmountTo(metaParts, src.jcContractorCosts);
+    addAmountTo(metaParts, src.jcExternalCosts);
     addAmountTo(metaParts, src.rechargedExpenses);
     if (src.isVariableRetainer || src.isVariableRetainerSeries) {
       addTo(metaParts, "variable");

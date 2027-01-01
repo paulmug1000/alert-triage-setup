@@ -666,4 +666,44 @@ test("Cat168.8 — consolidateSingletonAlertCandidates consolidates legacy sub_z
   assert.equal(oriCanonical.status, "accepted");
   assert.equal(resB.extraSuperseded.length, 1);
   assert.equal(oriLegacy.status, "auto_resolved");
+
+  // Scenario C: reversed order [canonicalActive, legacyAccepted] must produce identical result
+  const revLegacyAccepted = {
+    id: "rev-leg",
+    subject_key: "cash_dip:23c1caee3ff7c0fc",
+    status: "accepted",
+    condition_hash: "cond-win",
+    handled_condition_hash: "hcond-win",
+    legacy_fingerprint_hash: "a45c112588eb295f",
+    actioned_by_email: "paul@gothrive.uk",
+    payload: { worstBalance: -5173.65 },
+    first_seen_at: "2026-12-19T19:00:47Z",
+    last_seen_at: "2026-12-24T09:35:29Z",
+    history: [{ at: "2026-12-24T09:35:29Z", event: "accepted", status: "accepted" }],
+  };
+  const revCanonicalActive = {
+    id: "rev-can",
+    subject_key: "cash_dip:client",
+    status: "active",
+    condition_hash: "cond-old",
+    legacy_fingerprint_hash: "a45c112588eb295f",
+    actioned_by_email: "",
+    payload: { worstBalance: -13123.14 },
+    first_seen_at: "2026-12-22T13:30:59Z",
+    last_seen_at: "2026-12-31T13:42:45Z",
+    history: [{ at: "2026-12-31T13:42:45Z", event: "revived", status: "active" }],
+  };
+  const resC = consolidateSingletonAlertCandidates({
+    alertType: "sub_zero_cash_dip",
+    canonicalSubjectKey: "cash_dip:client",
+    candidates: [revCanonicalActive, revLegacyAccepted],
+    nowIso,
+  });
+  assert.equal(resC.winner, revCanonicalActive);
+  assert.equal(revCanonicalActive.status, "accepted");
+  assert.equal(revCanonicalActive.actioned_by_email, "paul@gothrive.uk");
+  assert.equal(revCanonicalActive.payload.worstBalance, -5173.65);
+  assert.equal(revCanonicalActive.first_seen_at, "2026-12-19T19:00:47Z");
+  assert.equal(resC.extraSuperseded.length, 1);
+  assert.equal(revLegacyAccepted.status, "auto_resolved");
 });

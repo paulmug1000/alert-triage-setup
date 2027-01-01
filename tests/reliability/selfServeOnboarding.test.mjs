@@ -1888,6 +1888,7 @@ test("Self-serve sweep 3 regressions: Daily sync, sandbox delete/invite guards, 
     .from("pulse_employees")
     .insert({
       client_id: sbWs.clientId,
+      client_name: sbWs.clientName,
       employee_name: "Restricted Check Emp",
       fte_salary: 55000,
       delivery_pct: 0.75,

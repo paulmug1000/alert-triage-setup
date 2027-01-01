@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import Spinner from "../Spinner";
 import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 
 /**
  * Modal for applying a fixed monthly or split-annual amount across a financial year
@@ -498,6 +499,7 @@ export function NBDirectCostPctModal({
   const isPassThroughOnly = Boolean(!useDirectContractorCosts && useDirectPassthroughCosts);
   const isContractorOnly = Boolean(useDirectContractorCosts && !useDirectPassthroughCosts);
 
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [draft, setDraft] = useState("0");
   const [contrDraft, setContrDraft] = useState("0");
   const [ptDraft, setPtDraft] = useState("0");
@@ -513,11 +515,13 @@ export function NBDirectCostPctModal({
         setPtDraft(parseNum(currentPassthroughPct));
       } else if (isPassThroughOnly) {
         setDraft(parseNum(currentPassthroughPct ?? currentPct));
-      } else {
+      } else if (isContractorOnly) {
         setDraft(parseNum(currentContractorPct ?? currentPct));
+      } else {
+        setDraft(parseNum(currentPct));
       }
     }
-  }, [isOpen, currentPct, currentContractorPct, currentPassthroughPct, hasBothBuckets, isPassThroughOnly]);
+  }, [isOpen, currentPct, currentContractorPct, currentPassthroughPct, hasBothBuckets, isPassThroughOnly, isContractorOnly]);
 
   useModalEscape(Boolean(isOpen), () => {
     if (!saving) onClose?.();
@@ -581,12 +585,15 @@ export function NBDirectCostPctModal({
       style={{
         position: "fixed",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         background: "rgba(15, 23, 42, 0.5)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
+        overscrollBehavior: "contain",
         fontFamily: "var(--font-pulse-sans)",
       }}
       onClick={() => !saving && onClose?.()}
@@ -598,6 +605,9 @@ export function NBDirectCostPctModal({
           padding: "20px 22px",
           width: "100%",
           maxWidth: "430px",
+          maxHeight: "min(90dvh, 100%)",
+          overflowY: "auto",
+          WebkitOverflowScrolling: "touch",
           boxShadow: "0 16px 32px rgba(0,0,0,0.22)",
           border: "1px solid #cbd5e1",
         }}

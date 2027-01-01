@@ -2305,7 +2305,7 @@ export async function previewPullLatestEmployees({
     return {
       budgetItemId: b.id,
       budgetItemUuid: b.id || null,
-      sheetRow: Number(b.sheet_row_num),
+      sheetRow: toPositiveRowNum(b.sheet_row_num),
       name: String(b.name || "").trim(),
       equivSalary: round2(curFields.equivSalary),
       fteSalary: round2(curFields.fteSalary),

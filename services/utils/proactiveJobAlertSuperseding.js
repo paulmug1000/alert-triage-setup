@@ -49,6 +49,10 @@ export function extractProactiveAlertJobIdentity(
     normUuid_(src.jobUuid) ||
     normUuid_(meta.jobUuid) ||
     (subjMatch ? normUuid_(subjMatch[1]) : "");
+  const retainerSeriesId =
+    normUuid_(src.retainerSeriesId) ||
+    normUuid_(meta.retainerSeriesId) ||
+    normUuid_(src.entityMeta?.retainerSeriesId);
 
   const confirmedRow = normConfirmedRow_(src.confirmedRow ?? meta.confirmedRow);
   const stableJobKeyLower = String(src.stableJobKey || meta.stableJobKey || "").trim().toLowerCase();
@@ -70,6 +74,7 @@ export function extractProactiveAlertJobIdentity(
   return {
     clientLower,
     jobUuid,
+    retainerSeriesId,
     confirmedRow,
     stableJobKeyLower,
     baseJobKeyLower,
@@ -109,6 +114,9 @@ export function createSupersedingJobIndex() {
       const list = byClient.get(cand.clientLower);
       if (!list || list.length === 0) return false;
       for (const sup of list) {
+        if (sup.isRetainerSeriesAlert && sup.retainerSeriesId && cand.retainerSeriesId && sup.retainerSeriesId === cand.retainerSeriesId) {
+          return true;
+        }
         // Hard conflict guard: two distinct known job UUIDs are never the same job
         if (sup.jobUuid && cand.jobUuid && sup.jobUuid !== cand.jobUuid) continue;
         if (sup.jobUuid && cand.jobUuid && sup.jobUuid === cand.jobUuid) return true;

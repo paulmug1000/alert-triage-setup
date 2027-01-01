@@ -250,38 +250,9 @@ export default async function handler(req, res) {
     const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
     const hasSyncRes = Boolean(actionRes?.syncRes);
     const shouldRecalc = !hasSyncRes || commDirtyDomains.length > 0;
-    if (shouldRecalc) {
-      await markClientRelationalInputsDirty(resolvedClientUuid);
-      const commScopes = ["commissions", "salaries", "outgoings", "cash", "views"];
-      const effDomains = commDirtyDomains.length > 0 ? commDirtyDomains : ["confirmed", "pipeline", "salaries", "outgoings"];
-      await scheduleOrRunInteractivePureRecalc({
-        clientId: resolvedClientUuid,
-        clientName: resolvedClientName,
-        dirtyDomains: effDomains,
-        skipCommissionsSync: hasSyncRes,
-        onPersisted: () => invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, commScopes).catch(() => {}),
-      });
-      await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, commScopes).catch(() => {});
-    }
-    const [payload] = await Promise.all([
-      loadClientCommissionsPayload({
-        clientId: resolvedClientUuid,
-        clientName: resolvedClientName,
-      }),
-      resolvedClientName ? markClientRecentDirectEdit(resolvedClientName).catch(() => {}) : Promise.resolve(),
-    ]);
-
-    await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, [
-      "commissions",
-      "salaries",
-      "outgoings",
-      "cash",
-      "views",
-    ]).catch(() => {});
-    clearPortalFeatureFlagsMemoryCache(resolvedClientUuid);
-    if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
-
-    if (resolvedClientName && Array.isArray(commDirtyDomains) && commDirtyDomains.length > 0) {
+    const commScopes = ["commissions", "salaries", "outgoings", "cash", "views"];
+    const scheduleBridge_ = () => {
+      if (!resolvedClientName || !Array.isArray(commDirtyDomains) || commDirtyDomains.length === 0) return;
       const bridgeTabs = [];
       if (commDirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
       if (commDirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
@@ -296,7 +267,37 @@ export default async function handler(req, res) {
           waitUntil(bridgePromise);
         } catch {}
       }
+    };
+    try {
+      if (shouldRecalc) {
+        await markClientRelationalInputsDirty(resolvedClientUuid);
+        const effDomains = commDirtyDomains.length > 0 ? commDirtyDomains : ["confirmed", "pipeline", "salaries", "outgoings"];
+        await scheduleOrRunInteractivePureRecalc({
+          clientId: resolvedClientUuid,
+          clientName: resolvedClientName,
+          dirtyDomains: effDomains,
+          awaitRecalc: !hasSyncRes,
+          skipCommissionsSync: hasSyncRes,
+          onPersisted: () => {
+            scheduleBridge_();
+            return invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, commScopes).catch(() => {});
+          },
+        });
+      }
+    } finally {
+      await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, commScopes).catch(() => {});
+      clearPortalFeatureFlagsMemoryCache(resolvedClientUuid);
+      if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
     }
+    const [payload] = await Promise.all([
+      loadClientCommissionsPayload({
+        clientId: resolvedClientUuid,
+        clientName: resolvedClientName,
+      }),
+      resolvedClientName ? markClientRecentDirectEdit(resolvedClientName).catch(() => {}) : Promise.resolve(),
+    ]);
+
+    scheduleBridge_();
 
     logPulseActivity(null, {
       clientName: resolvedClientName,

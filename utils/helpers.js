@@ -254,7 +254,7 @@ export function resolveFixedRetainerPeriodTargetDirectCosts({
   });
 
   if (ov.overridden) return { targetDirectCosts: ov.amount, isOverridden: true, baseTargetDirectCosts: baseTarget };
-  if (period && period.is_manual_override === true && period.metadata?.unifiedPeriodAnchor === true) {
+  if (period && period.is_manual_override === true && period.metadata?.unifiedPeriodAnchor === true && period.metadata?.revenueOverridden !== true && period.metadata?.directCostOverridden !== false) {
     const pDc = typeof period.direct_costs === "number" ? period.direct_costs : parseFloat(stripCurrency(period.direct_costs));
     if (Number.isFinite(pDc) && pDc >= 0 && Math.abs(pDc - safeBase) > 0.005) {
       return { targetDirectCosts: round2PeriodDc_(pDc), isOverridden: true, baseTargetDirectCosts: baseTarget };
@@ -402,6 +402,10 @@ export function resolveFixedRetainerPeriodTargetRevenue({
       baseTargetRevenue,
       isOverridden: true,
     };
+  }
+  if (period && period.is_manual_override === true && period.metadata?.unifiedPeriodAnchor === true && period.metadata?.directCostOverridden !== true && period.metadata?.revenueOverridden !== false) {
+    const pRev = typeof period.revenue === "number" ? period.revenue : parseFloat(stripCurrency(period.revenue));
+    if (Number.isFinite(pRev) && pRev >= 0 && Math.abs(pRev - safeBase) > 0.005) return { targetRevenue: round2PeriodDc_(pRev), baseTargetRevenue, isOverridden: true };
   }
   return {
     targetRevenue: baseTargetRevenue,

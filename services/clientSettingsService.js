@@ -3353,6 +3353,9 @@ async function saveClientSettingsRelational_({
     jobs.jobCostingPct !== undefined ||
     jobs.useDirectContractorCosts !== undefined ||
     jobs.useDirectPassthroughCosts !== undefined ||
+    settings.customisation?.useDirectContractorCosts !== undefined ||
+    settings.customisation?.useDirectPassthroughCosts !== undefined ||
+    settings.customisation?.jobCostingPct !== undefined ||
     jobs.standardChargeOutRate !== undefined ||
     jobs.contractorDayRate !== undefined ||
     jobs.dateAdjustment !== undefined ||
@@ -3373,7 +3376,11 @@ async function saveClientSettingsRelational_({
     if (
       jobs.standardChargeOutRate !== undefined ||
       jobs.contractorDayRate !== undefined ||
-      jobs.jobCostingStyle !== undefined
+      jobs.jobCostingStyle !== undefined ||
+      jobs.jobCostingPct !== undefined ||
+      settings.customisation?.useDirectContractorCosts !== undefined ||
+      settings.customisation?.useDirectPassthroughCosts !== undefined ||
+      settings.customisation?.jobCostingPct !== undefined
     ) {
       const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
       await syncRelationalJobCustomFormulasDirect_(sb, sbCtx, ["Confirmed", "Pipeline"]);

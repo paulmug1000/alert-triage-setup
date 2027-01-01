@@ -291,6 +291,17 @@ export default function JobCommissionsModal({
 
   const isJobCostingDeal = Boolean(activeDeal?.isJobCosting ?? activeData?.isJobCosting);
   const basisLabels = useMemo(() => getBasisLabels(isJobCostingDeal), [isJobCostingDeal]);
+  const visibleBasisOptions = useMemo(
+    () =>
+      getVisibleCommissionBasisOptions({
+        useContr: activeData?.wave10DirectCostsActive ? Boolean(activeData?.useDirectContractorCosts) : true,
+        usePt: activeData?.wave10DirectCostsActive ? Boolean(activeData?.useDirectPassthroughCosts) : true,
+        isWave10: Boolean(activeData?.wave10DirectCostsActive),
+        isJobCosting: isJobCostingDeal,
+        currentBasis: form.calcBasis,
+      }),
+    [activeData?.wave10DirectCostsActive, activeData?.useDirectContractorCosts, activeData?.useDirectPassthroughCosts, isJobCostingDeal, form.calcBasis]
+  );
   const feeRevenueNum = Number(activeDeal?.feeRevenue) || 0;
   const rechargedNum = Number(activeDeal?.rechargedExpenses) || 0;
   const directCostsNum = Number(activeDeal?.directCosts) || 0;
@@ -619,7 +630,7 @@ export default function JobCommissionsModal({
         {inst.isManualOverride && (
           <button
             type="button"
-            disabled={saving}
+            disabled={isReadOnly || saving}
             onClick={() => handleSaveInstalmentOverride({ id: inst.id, resetOverride: true })}
             style={{ padding: "6px 10px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: "pointer" }}
           >
@@ -1523,8 +1534,8 @@ export default function JobCommissionsModal({
                     onChange={(e) => setForm((p) => ({ ...p, calcBasis: e.target.value }))}
                     style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                   >
-                    {Object.entries(basisLabels).map(([k, lbl]) => (
-                      <option key={k} value={k}>{lbl}</option>
+                    {visibleBasisOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </select>
                 </div>

@@ -271,7 +271,7 @@ export default function ReconStep2TransactionsTable({
           if (!isSplitTx(r)) return false;
         } else if (isSplitTx(r)) {
           const matchesLeg = Array.isArray(r.splits) && r.splits.some(
-            (l) => String(l?.cash_category || "").trim() === categoryFilter
+            (l) => String(l?.cash_category || l?.cashCategory || "").trim() === categoryFilter
           );
           if (!matchesLeg) return false;
         } else if (resCat !== categoryFilter) {
@@ -280,10 +280,14 @@ export default function ReconStep2TransactionsTable({
       }
       if (!parsedSearch.isEmpty) {
         const splitFields = isSplitTx(r) && Array.isArray(r.splits)
-          ? r.splits.flatMap((l) => [l?.cash_category, l?.pl_category, l?.note])
+          ? r.splits.flatMap((l) => [l?.cash_category || l?.cashCategory, l?.pl_category || l?.plCategory, l?.note])
           : [];
         const fields = [r.date, formatDateDMmmYy(r.date), r.payee, r.particulars, r.reference, r.category, r.plCategory, ...splitFields];
-        if (!matchesCompiledSearchQuery(fields, parsedSearch)) return false;
+        const numericAmounts = [
+          r.amount,
+          ...(isSplitTx(r) && Array.isArray(r.splits) ? r.splits.map((l) => l?.amount) : []),
+        ].filter((n) => n !== undefined && n !== null && n !== "");
+        if (!matchesCompiledSearchQuery(fields, parsedSearch, { numericAmounts })) return false;
       }
       return true;
     });

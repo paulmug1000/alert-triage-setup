@@ -51,6 +51,7 @@ import { extractFixedRetainerPeriodsForJob } from "../../services/phase8BridgeLa
 import { collapseInboundUnifiedRetainersFromSheetBridge } from "../../services/sheetBridge/unifiedRetainerBridgeCodec.js";
 import { resolveFixedRetainerPeriodTargetDirectCosts } from "../../utils/helpers.js";
 import { scanRawCellsOverTypedColumn } from "../../scripts/lib/astSweepPreventionGuards.mjs";
+import { pullNativeCrmDeals } from "../../services/nativeCrmPullService.js";
 
 test("Cat275.1 — Bug 1: CRM zero-vs-blank directCosts, conditionHash parity & semantic change detection", () => {
   const baseAlert = {
@@ -229,9 +230,9 @@ test("Cat275.2 — Bug 2: Typed invoice columns win over stale raw_cells on cons
 
 test("Cat275.3 — Bug 3: Unified retainer single-month override keeps expectedMult=1 & respects direct cost overrides", () => {
   const periodsForJob = [
-    { id: "p-feb", period_index: 0, period_ym: "2026-02", revenue: 2963.51, direct_costs: 800, is_manual_override: true, period_status: "active", metadata: { sourceRowOffset: 1, revenueOverridden: true, unifiedPeriodAnchor: true } },
-    { id: "p-mar", period_index: 1, period_ym: "2026-03", revenue: 7420.80, direct_costs: 4022, is_manual_override: true, period_status: "active", metadata: { sourceRowOffset: 2, revenueOverridden: true, unifiedPeriodAnchor: true } },
-    { id: "p-apr", period_index: 2, period_ym: "2026-04", revenue: 6138.40, direct_costs: 2731, is_manual_override: true, period_status: "active", metadata: { sourceRowOffset: 4, revenueOverridden: true, unifiedPeriodAnchor: true } },
+    { id: "p-feb", period_index: 0, period_ym: "2026-02", revenue: 2963.51, direct_costs: 800, is_manual_override: true, period_status: "active", metadata: { sourceRowOffset: 1, revenueOverridden: true, directCostOverridden: true, unifiedPeriodAnchor: true } },
+    { id: "p-mar", period_index: 1, period_ym: "2026-03", revenue: 7420.80, direct_costs: 4022, is_manual_override: true, period_status: "active", metadata: { sourceRowOffset: 2, revenueOverridden: true, directCostOverridden: true, unifiedPeriodAnchor: true } },
+    { id: "p-apr", period_index: 2, period_ym: "2026-04", revenue: 6138.40, direct_costs: 2731, is_manual_override: true, period_status: "active", metadata: { sourceRowOffset: 4, revenueOverridden: true, directCostOverridden: true, unifiedPeriodAnchor: true } },
   ];
   const sched = resolveFixedRetainerChildSchedule_({
     startDate: new Date(2026, 1, 1),
@@ -253,7 +254,7 @@ test("Cat275.3 — Bug 3: Unified retainer single-month override keeps expectedM
   assert.equal(sched.entries[1].periodYm, "2026-03");
   assert.equal(sched.entries[2].periodYm, "2026-04");
 
-  // Target direct cost helper honors unifiedPeriodAnchor + is_manual_override even without directCostOverridden flag
+  // Target direct cost helper honors directCostOverridden & does NOT let a revenue-only override swallow direct costs
   const tgt = resolveFixedRetainerPeriodTargetDirectCosts({
     baseMonthlyDirectCosts: 2250,
     rowInterval: 1,
@@ -264,6 +265,17 @@ test("Cat275.3 — Bug 3: Unified retainer single-month override keeps expectedM
   });
   assert.equal(tgt.isOverridden, true);
   assert.equal(tgt.targetDirectCosts, 4022);
+
+  const revOnlyTgt = resolveFixedRetainerPeriodTargetDirectCosts({
+    baseMonthlyDirectCosts: 2250,
+    rowInterval: 1,
+    hasActivePeriodInvoice: true,
+    period: { ...periodsForJob[1], metadata: { sourceRowOffset: 2, revenueOverridden: true, unifiedPeriodAnchor: true } },
+    rowOffset: 2,
+    periodYm: "2026-03",
+  });
+  assert.equal(revOnlyTgt.isOverridden, false);
+  assert.equal(revOnlyTgt.targetDirectCosts, 2250);
 
   // Full entity checks raise 0 direct_costs_mismatch and 0 unreceived_expenses alerts
   const sharedData = {
@@ -517,4 +529,93 @@ test("Cat275.7 — Static guard flags raw_cells ahead of typed columns", () => {
   assert.equal(bad1[0].rule, "RAW_CELLS_OVER_TYPED_COLUMN_FORBIDDEN");
   assert.equal(bad2.length, 1);
   assert.equal(good.length, 0);
+});
+
+test("Cat275.8 — Bug 7: External Google Sheet and Excel CRM pulls suppress blank rows including wiped rows with surviving UUIDs", async () => {
+  const makeKeyInfoGrid = (entries) => {
+    const grid = Array.from({ length: 45 }, () => new Array(30).fill(""));
+    const colToIdx0 = (col) => col.split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+    for (const [a1, val] of Object.entries(entries)) {
+      const m = a1.match(/^([A-Z]+)(\d+)$/);
+      if (!m) continue;
+      grid[Number(m[2]) - 1][colToIdx0(m[1])] = val;
+    }
+    return grid;
+  };
+
+  // External Google Sheet: row 1 populated, row 2 completely blank, row 3 wiped client/job with surviving UUID
+  const gsHeaders = ["Client", "Job", "Value", "System ID (Do Not Edit)"];
+  const gsRes = await pullNativeCrmDeals(
+    { clientId: "c-gs-275", clientName: "BTB Test", masterSheetId: "master-1" },
+    {
+      persistToDb: false,
+      skipComparisonRecompute: true,
+      tokenOverride: { accessToken: "fake-gs-token" },
+      existingGridOverride: [gsHeaders],
+      bridgeGridOverride: [gsHeaders, ["Acme", "Retainer", "1000", "uuid-live"]],
+      keyInfoOverride: makeKeyInfoGrid({
+        Q8: "Google Sheets",
+        X11: "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz1234567890/edit",
+        X12: "Deals",
+        X14: "1",
+        X15: "Client,Job,Value",
+      }),
+      fetchImpl: async (url) => {
+        if (String(url).includes("fields=sheets.properties.title")) {
+          return new Response(JSON.stringify({ sheets: [{ properties: { title: "Deals" } }] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            values: [
+              gsHeaders,
+              ["Acme", "Retainer", "1000", "uuid-live"],
+              ["", "", "", ""],
+              ["", "", "500", "uuid-wiped"],
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      },
+    }
+  );
+  assert.equal(gsRes.success, true);
+  assert.equal(gsRes.rowsCount, 1, "Google Sheet pull must suppress blank and wiped-key surviving-UUID rows");
+
+  // External Excel: row 1 populated, row 2 blank, row 3 wiped client/job with surviving UUID
+  const xlHeaders = ["Client", "Job", "Value", "System ID (Do Not Edit)"];
+  const xlRes = await pullNativeCrmDeals(
+    { clientId: "c-xl-275", clientName: "BTB Excel Test", masterSheetId: "master-2" },
+    {
+      persistToDb: false,
+      skipComparisonRecompute: true,
+      tokenOverride: { accessToken: "fake-xl-token" },
+      existingGridOverride: [xlHeaders],
+      bridgeGridOverride: [xlHeaders, ["Acme", "Retainer", "1000", "uuid-live"]],
+      keyInfoOverride: makeKeyInfoGrid({
+        Q8: "Excel",
+        X36: "drive123",
+        X37: "file456",
+        X38: "Sheet1",
+        X40: "1",
+        X41: "Client,Job,Value",
+      }),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            values: [
+              xlHeaders,
+              ["Acme", "Retainer", "1000", "uuid-live"],
+              ["", "", "", ""],
+              ["", "", "500", "uuid-wiped"],
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        ),
+    }
+  );
+  assert.equal(xlRes.success, true);
+  assert.equal(xlRes.rowsCount, 1, "Excel pull must suppress blank and wiped-key surviving-UUID rows");
 });

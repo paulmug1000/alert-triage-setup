@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "crypto";
 import { extractSheetIdFromUrl, withRetry, getSheetsClient } from "./sheetsClient.js";
 import { buildAlertFingerprint, readHandledAlertHashes } from "./alertMemory.js";
+import { NON_UNIQUE_CRM_EXT_ID_RE } from "./relationalAlertsIdentityService.js";
 import { isAutoInvoicePlaceholderRef_, isAutoExpensePlaceholderId_ } from "./workspaces.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getSystemHealthSummary } from "./systemHealthWatchdog.js";
@@ -382,8 +383,10 @@ export async function syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, 
       if (alert.id && a.id && alert.id === a.id) return true;
       const alertRow = Number(alert.rowNumber);
       const aRow = Number(a.rowNumber);
-      const alertEntityId = String(alert.jobUuid || alert.entityId || alert.entityMeta?.entityId || alert.entityMeta?.entityKey || "").trim();
-      const aEntityId = String(a.jobUuid || a.entityId || a.entityMeta?.entityId || a.entityMeta?.entityKey || "").trim();
+      const rawAlertEntityId = String(alert.jobUuid || alert.entityId || alert.entityMeta?.entityId || alert.entityMeta?.entityKey || "").trim();
+      const rawAEntityId = String(a.jobUuid || a.entityId || a.entityMeta?.entityId || a.entityMeta?.entityKey || "").trim();
+      const alertEntityId = rawAlertEntityId && !NON_UNIQUE_CRM_EXT_ID_RE.test(rawAlertEntityId) ? rawAlertEntityId : "";
+      const aEntityId = rawAEntityId && !NON_UNIQUE_CRM_EXT_ID_RE.test(rawAEntityId) ? rawAEntityId : "";
       const sameRowOrEntity =
         alertRow > 0 && aRow > 0
           ? aRow === alertRow

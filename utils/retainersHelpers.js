@@ -14,6 +14,7 @@ import {
   stripCurrency,
   getRetainerRowMonthLabel,
 } from "./helpers.js";
+import { resolveJobDisplayDates } from "./pipelineDateShiftHelpers.js";
 
 const RET_SHORT_MONTHS = {
   jan: 0,
@@ -377,8 +378,9 @@ export function detectRetainerCadence(job) {
  */
 export function evaluateRetainerStatus(job, todayDate = new Date()) {
   const todayStart = toLocalMidnight(todayDate);
-  const rawStart = job?.startDate || job?.rows?.[0]?.startDate || "";
-  const rawEnd = job?.endDate || job?.rows?.[0]?.endDate || "";
+  const effDates = resolveJobDisplayDates(job);
+  const rawStart = effDates.displayStartDate || "";
+  const rawEnd = effDates.displayEndDate || "";
   const isNoEndDate = Boolean(job?.noEndDate || isNoEndDateSentinel(rawEnd));
   const startDateObj = parseRetainerDate(rawStart);
   const endDateObj = isNoEndDate ? null : parseRetainerDate(rawEnd);

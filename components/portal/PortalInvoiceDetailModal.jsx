@@ -12,6 +12,7 @@ import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PaymentTranchesSection from "./PaymentTranchesSection";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { PushedDateText } from "../PushedDateIndicator";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
@@ -2623,10 +2624,20 @@ export default function PortalInvoiceDetailModal({
                           {(attJob.dateRangeLabel || attJob.startDate) && (
                             <span>
                               {" "}·{" "}
-                              {attJob.dateRangeLabel ||
-                                `${formatInvoiceDateDdMmmYy(attJob.startDate)} – ${
-                                  attJob.noEndDate ? "No end date" : formatInvoiceDateDdMmmYy(attJob.endDate)
-                                }`}
+                              <PushedDateText
+                                isPushed={Boolean(attJob.isDatePushed)}
+                                iconSize={10}
+                                tooltip={
+                                  attJob.rawDateRangeLabel
+                                    ? `Pushed forward from ${attJob.rawDateRangeLabel} based on pipeline past-date settings`
+                                    : "Pushed forward based on pipeline past-date settings"
+                                }
+                              >
+                                {attJob.dateRangeLabel ||
+                                  `${formatInvoiceDateDdMmmYy(attJob.startDate)} – ${
+                                    attJob.noEndDate ? "No end date" : formatInvoiceDateDdMmmYy(attJob.endDate)
+                                  }`}
+                              </PushedDateText>
                             </span>
                           )}
                           {(invoice.attachedJobs.length > 1 || Math.abs((attJob.allocatedNetAmount || 0) - (invoice.netAmount || 0)) > 0.05) && (

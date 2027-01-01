@@ -7,6 +7,8 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel, toInputDateFormat } from "../utils/helpers";
 import { getVisibleCommissionBasisOptions } from "../utils/directCostsUiVisibility";
+import { PushedDateRange } from "./PushedDateIndicator";
+import { buildPushedDateTooltip, resolveJobDisplayDates } from "../utils/pipelineDateShiftHelpers";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -769,13 +771,35 @@ export default function JobCommissionsModal({
                 wordBreak: "break-word",
               }}
             >
-              {activeDeal
-                ? `${activeDeal.customerName || "Client"} — ${activeDeal.jobName || "Job"}${
-                    activeDeal.startDate || activeDeal.endDate
-                      ? ` (${fmtPulseDate(activeDeal.startDate, "")}${activeDeal.startDate && (activeDeal.endDate || activeDeal.noEndDate) ? " to " : ""}${activeDeal.noEndDate ? "No end date" : fmtPulseDate(activeDeal.endDate, "")})`
-                      : ""
-                  }`
-                : "Select a job or retainer to attach a commission"}
+              {activeDeal ? (() => {
+                const effDates = resolveJobDisplayDates(activeDeal);
+                const hasDates = Boolean(activeDeal.startDate || activeDeal.endDate || activeDeal.noEndDate);
+                return (
+                  <>
+                    {activeDeal.customerName || "Client"} — {activeDeal.jobName || "Job"}
+                    {hasDates ? (
+                      <>
+                        {" ("}
+                        <PushedDateRange
+                          startText={fmtPulseDate(effDates.displayStartDate, "")}
+                          endText={activeDeal.noEndDate ? "No end date" : fmtPulseDate(effDates.displayEndDate, "")}
+                          separator={activeDeal.startDate && (activeDeal.endDate || activeDeal.noEndDate) ? " to " : ""}
+                          isStartPushed={effDates.isStartDatePushed}
+                          isEndPushed={effDates.isEndDatePushed}
+                          iconSize={10}
+                          tooltip={buildPushedDateTooltip({
+                            kind: "range",
+                            rawStartFormatted: fmtPulseDate(effDates.rawStartDate, ""),
+                            rawEndFormatted: activeDeal.noEndDate ? "No end date" : fmtPulseDate(effDates.rawEndDate, ""),
+                            isEndPushed: effDates.isEndDatePushed,
+                          })}
+                        />
+                        {")"}
+                      </>
+                    ) : null}
+                  </>
+                );
+              })() : "Select a job or retainer to attach a commission"}
             </div>
           </div>
           <button

@@ -5,6 +5,7 @@ import { checkCommissionsSchemaStatus, isMissingCommissionsSchemaError } from ".
 import { computeFyCalendar, loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadClientYmLookups_ } from "./relationalWorkspaceInputsService.js";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { computePipelinePushedDates } from "../utils/pipelineDateShiftHelpers.js";
 import { buildMonthMetaFromYm, ukTaxYearCodeForYm } from "../utils/payrollCalcCore.js";
 import { evaluateScenarioCommissionsDeltas } from "./scenarioCommissionsHelper.js";
 import { addMonthsToYm, computeAgreementJobDurationPnlSpread, getTodayLondonYmd, isCopiedToConfirmedFlag, isPrototypeSafeKey, normalizeClientCommissionsConfig, round2, toIsoYmdFromAny, toNum } from "./commissionsScheduleEngine.js";
@@ -1097,11 +1098,30 @@ export async function buildPortalCommissionExpenseBreakdown({
         retainerSeries ||
         /retainer/i.test(String(job?.job_type || ""))
     );
+    const rawSpanStart = job?.start_date || retainerSeries?.start_date || "";
+    const rawSpanEnd = job?.end_date || retainerSeries?.end_date || "";
+    const rawSpanNoEnd = Boolean(job?.no_end_date || retainerSeries?.no_end_date);
+    const spanIsPipeline = String(job?.tab_type || retainerSeries?.tab_type || agr.tab_type || "confirmed")
+      .toLowerCase()
+      .includes("pipe");
+    const spanEff = spanIsPipeline
+      ? computePipelinePushedDates({
+          jobType: isRetainer ? "Retainer" : "Project",
+          startDate: rawSpanStart,
+          endDate: rawSpanEnd,
+          noEndDate: rawSpanNoEnd,
+          likelihoodPct: job?.likelihood_pct ?? 0.5,
+          copiedToConfirmed: Boolean(job && isCopiedToConfirmedFlag(job.copied_to_confirmed)),
+          dateRules: tki?.date_adjustment_rules || {},
+          isPipeline: true,
+          todayYmd: resolvedTodayYmd,
+        })
+      : { displayStartDate: rawSpanStart, displayEndDate: rawSpanEnd };
     const spanLabel = formatCommissionSpanLabel_(
       isRetainer,
-      job?.start_date || retainerSeries?.start_date || "",
-      job?.end_date || retainerSeries?.end_date || "",
-      Boolean(job?.no_end_date || retainerSeries?.no_end_date)
+      spanEff.displayStartDate,
+      spanEff.displayEndDate,
+      rawSpanNoEnd
     );
     const resolvedSeriesId = retainerSeries?.id || job?.retainer_series_id || null;
     const jobTarget =

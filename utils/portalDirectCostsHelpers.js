@@ -14,6 +14,7 @@ import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignor
 import { resolveExpensePaymentDates, normalizeApPaymentRunConfig } from "./expensePaymentDateEngine.js";
 import { normalizeExpenseCostCategory } from "./directCostCategoryHelper.js";
 import { parseMoney, extractDirectCostVendorInfo } from "../services/deepDiveHelper.js";
+import { resolveAttachedJobDateSummary } from "./pipelineDateShiftHelpers.js";
 import {
   parseInvoiceDateToYmd,
   formatInvoiceDateDdMmmYy,
@@ -876,19 +877,10 @@ export function assembleUnifiedPortalDirectCosts({
       : null;
 
     const jobMonthStartYmd = parseInvoiceDateToYmd(job.startDate);
-    const seriesKey = job.isVariableRetainer
-      ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
-      : "";
+    const seriesKey = job.isVariableRetainer ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}` : "";
     const seriesBounds = seriesKey ? varSeriesBoundsMap.get(seriesKey) : null;
     const varSeriesPeriods = seriesKey ? varSeriesPeriodByYmMap.get(seriesKey) || null : null;
-    const startDate = seriesBounds ? seriesBounds.startDate : jobMonthStartYmd;
-    const noEndDate = seriesBounds
-      ? seriesBounds.noEndDate
-      : Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
-    const endDate = noEndDate
-      ? "No end date"
-      : (seriesBounds ? seriesBounds.endDate : parseInvoiceDateToYmd(job.endDate));
-    const dateRangeLabel = formatJobDateRangeLabel({ startDate, endDate, noEndDate });
+    const { startDate, endDate, noEndDate, dateRangeLabel, pushedFields: pushedSummaryFields } = resolveAttachedJobDateSummary(job, { seriesBounds, parseYmd: parseInvoiceDateToYmd, formatRange: formatJobDateRangeLabel, fallbackStartYmd: jobMonthStartYmd });
 
     let varPeriodLabel = "";
     let linkedPeriodYm = "";
@@ -1025,6 +1017,7 @@ export function assembleUnifiedPortalDirectCosts({
       endDate,
       noEndDate,
       dateRangeLabel,
+      ...pushedSummaryFields,
       vat: job.vat || "Yes",
       monthlyDcNum: rawMonthlyDc,
       dcNum,

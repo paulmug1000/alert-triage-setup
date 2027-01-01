@@ -71,6 +71,7 @@ import {
   parseSheetDate,
   parseVariableRetainerTag,
 } from "../utils/helpers.js";
+import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateShiftHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -855,6 +856,8 @@ export function buildPortalJobsDirectFromBundle(
   const getByH = (cells, names) => getMappedCellStr_(cells, colMap, names, -1);
   const parsed = [];
   const rowsByNum = typed.rowsByRowNum;
+  const portalTodayYmd = getLondonTodayYmd();
+  const portalDateRules = bundle?.tenantKeyInfo?.date_adjustment_rules || {};
   let curRowNum = 2;
 
   while (curRowNum <= realLastRowNum) {
@@ -1312,6 +1315,7 @@ export function buildPortalJobsDirectFromBundle(
       erEndDate: parseMonthDateToYmd_(rawErEnd, true),
       adjStartDate: parseMonthDateToYmd_(rawEqStart, false),
       adjEndDate: parseMonthDateToYmd_(rawErEnd, true),
+      ...(tabName === "Pipeline" ? buildPushedDateFields({ jobType: projectRetainer, startDate: startDateRaw, endDate: endDateRaw, noEndDate: Boolean(relJob?.no_end_date || isNoEndDateSentinel(endDate)), likelihoodPct: likelihoodNum, copiedToConfirmed: false, dateRules: portalDateRules, isPipeline: true, todayYmd: portalTodayYmd }) : {}),
       ...(() => {
         const extra = {};
         const tkiCurrency = String(bundle?.tenantKeyInfo?.primary_currency || bundle?.tenantKeyInfo?.currency_code || bundle?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
@@ -1683,6 +1687,8 @@ export function buildAllClientJobsDirectFromBundle(
   const contractorDayRate = shared.contractorDayRate || 0;
   const splitEnabled = Boolean(shared.splitEnabled);
   const splitMethod = shared.splitMethod || "EvenByMonth";
+  const allJobsTodayYmd = getLondonTodayYmd();
+  const allJobsDateRules = (tki || relBundle?.tenantKeyInfo || shared?.tenantKeyInfo)?.date_adjustment_rules || {};
 
   let pipelineCopiedColIdx = 107;
   if (typedPipe?.trimmedHeader?.length > 0) {
@@ -1864,6 +1870,7 @@ export function buildAllClientJobsDirectFromBundle(
         });
       }
       const addedMeta = extractJobAddedMeta(relJob);
+      const pushedFields = currentTab === "Pipeline" ? buildPushedDateFields({ jobType: getCellRawStr_(cells, 35) || "Project", startDate: getCellRawStr_(cells, 37), endDate: getCellRawStr_(cells, 38), noEndDate: Boolean(relJob?.no_end_date || isNoEndDateSentinel(getCellRawStr_(cells, 38))), likelihoodPct: getCellRawStr_(cells, 39), copiedToConfirmed: getCellRawStr_(cells, pipelineCopiedColIdx), dateRules: allJobsDateRules, isPipeline: true, todayYmd: allJobsTodayYmd }) : {};
       tabJobs.push({
         id: `${currentTab.toLowerCase()}_${parentRowNum}`,
         jobUuid: relJob?.id || null,
@@ -1883,6 +1890,7 @@ export function buildAllClientJobsDirectFromBundle(
         isVariableRetainer: isVarRet,
         ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),
         ...(extLinks ? { externalSheetLinks: extLinks } : {}),
+        ...pushedFields,
         ...(() => {
           const isFixedRetAll =
             String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer") && !isVarRet;

@@ -9,6 +9,8 @@ import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
+import { PushedDateRange, PushedDateText } from "./PushedDateIndicator";
+import { buildPushedDateTooltip, resolveJobDisplayDates } from "../utils/pipelineDateShiftHelpers";
 
 export default function ExploreJobsModal({
   isOpen,
@@ -154,8 +156,8 @@ export default function ExploreJobsModal({
       if (a._hasUninvoiced && !b._hasUninvoiced) return -1;
       if (!a._hasUninvoiced && b._hasUninvoiced) return 1;
       // 2. Most recent start date first
-      const da = parseSheetDate(a.rows?.[0]?.startDate || a.startDate);
-      const db = parseSheetDate(b.rows?.[0]?.startDate || b.startDate);
+      const da = parseSheetDate(resolveJobDisplayDates(a).displayStartDate);
+      const db = parseSheetDate(resolveJobDisplayDates(b).displayStartDate);
       return db - da;
     });
 
@@ -558,8 +560,9 @@ export default function ExploreJobsModal({
             const pRow = job.rows?.[0] || {};
             const rowNum = pRow.rowNum || job.rowNum;
             const revVal = parseFloat(String(pRow.revenue || job.revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
-            const startD = pRow.startDate || job.startDate || "";
-            const endD = pRow.endDate || job.endDate || "";
+            const effDates = resolveJobDisplayDates(job);
+            const startD = effDates.displayStartDate || "";
+            const endD = effDates.displayEndDate || "";
             const jobType = pRow.projectRetainer || job.projectRetainer || "Project";
             return (
               <div
@@ -597,7 +600,38 @@ export default function ExploreJobsModal({
                   </div>
                   <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "4px", display: "flex", gap: "12px", flexWrap: "wrap" }}>
                     <span>Revenue: <strong>{formatSignedGbp(revVal)}</strong></span>
-                    {(startD || endD) && <span>Dates: {startD || "?"}{endD ? ` to ${endD}` : ""}</span>}
+                    {(startD || endD) && (
+                      <span>
+                        {"Dates: "}
+                        {endD ? (
+                          <PushedDateRange
+                            startText={startD || "?"}
+                            endText={endD}
+                            separator=" to "
+                            isStartPushed={effDates.isStartDatePushed}
+                            isEndPushed={effDates.isEndDatePushed}
+                            iconSize={10}
+                            tooltip={buildPushedDateTooltip({
+                              kind: "range",
+                              rawStartFormatted: effDates.rawStartDate,
+                              rawEndFormatted: effDates.rawEndDate,
+                              isEndPushed: effDates.isEndDatePushed,
+                            })}
+                          />
+                        ) : (
+                          <PushedDateText
+                            isPushed={effDates.isStartDatePushed}
+                            iconSize={10}
+                            tooltip={buildPushedDateTooltip({
+                              kind: "single",
+                              rawDateFormatted: effDates.rawStartDate,
+                            })}
+                          >
+                            {startD || "?"}
+                          </PushedDateText>
+                        )}
+                      </span>
+                    )}
                     {pRow.likelihood && <span>Likelihood: {pRow.likelihood}</span>}
                   </div>
                 </div>

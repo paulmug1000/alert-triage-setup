@@ -18,6 +18,7 @@ import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { resolveSupabaseSheetContext } from "./masterEngineCore.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { isPlaceholderExpense, sanitizeFormulaInput, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateShiftHelpers.js";
 import { VALID_CALC_BASES, VALID_PAYEE_TYPES, VALID_PAYMENT_TRIGGERS, VALID_RETAINER_DURATION_MODES, VALID_SPREAD_ANCHORS, VALID_TIMING_OVERRIDE_MODES, addMonthsToYm, computeCommissionAgreementTotal, computeJobFeeAndMarginForCommission, extractCrmCommissionPayeeName, extractCrmCommissionPayeeNames, extractDirectCostSupplierPayees, generateCommissionInstalments, getMonthEndYmd, getTodayLondonYmd, isCopiedToConfirmedFlag, isPrototypeSafeKey, isRetainerJobRow, normalizeClientCommissionsConfig, normalizeLikelihoodPct, normalizePayeeAliasKey, normalizePercentRate, parseCrmCommissionRateOrAmount, parseCrmCommissionTerms, round2, splitCommissionRateEvenly, toIsoYmdFromAny, toNum } from "./commissionsScheduleEngine.js";
 import { COMMISSION_NOTE_MARKER, ISO_YM_RE, SALARIES_SUBCOL_KEYS, SYSTEM_COMM_ROW_DELIVERY_NAME, SYSTEM_COMM_ROW_NONDELIVERY_NAME, UUID_RE, allocateFreeRowNumForSupabase_, appendAutoCommissionSalaryNote, buildPlaceCommAppId, ensureCommissionExpenseRow_, getSystemCommissionBucket, isAnySystemCommissionExpenseRow_, isEmployeeForecastOverrideMap, isSystemCommissionEmployeeRow, normText, readCommissionActualByYmMap, readPayrollSplitByYmMap, registerExternalPayeeInConfig_, resolveEmployeeMonthlyBaseSalaryForecast, runChunkedParallel_, sanitizeJsonStringField } from "./commissionsSharedHelpers.js";
 import { syncClientCommissionsBeforeRecalc } from "./commissionsService.js";
@@ -546,6 +547,9 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     else if (inst.status === "paid" || inst.status === "invoiced") totalPaid = round2(totalPaid + amt);
   }
 
+  const commDateRules = tenantKeyInfo?.date_adjustment_rules || {};
+  const commTodayYmd = getLondonTodayYmd();
+
   const enrichedAgreements = agreements.map((agr) => {
     const job = agr.job_id ? jobsById.get(agr.job_id) || null : null;
     const series = agr.retainer_series_id ? seriesById.get(agr.retainer_series_id) || null : null;
@@ -614,6 +618,7 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     const jobNoEndDate = series ? Boolean(series.no_end_date) : Boolean(job?.no_end_date);
     const jobEndDate = jobNoEndDate ? "No end date" : rawJobEndDate;
     const resolvedJobId = agr.job_id || firstSJob?.id || null;
+    const agrPushedFields = normText(agr.tab_type) === "pipeline" ? buildPushedDateFields({ jobType: isRetainer ? "Retainer" : "Project", startDate: jobStartDate, endDate: rawJobEndDate, noEndDate: jobNoEndDate, likelihoodPct: series ? (firstSJob?.likelihood_pct ?? 0.5) : (job?.likelihood_pct ?? 0.5), copiedToConfirmed: Boolean(job && isCopiedToConfirmedFlag(job.copied_to_confirmed)), dateRules: commDateRules, isPipeline: true, todayYmd: commTodayYmd }) : {};
 
     return {
       id: agr.id,
@@ -629,6 +634,7 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
       jobStartDate,
       jobEndDate,
       jobNoEndDate,
+      ...agrPushedFields,
       payeeType: agr.payee_type,
       employeeId: agr.employee_id,
       outgoingItemId: agr.outgoing_item_id,
@@ -732,6 +738,8 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     const serStart = String(s.start_date || firstSeriesJob?.start_date || "").trim();
     const serEnd = serNoEnd ? "No end date" : String(s.end_date || lastSeriesJob?.end_date || "").trim();
     const serExtCosts = isJobCosting && firstSeriesJob ? round2(Math.max(0, toNum(firstSeriesJob.jc_external_costs, 0))) : 0;
+    const serLikelihood = serTab === "pipeline" ? normalizeLikelihoodPct(firstSeriesJob?.likelihood_pct ?? 0.5, "pipeline") : 1;
+    const serPushedFields = serTab === "pipeline" ? buildPushedDateFields({ jobType: "Retainer", startDate: serStart, endDate: serNoEnd ? "" : String(s.end_date || lastSeriesJob?.end_date || "").trim(), noEndDate: serNoEnd, likelihoodPct: serLikelihood, copiedToConfirmed: false, dateRules: commDateRules, isPipeline: true, todayYmd: commTodayYmd }) : {};
     deals.push({
       dealKey: `series:${s.id}`,
       jobId: firstSeriesJob?.id || null,
@@ -746,12 +754,13 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
       startDate: serStart,
       endDate: serEnd,
       noEndDate: serNoEnd,
+      ...serPushedFields,
       feeRevenue: feeRev,
       rechargedExpenses: 0,
       directCosts,
       externalCosts: serExtCosts,
       grossMargin: round2(feeRev - (isJobCosting ? serExtCosts : directCosts)),
-      likelihoodPct: serTab === "pipeline" ? normalizeLikelihoodPct(firstSeriesJob?.likelihood_pct ?? 0.5, "pipeline") : 1,
+      likelihoodPct: serLikelihood,
     });
   }
   for (const j of jobsRes.data || []) {
@@ -764,7 +773,10 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     const isRet = Boolean(j.retainer_series_id || isVarTag || isRetainerJobRow(j));
     const jNoEnd = Boolean(j.no_end_date);
     const jStart = String((j.is_job_costing && j.jc_start_date ? j.jc_start_date : j.start_date) || "").trim();
-    const jEnd = jNoEnd ? "No end date" : String((j.is_job_costing && j.jc_end_date ? j.jc_end_date : j.end_date) || "").trim();
+    const rawJEnd = String((j.is_job_costing && j.jc_end_date ? j.jc_end_date : j.end_date) || "").trim();
+    const jEnd = jNoEnd ? "No end date" : rawJEnd;
+    const jLikelihood = jTab === "pipeline" ? normalizeLikelihoodPct(j.likelihood_pct, "pipeline") : 1;
+    const jPushedFields = jTab === "pipeline" ? buildPushedDateFields({ jobType: isRet ? "Retainer" : "Project", startDate: jStart, endDate: rawJEnd, noEndDate: jNoEnd, likelihoodPct: jLikelihood, copiedToConfirmed: false, dateRules: commDateRules, isPipeline: true, todayYmd: commTodayYmd }) : {};
     deals.push({
       dealKey: `job:${j.id}`,
       jobId: j.id,
@@ -779,12 +791,13 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
       startDate: jStart,
       endDate: jEnd,
       noEndDate: jNoEnd,
+      ...jPushedFields,
       feeRevenue: feeCtx.feeRevenue,
       rechargedExpenses: round2(toNum(j.recharged_expenses, 0)),
       directCosts: feeCtx.directCosts,
       externalCosts: feeCtx.externalCosts || 0,
       grossMargin: feeCtx.grossMargin,
-      likelihoodPct: jTab === "pipeline" ? normalizeLikelihoodPct(j.likelihood_pct, "pipeline") : 1,
+      likelihoodPct: jLikelihood,
     });
   }
 

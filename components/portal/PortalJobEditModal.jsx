@@ -5,13 +5,14 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import SplitMonthCard from "../SplitMonthCard";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
-import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isDraftExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, formatInvoiceRefForDisplay } from "../../utils/helpers";
+import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isDraftExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, formatInvoiceRefForDisplay, toSheetDateFormat } from "../../utils/helpers";
 import { sumRealReceivedJobExpenses, computeJobCostingContractorFromBills } from "../../utils/jobItemsHelpers";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import AssignAccountingItemsModal from "../AssignAccountingItemsModal";
 import InvoiceDetailsModal from "../InvoiceDetailsModal";
 import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import { CrmSyncIcon } from "../CrmSyncBadge";
+import { PushedDateIcon } from "../PushedDateIndicator";
 import JobCommissionsModal from "../JobCommissionsModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../utils/pulseNotesKeys";
@@ -1537,6 +1538,33 @@ export default function PortalJobEditModal({ ctx }) {
                       </div>
                     )}
                   </div>
+                  {editingJob?.type === "Pipeline" &&
+                    editingJob?.isDatePushed &&
+                    editingJob.startDate === editingJob.originalStartDate &&
+                    editingJob.endDate === editingJob.originalEndDate &&
+                    editingJob.pushedStartDate && (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          fontSize: "11.5px",
+                          color: "#92400e",
+                          background: "#fffbeb",
+                          border: "1px solid #fde68a",
+                          borderRadius: "6px",
+                          padding: "6px 10px",
+                          marginTop: "-4px",
+                        }}
+                      >
+                        <PushedDateIcon size={12} color="#b45309" />
+                        <span>
+                          {editingJob.noEndDate || !editingJob.pushedEndDate
+                            ? `Displayed across Pulse from ${toSheetDateFormat(editingJob.pushedStartDate).replace(/-/g, " ")} based on pipeline past-date settings`
+                            : `Displayed across Pulse as ${toSheetDateFormat(editingJob.pushedStartDate).replace(/-/g, " ")} – ${toSheetDateFormat(editingJob.pushedEndDate).replace(/-/g, " ")} based on pipeline past-date settings`}
+                        </span>
+                      </div>
+                    )}
 
                   {/* Row 5: Date added / confirmed | Lead source | Project code */}
                   <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "0.75rem" }}>

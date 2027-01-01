@@ -25,6 +25,7 @@ import {
   resolveExpectedPaymentDateMode,
   resolveInvoicePaymentDates,
 } from "./invoicePaymentDateEngine.js";
+import { resolveAttachedJobDateSummary, resolveJobDisplayDates } from "./pipelineDateShiftHelpers.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FULL_MONTHS = [
@@ -931,18 +932,9 @@ export function assembleUnifiedPortalInvoices({
     const totalBillable = round2(revNum + rechNum);
     const leftToInvoice = round2(totalBillable - billing.realInvoicedTotal);
     const jobMonthStartYmd = parseInvoiceDateToYmd(job.startDate);
-    const seriesKey = job.isVariableRetainer
-      ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
-      : "";
+    const seriesKey = job.isVariableRetainer ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}` : "";
     const seriesBounds = seriesKey ? varSeriesBoundsMap.get(seriesKey) : null;
-    const startDate = seriesBounds ? seriesBounds.startDate : jobMonthStartYmd;
-    const noEndDate = seriesBounds
-      ? seriesBounds.noEndDate
-      : Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
-    const endDate = noEndDate
-      ? "No end date"
-      : (seriesBounds ? seriesBounds.endDate : parseInvoiceDateToYmd(job.endDate));
-    const dateRangeLabel = formatJobDateRangeLabel({ startDate, endDate, noEndDate });
+    const { startDate, endDate, noEndDate, dateRangeLabel, pushedFields: pushedSummaryFields } = resolveAttachedJobDateSummary(job, { seriesBounds, parseYmd: parseInvoiceDateToYmd, formatRange: formatJobDateRangeLabel, fallbackStartYmd: jobMonthStartYmd });
 
     const isFixedRetainerJob =
       String(job.projectRetainer || "").toLowerCase().includes("retainer") &&
@@ -1074,6 +1066,7 @@ export function assembleUnifiedPortalInvoices({
       endDate,
       noEndDate,
       dateRangeLabel,
+      ...pushedSummaryFields,
       vat: job.vat || "Yes",
       revNum,
       dcNum,
@@ -2266,8 +2259,9 @@ export function matchesJobActiveInPeriod(
   if (!job) return false;
   if (period === "all") return true;
 
-  const rawStart = job.startDate || job.rows?.[0]?.startDate;
-  const rawEnd = job.endDate || job.rows?.[0]?.endDate;
+  const effDates = resolveJobDisplayDates(job, { todayYmd });
+  const rawStart = effDates.displayStartDate;
+  const rawEnd = effDates.displayEndDate;
   const startYmd = parseInvoiceDateToYmd(rawStart);
   const noEnd = Boolean(job.noEndDate || isNoEndDateSentinel(rawEnd));
   const endYmd = noEnd ? "" : parseInvoiceDateToYmd(rawEnd);
@@ -2358,9 +2352,10 @@ export function computePortalJobsKpis(
     const revNum = Number.isFinite(Number(job.revNum))
       ? Number(job.revNum)
       : (parseMoney(job.revenue, thousandsSeparator) || 0);
-    const startYmd = parseInvoiceDateToYmd(job.startDate);
-    const noEnd = Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
-    const endYmd = noEnd ? "" : parseInvoiceDateToYmd(job.endDate);
+    const effDates = resolveJobDisplayDates(job, { todayYmd: b.todayYmd });
+    const startYmd = parseInvoiceDateToYmd(effDates.displayStartDate);
+    const noEnd = Boolean(job.noEndDate || isNoEndDateSentinel(effDates.displayEndDate));
+    const endYmd = noEnd ? "" : parseInvoiceDateToYmd(effDates.displayEndDate);
 
     if (job.type === "Confirmed") {
       const comp = evaluatePortalJobCompletion(job, {
@@ -2465,7 +2460,7 @@ export function findAllTimeJobsTodayAnchorIndex(
 ) {
   if (!Array.isArray(jobs) || jobs.length === 0) return -1;
   const { monthStartYmd, monthEndYmd } = getDefaultMonthBounds(todayYmd);
-  const getJobStartYmd = (j) => parseInvoiceDateToYmd(j?.startDate || j?.rows?.[0]?.startDate);
+  const getJobStartYmd = (j) => parseInvoiceDateToYmd(resolveJobDisplayDates(j, { todayYmd }).displayStartDate);
 
   if (sort === "startDateDesc") {
     const inCurrentMonthIdx = jobs.findIndex((j) => {
@@ -2628,6 +2623,10 @@ function getPortalJobSearchIndex(job) {
       addTo(metaParts, "no end date");
     } else {
       addDateTo(metaParts, src.endDate);
+    }
+    if (src.isDatePushed) {
+      addDateTo(metaParts, src.pushedStartDate);
+      if (src.pushedEndDate) addDateTo(metaParts, src.pushedEndDate);
     }
     addDateTo(metaParts, src.dateConfirmed);
     addAmountTo(metaParts, src.revenue, src.revNum);
@@ -2915,7 +2914,7 @@ export function computeJobsTopRevealAnchorIndex(
 ) {
   if (!Array.isArray(jobs) || jobs.length === 0) return 0;
   const { monthStartYmd } = getDefaultMonthBounds(todayYmd);
-  const getJobStartYmd = (j) => parseInvoiceDateToYmd(j?.startDate || j?.rows?.[0]?.startDate);
+  const getJobStartYmd = (j) => parseInvoiceDateToYmd(resolveJobDisplayDates(j, { todayYmd }).displayStartDate);
 
   const idx = jobs.findIndex((j) => {
     const y = getJobStartYmd(j);
@@ -2942,7 +2941,7 @@ export function computeNextTopRevealStartIndex(
   const minCount = Math.max(1, Number(minRows) || 8);
   const parsedMax = Number(maxRows);
   const maxCap = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(1, Math.floor(parsedMax)) : 0;
-  const getJobStartYmd = (j) => parseInvoiceDateToYmd(j?.startDate || j?.rows?.[0]?.startDate);
+  const getJobStartYmd = (j) => parseInvoiceDateToYmd(resolveJobDisplayDates(j).displayStartDate);
 
   let idx = startCap - 1;
   let acceptedStartIdx = startCap;
@@ -2982,7 +2981,7 @@ export function computeNextTopRevealStartIndex(
 export function formatJobsRevealMonthKey(jobOrDate) {
   const raw =
     jobOrDate && typeof jobOrDate === "object"
-      ? (jobOrDate.startDate || jobOrDate.rows?.[0]?.startDate || "")
+      ? (resolveJobDisplayDates(jobOrDate).displayStartDate || "")
       : (jobOrDate || "");
   const ymd = parseInvoiceDateToYmd(raw);
   return ymd ? ymd.slice(0, 7) : "";
@@ -2994,7 +2993,7 @@ export function formatJobsRevealMonthKey(jobOrDate) {
 export function formatJobsRevealMonthLabel(jobOrDate) {
   const raw =
     jobOrDate && typeof jobOrDate === "object"
-      ? (jobOrDate.startDate || jobOrDate.rows?.[0]?.startDate || "")
+      ? (resolveJobDisplayDates(jobOrDate).displayStartDate || "")
       : (jobOrDate || "");
   const ymd = parseInvoiceDateToYmd(raw);
   if (!ymd) return "";
@@ -3009,7 +3008,7 @@ export function formatJobsRevealMonthLabel(jobOrDate) {
 export function formatJobsRevealFullMonthLabel(jobOrDate) {
   const raw =
     jobOrDate && typeof jobOrDate === "object"
-      ? (jobOrDate.startDate || jobOrDate.rows?.[0]?.startDate || "")
+      ? (resolveJobDisplayDates(jobOrDate).displayStartDate || "")
       : (jobOrDate || "");
   const ymd = parseInvoiceDateToYmd(raw);
   if (!ymd) return "";

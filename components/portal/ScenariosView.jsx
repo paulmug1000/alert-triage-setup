@@ -28,6 +28,8 @@ import {
   buildNodeCellPopoverData,
 } from "../../services/performanceExpansionHelper";
 import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
+import { JobPushedDateRange, JobPushedDateText } from "../PushedDateIndicator";
+import { resolveJobDisplayDates } from "../../utils/pipelineDateShiftHelpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
@@ -834,8 +836,8 @@ export default function ScenariosView({
   const sortedPipelineJobs = useMemo(() => {
     return [...pipelineJobs].sort((a, b) => {
       if (pipelineSort === "startDate-asc") {
-        const dA = parseDateSafe(a.startDate);
-        const dB = parseDateSafe(b.startDate);
+        const dA = parseDateSafe(resolveJobDisplayDates(a).displayStartDate);
+        const dB = parseDateSafe(resolveJobDisplayDates(b).displayStartDate);
         const tA = dA ? dA.getTime() : Infinity;
         const tB = dB ? dB.getTime() : Infinity;
         if (tA !== tB) return tA - tB;
@@ -859,8 +861,8 @@ export default function ScenariosView({
         return String(a.jobName || "").localeCompare(String(b.jobName || ""));
       }
       // Default: startDate-desc
-      const dA = parseDateSafe(a.startDate);
-      const dB = parseDateSafe(b.startDate);
+      const dA = parseDateSafe(resolveJobDisplayDates(a).displayStartDate);
+      const dB = parseDateSafe(resolveJobDisplayDates(b).displayStartDate);
       const tA = dA ? dA.getTime() : -Infinity;
       const tB = dB ? dB.getTime() : -Infinity;
       if (tB !== tA) return tB - tA;
@@ -3201,12 +3203,12 @@ export default function ScenariosView({
 
                       {/* Start Date */}
                       <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
-                        {formatDateDisplay(job.startDate)}
+                        <JobPushedDateText job={job} field="start" formatDate={formatDateDisplay} />
                       </td>
 
                       {/* End Date */}
                       <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
-                        {formatDateDisplay(job.endDate)}
+                        <JobPushedDateText job={job} field="end" formatDate={formatDateDisplay} />
                       </td>
 
                       {/* Likelihood */}
@@ -3349,7 +3351,7 @@ export default function ScenariosView({
                         {job.projectRetainer || (isRetainer ? "Retainer" : "Project")}
                       </span>
                       <span>
-                        {formatDateDisplay(job.startDate)} – {formatDateDisplay(job.endDate)}
+                        <JobPushedDateRange job={job} formatDate={formatDateDisplay} />
                       </span>
                       {dcNum > 0.005 && (
                         <span title={formatScenarioJobDualTooltip(job, formatMoney, thousandsSeparator, scenDcUi.hasBoth, scenDualFlags)}>· Costs {formatMoney(dcNum, 0)}</span>

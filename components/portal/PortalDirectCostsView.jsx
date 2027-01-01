@@ -10,6 +10,7 @@ import ApPaymentRunSchedulePill from "./directCosts/ApPaymentRunSchedulePill";
 import UnassignedItemsModal, { UnassignedAssignButton } from "../inbox/UnassignedItemsModal";
 import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { PushedDateText } from "../PushedDateIndicator";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import {
@@ -1931,7 +1932,17 @@ export default function PortalDirectCostsView({
                                               whiteSpace: "nowrap",
                                             }}
                                           >
-                                            {jobDateLabel}
+                                            <PushedDateText
+                                              isPushed={Boolean(aj.isDatePushed)}
+                                              iconSize={10}
+                                              tooltip={
+                                                aj.rawDateRangeLabel
+                                                  ? `Pushed forward from ${aj.rawDateRangeLabel} based on pipeline past-date settings`
+                                                  : "Pushed forward based on pipeline past-date settings"
+                                              }
+                                            >
+                                              {jobDateLabel}
+                                            </PushedDateText>
                                           </span>
                                         )}
                                         {aj.type === "Pipeline" && (

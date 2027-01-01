@@ -1305,6 +1305,7 @@ export async function buildPortalKeyDataPayload({
         isJobCosting,
         relLookup,
         deletedSigsSet: deletedSigsConfirmed,
+        dateRules: preloadedKiCtx?.tki?.date_adjustment_rules || relBundle?.tenantKeyInfo?.date_adjustment_rules || null,
       }),
       "Confirmed"
     );
@@ -1319,6 +1320,7 @@ export async function buildPortalKeyDataPayload({
         isJobCosting,
         relLookup,
         deletedSigsSet: deletedSigsPipeline,
+        dateRules: preloadedKiCtx?.tki?.date_adjustment_rules || relBundle?.tenantKeyInfo?.date_adjustment_rules || null,
       }),
       "Pipeline"
     );

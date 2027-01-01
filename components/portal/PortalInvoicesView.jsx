@@ -10,6 +10,7 @@ import UnassignedItemsModal, { UnassignedAssignButton } from "../inbox/Unassigne
 import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { PushedDateText } from "../PushedDateIndicator";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import {
@@ -2115,7 +2116,17 @@ export default function PortalInvoicesView({
                                               whiteSpace: "nowrap",
                                             }}
                                           >
-                                            {jobDateLabel}
+                                            <PushedDateText
+                                              isPushed={Boolean(aj.isDatePushed)}
+                                              iconSize={10}
+                                              tooltip={
+                                                aj.rawDateRangeLabel
+                                                  ? `Pushed forward from ${aj.rawDateRangeLabel} based on pipeline past-date settings`
+                                                  : "Pushed forward based on pipeline past-date settings"
+                                              }
+                                            >
+                                              {jobDateLabel}
+                                            </PushedDateText>
                                           </span>
                                         )}
                                         {aj.type === "Pipeline" && (

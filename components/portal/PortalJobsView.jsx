@@ -29,6 +29,7 @@ import { resolveDefaultStretchLeadSource } from "../../utils/bookingAdjustmentsE
 import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
 import { HighlightText } from "../jobsViewHelpers";
 import { CrmRowStatusPills } from "../jobs/JobsRoleExtensions";
+import { copyPushedDateFields, resolveJobDisplayDates } from "../../utils/pipelineDateShiftHelpers";
 import PortalJobEditModal, { formInputStyle } from "./PortalJobEditModal";
 import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
@@ -418,6 +419,10 @@ export default function PortalJobsView({
       customerName: jobObj?.client || "",
       jobName: jobObj?.seriesName || jobObj?.jobName || "",
       projectCode: jobObj?.projectCode || "",
+      startDate: jobObj?.startDate || "",
+      endDate: jobObj?.endDate || "",
+      noEndDate: Boolean(jobObj?.noEndDate),
+      ...copyPushedDateFields(jobObj),
       feeRevenue: revNum,
       rechargedExpenses: rechNum,
       directCosts: dcNum,
@@ -1838,12 +1843,12 @@ export default function PortalJobsView({
           return (a.client || "").localeCompare(b.client || "");
         }
         if (sortBy === "startDateDesc" || sortBy === "startDateAsc") {
-          const cmp = compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), sortBy === "startDateAsc");
+          const cmp = compareDatesWithBlankLast(getSortDateTs(resolveJobDisplayDates(a).displayStartDate), getSortDateTs(resolveJobDisplayDates(b).displayStartDate), sortBy === "startDateAsc");
           if (cmp !== 0) return cmp;
           return (a.client || "").localeCompare(b.client || "");
         }
         if (sortBy === "endDateDesc" || sortBy === "endDateAsc") {
-          const cmp = compareDatesWithBlankLast(getSortDateTs(a.endDate, true), getSortDateTs(b.endDate, true), sortBy === "endDateAsc");
+          const cmp = compareDatesWithBlankLast(getSortDateTs(resolveJobDisplayDates(a).displayEndDate, true), getSortDateTs(resolveJobDisplayDates(b).displayEndDate, true), sortBy === "endDateAsc");
           if (cmp !== 0) return cmp;
           return (a.client || "").localeCompare(b.client || "");
         }
@@ -1878,16 +1883,16 @@ export default function PortalJobsView({
           const revA = getRevVal(a);
           const revB = getRevVal(b);
           if (revB !== revA) return sortBy === "revDesc" ? revB - revA : revA - revB;
-          return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
+          return compareDatesWithBlankLast(getSortDateTs(resolveJobDisplayDates(a).displayStartDate), getSortDateTs(resolveJobDisplayDates(b).displayStartDate), false);
         }
         if (sortBy === "costsDesc" || sortBy === "costsAsc") {
           const cA = getCostsVal(a);
           const cB = getCostsVal(b);
           if (cB !== cA) return sortBy === "costsDesc" ? cB - cA : cA - cB;
-          return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
+          return compareDatesWithBlankLast(getSortDateTs(resolveJobDisplayDates(a).displayStartDate), getSortDateTs(resolveJobDisplayDates(b).displayStartDate), false);
         }
         // Default: Start date (ascending)
-        return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), true);
+        return compareDatesWithBlankLast(getSortDateTs(resolveJobDisplayDates(a).displayStartDate), getSortDateTs(resolveJobDisplayDates(b).displayStartDate), true);
       });
 
       return list;
@@ -2990,6 +2995,9 @@ export default function PortalJobsView({
       startDate: toInputDateFormat(job?.startDate),
       endDate: hasNoEndDate ? "" : toInputDateFormat(job?.endDate),
       noEndDate: hasNoEndDate,
+      isDatePushed: Boolean(job?.isDatePushed),
+      pushedStartDate: job?.pushedStartDate || "",
+      pushedEndDate: job?.pushedEndDate || "",
       revenue: normalizeAmount(job?.revenue),
       directCosts: normalizeAmount(job?.directCosts),
       inheritedPlaceholderDefaults: null,
@@ -4285,13 +4293,16 @@ export default function PortalJobsView({
       ...(dcUi.showJobDirectCosts ? [dcUi.jobDirectCostsLabel] : []),
       "Likelihood", "Start date", "End date", "Product line", "Lead source",
     ];
-    const rowsData = (filteredJobs || []).map((j) => [
-      j.type || "", j.client || "", j.jobName || "", j.projectRetainer || "",
-      j.revenue ? formatGBP(j.revenue) : "",
-      ...(dcUi.showJobDirectCosts ? [j.directCosts ? formatGBP(j.directCosts) : ""] : []),
-      formatLikelihood(j.likelihood) || "", formatDateDMmmYy(j.startDate), formatDateDMmmYy(j.endDate),
-      j.productLine || "", j.leadSource || "",
-    ]);
+    const rowsData = (filteredJobs || []).map((j) => {
+      const effDates = resolveJobDisplayDates(j);
+      return [
+        j.type || "", j.client || "", j.jobName || "", j.projectRetainer || "",
+        j.revenue ? formatGBP(j.revenue) : "",
+        ...(dcUi.showJobDirectCosts ? [j.directCosts ? formatGBP(j.directCosts) : ""] : []),
+        formatLikelihood(j.likelihood) || "", formatDateDMmmYy(effDates.displayStartDate), formatDateDMmmYy(effDates.displayEndDate),
+        j.productLine || "", j.leadSource || "",
+      ];
+    });
 
     downloadCsv(`Pulse_Jobs_${dateStr}.csv`, [header, ...rowsData]);
   };

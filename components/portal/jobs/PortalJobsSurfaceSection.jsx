@@ -17,6 +17,7 @@ import { getPortalJobNestedMatchSummary, isJobRetainerRecord } from "../../../ut
 import { normalizeOverrideProjectCode } from "../../../utils/crmSyncPermissions";
 import { parseMoney } from "../../../services/deepDiveHelper";
 import { JOBS_PERIOD_OPTIONS } from "../PortalJobsView";
+import { JobPushedDateRange, JobPushedDateText } from "../../PushedDateIndicator";
 
 export function PortalJobsSurfaceSection({ ctx }) {
   const {
@@ -2135,12 +2136,12 @@ export function PortalJobsSurfaceSection({ ctx }) {
 
                       {/* Start Date */}
                       <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-xs, 12px)", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
-                        {formatDateDMmmYy(job.startDate)}
+                        <JobPushedDateText job={job} field="start" formatDate={formatDateDMmmYy} />
                       </td>
 
                       {/* End Date */}
                       <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-xs, 12px)", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
-                        <div>{formatDateDMmmYy(job.endDate)}</div>
+                        <div><JobPushedDateText job={job} field="end" formatDate={formatDateDMmmYy} /></div>
                         {(() => {
                           if (!isJobRetainerRecord(job)) return null;
                           const rMeta = retainerMetaByJob.get(job);
@@ -2933,7 +2934,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "4px", borderTop: "1px solid #f1f5f9", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <span>
-                          {formatDateDMmmYy(job.startDate)} – {formatDateDMmmYy(job.endDate)}
+                          <JobPushedDateRange job={job} formatDate={formatDateDMmmYy} />
                         </span>
                         {job.dateConfirmed && addedBadgeInfo.isNew && (
                           <>

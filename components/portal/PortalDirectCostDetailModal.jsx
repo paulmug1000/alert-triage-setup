@@ -17,6 +17,7 @@ import DirectCostPaymentTimingSection from "./directCosts/DirectCostPaymentTimin
 import PaymentTranchesSection from "./PaymentTranchesSection";
 import BillLineSplitterPanel from "./directCosts/BillLineSplitterPanel";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { PushedDateText } from "../PushedDateIndicator";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { resolveEffectiveContractorMonthState } from "../outgoings/ContractorsRoleExtensions";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
@@ -2719,10 +2720,20 @@ export default function PortalDirectCostDetailModal({
                           {(attJob.dateRangeLabel || attJob.startDate) && (
                             <span>
                               {" "}·{" "}
-                              {attJob.dateRangeLabel ||
-                                `${formatInvoiceDateDdMmmYy(attJob.startDate)} – ${
-                                  attJob.noEndDate ? "No end date" : formatInvoiceDateDdMmmYy(attJob.endDate)
-                                }`}
+                              <PushedDateText
+                                isPushed={Boolean(attJob.isDatePushed)}
+                                iconSize={10}
+                                tooltip={
+                                  attJob.rawDateRangeLabel
+                                    ? `Pushed forward from ${attJob.rawDateRangeLabel} based on pipeline past-date settings`
+                                    : "Pushed forward based on pipeline past-date settings"
+                                }
+                              >
+                                {attJob.dateRangeLabel ||
+                                  `${formatInvoiceDateDdMmmYy(attJob.startDate)} – ${
+                                    attJob.noEndDate ? "No end date" : formatInvoiceDateDdMmmYy(attJob.endDate)
+                                  }`}
+                              </PushedDateText>
                             </span>
                           )}
                           {(item.attachedJobs.length > 1 || Math.abs((attJob.allocatedNetAmount || 0) - (item.netAmount || 0)) > 0.05) && (

@@ -12,6 +12,7 @@ import { readPortalSearchParams, syncPortalViewParams } from "../../utils/portal
 import { downloadCsv, sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel } from "../../utils/helpers";
 import { toast, dismissToast } from "../../utils/toastManager";
 import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
+import { JobPushedDateText } from "../PushedDateIndicator";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -1131,10 +1132,10 @@ export default function PortalCommissionsView({
                             </div>
                           </td>
                           <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
-                            {fmtPulseDate(agr.jobStartDate)}
+                            <JobPushedDateText job={agr} field="start" formatDate={fmtPulseDate} />
                           </td>
                           <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
-                            {agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}
+                            <JobPushedDateText job={agr} field="end" noEnd={Boolean(agr.jobNoEndDate)} formatDate={fmtPulseDate} />
                           </td>
                           <td style={{ padding: "10px 12px" }}>
                             <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: agr.tabType === "pipeline" ? "#e0f2fe" : "#dcfce7", color: agr.tabType === "pipeline" ? "#0369a1" : "#166534" }}>
@@ -1375,8 +1376,8 @@ export default function PortalCommissionsView({
                         </span>
                       ) : null}
                       {renderDealTypeBadge(isRet)}
-                      {agr.jobStartDate ? <span>{`· ${fmtPulseDate(agr.jobStartDate)}`}</span> : null}
-                      {agr.jobNoEndDate || agr.jobEndDate ? <span>{`– ${agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}`}</span> : null}
+                      {agr.jobStartDate ? <span>{"· "}<JobPushedDateText job={agr} field="start" iconSize={10} formatDate={fmtPulseDate} /></span> : null}
+                      {agr.jobNoEndDate || agr.jobEndDate ? <span>{"– "}<JobPushedDateText job={agr} field="end" noEnd={Boolean(agr.jobNoEndDate)} iconSize={10} formatDate={fmtPulseDate} /></span> : null}
                     </div>
                     <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                       {formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient, onlyContrClient)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}

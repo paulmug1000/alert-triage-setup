@@ -14,6 +14,7 @@ import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
+import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateShiftHelpers.js";
 import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
 
@@ -1505,8 +1506,11 @@ export function parsePortalJobsFromFormattedRows({
   isJobCosting = false,
   relLookup = null,
   deletedSigsSet = null,
+  dateRules = null,
 }) {
   if (!Array.isArray(rows) || rows.length < 2) return [];
+  const effectiveDateRules = dateRules || relLookup?.tenantKeyInfo?.date_adjustment_rules || {};
+  const portalTodayYmd = getLondonTodayYmd();
   const maxRow = rows.length;
   let realLastRow = 1;
   for (let i = maxRow - 1; i >= 1; i--) {
@@ -1969,6 +1973,7 @@ export function parsePortalJobsFromFormattedRows({
         erEndDate: parseDateToYMD(rawErEnd, true),
         adjStartDate: parseDateToYMD(rawEqStart, false),
         adjEndDate: parseDateToYMD(rawErEnd, true),
+        ...(jobType === "Pipeline" ? buildPushedDateFields({ jobType: projectRetainer, startDate: startDateRaw, endDate: endDateRaw, noEndDate: Boolean(relJob?.no_end_date || isNoEndDateSentinel(endDate)), likelihoodPct: likelihoodNum, copiedToConfirmed: false, dateRules: effectiveDateRules, isPipeline: true, todayYmd: portalTodayYmd }) : {}),
         ...(() => {
           const extra = {};
           const tkiCurrency = String(relLookup?.tenantKeyInfo?.primary_currency || relLookup?.tenantKeyInfo?.currency_code || relLookup?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();

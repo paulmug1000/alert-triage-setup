@@ -7,7 +7,7 @@ export default function FleetMatrixUnsavedModal({
   onStay,
   onDiscard,
 }) {
-  useModalEscape({ isOpen, onClose: onStay, priority: MODAL_ESCAPE_PRIORITY.CONFIRM });
+  useModalEscape(Boolean(isOpen), onStay, { priority: MODAL_ESCAPE_PRIORITY.CONFIRM });
   if (!isOpen) return null;
 
   return (

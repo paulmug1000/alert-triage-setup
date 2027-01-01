@@ -241,6 +241,7 @@ export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ, { textOnl
 
     const toSafeYmd = (v) => {
       if (v === null || v === undefined || v === "") return null;
+      if (typeof v === "number" && (v < 36526 || v >= 70000)) return null;
       return normalizeDateToYmd_(v, timeZone) || null;
     };
 

@@ -31,6 +31,7 @@ import { memoryCache } from "./cacheService.js";
 import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { buildBlankPoolRowMoveRequest } from "./sheetBridge/sheetBridgeStructuralRowPool.js";
 import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import {
@@ -3345,32 +3346,24 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       };
     });
 
-    // If any month needs additional overflow child rows, insert bottom-up so row numbers shift cleanly
+    // If any month needs additional overflow child rows, pull blank rows up bottom-up via moveDimension (never insertDimension mid-sheet)
     const insertions = monthPlan.filter(p => p.extraRowsToInsert > 0).sort((a, b) => b.m.rowNum - a.m.rowNum);
     if (insertions.length > 0) {
-      const dimRequests = insertions.map((p) => {
-        const lastRowNum = p.m.overflowRows.length > 0
-          ? p.m.overflowRows[p.m.overflowRows.length - 1].rowNum
-          : p.m.rowNum;
-        return {
-          insertDimension: {
-            range: {
-              sheetId: gridSheetId,
-              dimension: "ROWS",
-              startIndex: lastRowNum, // 0-based index directly below lastRowNum (1-based)
-              endIndex: lastRowNum + p.extraRowsToInsert,
-            },
-            inheritFromBefore: false,
-          },
-        };
-      });
-      await withRetry(() =>
-        sheets.spreadsheets.batchUpdate({
-          spreadsheetId: sheetIdClean,
-          requestBody: { requests: dimRequests },
-          _skipFormulaRecompute: true,
-        })
-      );
+      let currentMaxRows = confirmedSheet.properties.gridProperties?.rowCount || 5002;
+      const trueLastRow = await retFindTrueLastRow(sheets, sheetIdClean, rows);
+      const totalExtra = insertions.reduce((sum, p) => sum + p.extraRowsToInsert, 0);
+      const dimRequests = [];
+      if (currentMaxRows - 1 - totalExtra <= trueLastRow + 1) {
+        const nextMaxRows = Math.max(currentMaxRows, trueLastRow + totalExtra + 15);
+        dimRequests.push({ insertDimension: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: nextMaxRows }, inheritFromBefore: true } }); // tail-capacity-append-only
+        currentMaxRows = nextMaxRows;
+      }
+      for (const p of insertions) {
+        const lastRowNum = p.m.overflowRows.length > 0 ? p.m.overflowRows[p.m.overflowRows.length - 1].rowNum : p.m.rowNum;
+        dimRequests.push(buildBlankPoolRowMoveRequest({ tabName: "Confirmed", sheetId: gridSheetId, destStartIndex0: lastRowNum, count: p.extraRowsToInsert, maxActiveRow1: trueLastRow + totalExtra, sheetRowCount: currentMaxRows }));
+        dimRequests.push({ updateDimensionProperties: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: lastRowNum, endIndex: lastRowNum + p.extraRowsToInsert }, properties: { hiddenByUser: false }, fields: "hiddenByUser" } });
+      }
+      await withRetry(() => sheets.spreadsheets.batchUpdate({ spreadsheetId: sheetIdClean, requestBody: { requests: dimRequests }, _skipFormulaRecompute: true }));
       // Update rowNum offsets after bottom-up insertions
       for (const ins of insertions) {
         const insertAfter = ins.m.overflowRows.length > 0
@@ -4217,20 +4210,17 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
       const extraRowsToInsert = Math.max(0, rowsNeeded - groupRowNums.length);
       if (extraRowsToInsert > 0) {
         const insertAfter = groupRowNums[groupRowNums.length - 1];
-        await withRetry(() =>
-          sheets.spreadsheets.batchUpdate({
-            spreadsheetId: sheetIdClean,
-            requestBody: {
-              requests: [{
-                insertDimension: {
-                  range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: insertAfter, endIndex: insertAfter + extraRowsToInsert },
-                  inheritFromBefore: false,
-                },
-              }],
-            },
-            _skipFormulaRecompute: true,
-          })
-        );
+        let currentMaxRows = targetSheetObj.properties.gridProperties?.rowCount || (effectiveTab === "Pipeline" ? 1000 : 5002);
+        const trueLastRow = await retFindTrueLastRow(sheets, sheetIdClean, rows);
+        const dimRequests = [];
+        if (currentMaxRows - 1 - extraRowsToInsert <= Math.max(insertAfter, trueLastRow + 1)) {
+          const nextMaxRows = Math.max(insertAfter, trueLastRow + 1) + extraRowsToInsert + 15;
+          dimRequests.push({ insertDimension: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: nextMaxRows }, inheritFromBefore: true } }); // tail-capacity-append-only
+          currentMaxRows = nextMaxRows;
+        }
+        dimRequests.push(buildBlankPoolRowMoveRequest({ tabName: effectiveTab, sheetId: gridSheetId, destStartIndex0: insertAfter, count: extraRowsToInsert, maxActiveRow1: Math.max(insertAfter, trueLastRow + 1), sheetRowCount: currentMaxRows }));
+        dimRequests.push({ updateDimensionProperties: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: insertAfter, endIndex: insertAfter + extraRowsToInsert }, properties: { hiddenByUser: false }, fields: "hiddenByUser" } });
+        await withRetry(() => sheets.spreadsheets.batchUpdate({ spreadsheetId: sheetIdClean, requestBody: { requests: dimRequests }, _skipFormulaRecompute: true }));
         for (let k = 1; k <= extraRowsToInsert; k++) {
           groupRowNums.push(insertAfter + k);
         }

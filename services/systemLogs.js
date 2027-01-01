@@ -89,7 +89,7 @@ export async function logProactiveCheckRun(sheets, automationCommanderSheetId, {
           spreadsheetId: automationCommanderSheetId,
           requestBody: {
             requests: [{
-              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } }, // non-job-tab-dimension-ok (log rotation)
             }]
           },
         }));
@@ -250,7 +250,7 @@ export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clie
           spreadsheetId: automationCommanderSheetId,
           requestBody: {
             requests: [{
-              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } }, // non-job-tab-dimension-ok (log rotation)
             }]
           },
         }));
@@ -363,7 +363,7 @@ export async function logPrecomputeRun(sheets, automationCommanderSheetId, { cli
           spreadsheetId: automationCommanderSheetId,
           requestBody: {
             requests: [{
-              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } }, // non-job-tab-dimension-ok (log rotation)
             }]
           },
         }));
@@ -534,7 +534,7 @@ export async function logBuildOptionsRun(sheets, automationCommanderSheetId, { p
           spreadsheetId: automationCommanderSheetId,
           requestBody: {
             requests: [{
-              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } }, // non-job-tab-dimension-ok (log rotation)
             }]
           },
         }));

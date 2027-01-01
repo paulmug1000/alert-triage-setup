@@ -20,7 +20,7 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { projectRelationalTabForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import { buildJobNoteKey } from "../utils/pulseNotesKeys.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
-import { splitEntityFormulasAndNotes, extractFixedRetainerPeriodsForJob, isFixedScheduleRetainerJob, reconcileInboundSheetJobSlotsWithBridgeMap, JOB_FIELD_TO_COL, INVOICE_REL_TO_FIELD, EXPENSE_REL_TO_FIELD } from "./phase8BridgeLayoutService.js";
+import { splitEntityFormulasAndNotes, extractFixedRetainerPeriodsForJob, deduplicateDesiredRetainerPeriodsByYm, isFixedScheduleRetainerJob, reconcileInboundSheetJobSlotsWithBridgeMap, JOB_FIELD_TO_COL, INVOICE_REL_TO_FIELD, EXPENSE_REL_TO_FIELD } from "./phase8BridgeLayoutService.js";
 import { renderJobSemanticFormulaToSheetA1, getCompilerJobFieldToColMap } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import { classifyInvoiceEntityTier, classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
 import { computeJobVectors } from "./calcEngine/jobVectors.js";
@@ -3443,45 +3443,44 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     }
   }
 
-  const desiredPeriodKeys = new Set(desiredPeriods.map((p) => `${p.job_id}:${p.period_index}`));
-  const obsoletePeriodIds = (existingPeriods || [])
-    .filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`))
-    .map((ep) => ep.id);
+  const dedupedDesiredPeriods = deduplicateDesiredRetainerPeriodsByYm(desiredPeriods);
+  const desiredPeriodKeys = new Set(dedupedDesiredPeriods.map((p) => `${p.job_id}:${p.period_index}`));
+  const allAffectedPeriodJobIds = [...new Set([...dedupedDesiredPeriods.map((p) => p.job_id), ...(existingPeriods || []).map((ep) => ep.job_id)].filter(Boolean))];
+  const liveExistingPeriods = [...(existingPeriods || [])];
+  const seenPeriodIds = new Set(liveExistingPeriods.map((ep) => ep?.id).filter(Boolean));
+  for (let i = 0; i < allAffectedPeriodJobIds.length; i += 200) {
+    try {
+      const res = await fetchAllPagedRows((from, to) => supabase.from("pulse_retainer_periods").select("id, job_id, period_index, period_ym").eq("client_id", ctx.clientId).in("job_id", allAffectedPeriodJobIds.slice(i, i + 200)).order("id", { ascending: true }).range(from, to));
+      if (!res?.error) for (const r of res?.data || []) { if (r?.id && !seenPeriodIds.has(r.id)) { seenPeriodIds.add(r.id); liveExistingPeriods.push(r); } }
+    } catch (_) { }
+  }
+  const obsoletePeriodIds = liveExistingPeriods.filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`)).map((ep) => ep.id);
   for (let i = 0; i < obsoletePeriodIds.length; i += 200) {
-    const { error: delPerErr } = await supabase
-      .from("pulse_retainer_periods")
-      .delete()
-      .in("id", obsoletePeriodIds.slice(i, i + 200));
+    const { error: delPerErr } = await supabase.from("pulse_retainer_periods").delete().in("id", obsoletePeriodIds.slice(i, i + 200));
     if (delPerErr) throw new Error(`Failed deleting obsolete pulse_retainer_periods (${ctx.clientName}): ${delPerErr.message}`);
   }
   // Clear colliding non-empty period_ym on surviving shifted rows before upserting (uq_pulse_retainer_periods_job_ym)
   const desiredIdxByJobYm = new Map();
-  for (const p of desiredPeriods) {
+  for (const p of dedupedDesiredPeriods) {
     const ym = String(p.period_ym || "").trim();
     if (ym) desiredIdxByJobYm.set(`${p.job_id}::${ym}`, Number(p.period_index));
   }
-  const collidingSurvivingPeriodIds = (existingPeriods || [])
-    .filter((ep) => {
-      if (!desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`)) return false;
-      const epYm = String(ep.period_ym || "").trim();
-      if (!epYm) return false;
-      const targetIdx = desiredIdxByJobYm.get(`${ep.job_id}::${epYm}`);
-      return targetIdx !== undefined && targetIdx !== Number(ep.period_index);
-    })
-    .map((ep) => ep.id);
+  const collidingSurvivingPeriodIds = liveExistingPeriods.filter((ep) => {
+    if (!desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`)) return false;
+    const epYm = String(ep.period_ym || "").trim();
+    if (!epYm) return false;
+    const targetIdx = desiredIdxByJobYm.get(`${ep.job_id}::${epYm}`);
+    return targetIdx !== undefined && targetIdx !== Number(ep.period_index);
+  }).map((ep) => ep.id);
   for (let i = 0; i < collidingSurvivingPeriodIds.length; i += 200) {
-    const { error: clrYmErr } = await supabase
-      .from("pulse_retainer_periods")
-      .update({ period_ym: "" })
-      .eq("client_id", ctx.clientId)
-      .in("id", collidingSurvivingPeriodIds.slice(i, i + 200));
+    const { error: clrYmErr } = await supabase.from("pulse_retainer_periods").update({ period_ym: "" }).eq("client_id", ctx.clientId).in("id", collidingSurvivingPeriodIds.slice(i, i + 200));
     if (clrYmErr) throw new Error(`Failed clearing shifted pulse_retainer_periods period_ym (${ctx.clientName}): ${clrYmErr.message}`);
   }
 
   const periodIdByJobIdx = new Map();
   const desiredPeriodLayoutMeta = [];
-  if (desiredPeriods.length > 0) {
-    const periodPayloads = desiredPeriods.map(({ _tabName, _parentRow, ...rest }) => rest);
+  if (dedupedDesiredPeriods.length > 0) {
+    const periodPayloads = dedupedDesiredPeriods.map(({ _tabName, _parentRow, ...rest }) => rest);
     for (let i = 0; i < periodPayloads.length; i += 200) {
       const { data: upPeriods, error: pErr } = await supabase
         .from("pulse_retainer_periods")

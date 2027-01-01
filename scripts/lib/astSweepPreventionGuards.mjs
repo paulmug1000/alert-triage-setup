@@ -510,6 +510,72 @@ export function buildSweepGuardRatchetBaseline(appRoot) {
 const RAW_CELLS_OVER_TYPED_RE =
   /(?:hasRaw|rawCells\.length)\s*\?\s*\(?\s*rawCells\[\d+\][^:\n]*:\s*\(?\s*(?:inv|exp|invSlot|expSlot)\??\.(?:amount|status|invoice_ref|send_date|days_to_pay|of_which_recharged|cost_month|description|vat_applicable|received_date|external_app_id)\b|(?:rawCells\[\d+\]|raw_cells\??\.\[\d+\])\s*\?\?\s*(?:inv|exp|invSlot|expSlot|[A-Za-z_]\w*)\??\.(?:amount|status|invoice_ref|send_date|days_to_pay|of_which_recharged|cost_month|description|vat_applicable|received_date|external_app_id)\b/;
 
+const ALLOWED_TAIL_START_INDEX_RE = /^(?:curRows|currentMaxRows|sheetRowCount|postRows|props\.rowCount|calcTabMeta\.rowCount|calcCurRows|Math\.max\(\s*1\s*,\s*Number\(calcTabMeta\.rowCount)/;
+
+/**
+ * Flags mid-sheet `insertDimension` or `deleteDimension` calls on ROWS inside
+ * `services/` so pre-allocated job tabs (`Confirmed` = 5,002, `Pipeline` = 1,000)
+ * strictly obey the `moveDimension`-only blank row pool invariant (`v3.243`).
+ */
+export function scanForbiddenMidSheetInsertDeleteDimension(sf, src, relPath) {
+  const out = [];
+  if (!sf || !relPath.startsWith("services/")) return out;
+  const srcLines = String(src || "").split(/\r?\n/);
+
+  const getObjProp = (objLit, propName) => {
+    if (!objLit || !ts.isObjectLiteralExpression(objLit)) return null;
+    for (const prop of objLit.properties) {
+      if (!ts.isPropertyAssignment(prop)) continue;
+      const nameText = ts.isIdentifier(prop.name)
+        ? prop.name.text
+        : ts.isStringLiteral(prop.name)
+          ? prop.name.text
+          : "";
+      if (nameText === propName) return prop.initializer;
+    }
+    return null;
+  };
+
+  const visit = (node) => {
+    if (ts.isPropertyAssignment(node)) {
+      const nameText = ts.isIdentifier(node.name)
+        ? node.name.text
+        : ts.isStringLiteral(node.name)
+          ? node.name.text
+          : "";
+      if (nameText === "insertDimension" || nameText === "deleteDimension") {
+        const rangeObj = getObjProp(node.initializer, "range");
+        const dimInit = getObjProp(rangeObj, "dimension");
+        const dimText = dimInit ? dimInit.getText(sf).replace(/["']/g, "") : "ROWS";
+        if (dimText !== "COLUMNS") {
+          const ln = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
+          const curLine = srcLines[ln] || "";
+          const prevLine = ln > 0 ? srcLines[ln - 1] || "" : "";
+          const windowText = `${prevLine}\n${curLine}`;
+          const hasNonJobOk = windowText.includes("non-job-tab-dimension-ok");
+          const hasTailOk = windowText.includes("tail-capacity-append-only");
+          const startInit = getObjProp(rangeObj, "startIndex");
+          const startText = startInit ? startInit.getText(sf).trim() : "";
+          const isExplicitTailInsert =
+            nameText === "insertDimension" &&
+            (hasTailOk || ALLOWED_TAIL_START_INDEX_RE.test(startText));
+          if (!hasNonJobOk && !isExplicitTailInsert) {
+            out.push({
+              rule: "MID_SHEET_INSERT_DELETE_DIMENSION_FORBIDDEN",
+              file: relPath,
+              line: ln + 1,
+              message: `Forbidden mid-sheet "${nameText}" (startIndex=${startText || "?"}) in "${relPath}:${ln + 1}". Use buildBlankPoolRowMoveRequest() / moveDimension from the trailing blank pool instead (never insert or delete rows inside Confirmed/Pipeline).`,
+            });
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 /**
  * Flags expressions that read stale `raw_cells[...]` ahead of typed
  * `pulse_job_invoices` / `pulse_job_expenses` columns (`v3.242` Bug 2 guard).
@@ -582,7 +648,10 @@ export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCac
         relPath.startsWith("components/") &&
         relPath.endsWith("Modal.jsx") &&
         src.includes("resolve_proactive_alert");
-      if (needsDateInputAst || needsPagedAst || needsDeferredCommitAst || needsRecalcLoopAst || needsModalResolveFetchAst) {
+      const needsDimensionAst =
+        relPath.startsWith("services/") &&
+        (src.includes("insertDimension") || src.includes("deleteDimension"));
+      if (needsDateInputAst || needsPagedAst || needsDeferredCommitAst || needsRecalcLoopAst || needsModalResolveFetchAst || needsDimensionAst) {
         const sf = getOrParseAst(absPath, src, astCache);
         if (needsDateInputAst) {
           violations.push(...scanDateInputSyntheticEventTraps(sf, relPath));
@@ -592,6 +661,9 @@ export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCac
         }
         if (needsDeferredCommitAst) {
           violations.push(...scanDiscardedDeferredCommitResult(sf, relPath));
+        }
+        if (needsDimensionAst) {
+          violations.push(...scanForbiddenMidSheetInsertDeleteDimension(sf, src, relPath));
         }
         if (needsRecalcLoopAst) {
           const srcLines = src.split(/\r?\n/);

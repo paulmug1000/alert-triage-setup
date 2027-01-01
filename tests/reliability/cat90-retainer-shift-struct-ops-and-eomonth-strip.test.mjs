@@ -352,14 +352,13 @@ test("Cat90.2: repackClientBridgeLayoutMap uniformly shifts subsequent jobs, pre
 
   const baselines = supabase.__getRows("pulse_sheet_bridge_baselines");
   const pendingOps = baselines[0]?.tabs?.__pending_structural_ops || [];
-  assert.ok(pendingOps.length >= 1, "Expected insertDimension structural op to be recorded in durable baseline");
-  const insOp = pendingOps.find((op) => op.tabName === "Confirmed" && op.req?.insertDimension);
-  assert.ok(insOp, "Expected Confirmed insertDimension op");
-  assert.deepEqual(insOp.req.insertDimension.range, {
-    sheetId: 1,
-    dimension: "ROWS",
-    startIndex: 12,
-    endIndex: 14,
+  assert.ok(pendingOps.length >= 1, "Expected moveDimension structural op to be recorded in durable baseline");
+  assert.equal(pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.insertDimension), false, "Must never stage mid-sheet insertDimension on Confirmed");
+  const moveOp = pendingOps.find((op) => op.tabName === "Confirmed" && op.req?.moveDimension);
+  assert.ok(moveOp, "Expected Confirmed moveDimension op");
+  assert.deepEqual(moveOp.req.moveDimension, {
+    source: { sheetId: 1, dimension: "ROWS", startIndex: 4999, endIndex: 5001 },
+    destinationIndex: 12,
   });
 });
 

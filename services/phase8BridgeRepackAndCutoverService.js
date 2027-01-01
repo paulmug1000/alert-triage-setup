@@ -6,6 +6,7 @@ import { preloadClientRelationalJobsBundle, projectRelationalModelToTabGrid, pro
 import { projectContractorEntriesToOutgNotesGrid } from "./relationalInputsService.js";
 import { isActiveClientRow, parseVariableRetainerTag } from "../utils/helpers.js";
 import { PROTOTYPE_KEYS, UUID_REGEX, checkPhase8SchemaStatus, checkPhase8efSchemaStatus, extractFixedRetainerPeriodsForJob, isEmptyGhostFormulaSlot_, isFixedScheduleRetainerJob, isFormulaStr_, normalizeTextKey_, packTabJobsToVirtualLayout, reconcileInboundSheetJobSlotsWithBridgeMap, rewriteSheetFormulaForRowAndSlotShift, setClientPhase8Mode, sortPackableSlots3Tier_, splitEntityFormulasAndNotes } from "./phase8BridgeLayoutService.js";
+import { buildBlankPoolRowMoveRequest } from "./sheetBridge/sheetBridgeStructuralRowPool.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/phase8BridgeRepackAndCutoverService.js must never run in browser code.");
@@ -422,21 +423,29 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       !ctx?._suppressBridgeOutbound
     ) {
       const virtualGid = effectiveTab === "Pipeline" ? 2 : 1;
+      const { data: tailJobs } = await supabase
+        .from("pulse_jobs")
+        .select("sheet_row_num, sheet_child_row_count")
+        .eq("client_id", ctx.clientId)
+        .eq("tab_type", effectiveTab.toLowerCase())
+        .order("sheet_row_num", { ascending: false })
+        .limit(5);
+      const maxActiveRow1 = Math.max(
+        oldRowNum + newChildCount,
+        nextJobRow1 + insertCount,
+        ...(Array.isArray(tailJobs) ? tailJobs : []).map((r) => (Number(r.sheet_row_num) || 0) + (Number(r.sheet_child_row_count) || 0))
+      );
       const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
       await recordBridgeStructuralRequests(
         ctx.clientName,
         [
-          {
-            insertDimension: {
-              range: {
-                sheetId: virtualGid,
-                dimension: "ROWS",
-                startIndex: nextJobRow1 - 1,
-                endIndex: nextJobRow1 - 1 + insertCount,
-              },
-              inheritFromBefore: true,
-            },
-          },
+          buildBlankPoolRowMoveRequest({
+            tabName: effectiveTab,
+            sheetId: virtualGid,
+            destStartIndex0: nextJobRow1 - 1,
+            count: insertCount,
+            maxActiveRow1,
+          }),
         ],
         new Map([[virtualGid, { tab_name: effectiveTab }]])
       );
@@ -1887,19 +1896,20 @@ export async function repackClientBridgeLayoutMap(
       } else if (totalInsertCount > 0) {
         const virtualGid = tabName === "Pipeline" ? 2 : 1;
         const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
+        let runningMaxActiveRow1 = cursorRow;
         await recordBridgeStructuralRequests(
           ctx.clientName,
-          autoInsertOps.map((op) => ({
-            insertDimension: {
-              range: {
-                sheetId: virtualGid,
-                dimension: "ROWS",
-                startIndex: op.startIndex0,
-                endIndex: op.startIndex0 + op.count,
-              },
-              inheritFromBefore: true,
-            },
-          })),
+          autoInsertOps.map((op) => {
+            const req = buildBlankPoolRowMoveRequest({
+              tabName,
+              sheetId: virtualGid,
+              destStartIndex0: op.startIndex0,
+              count: op.count,
+              maxActiveRow1: runningMaxActiveRow1,
+            });
+            runningMaxActiveRow1 += op.count;
+            return req;
+          }),
           new Map([[virtualGid, { tab_name: tabName }]])
         );
       }

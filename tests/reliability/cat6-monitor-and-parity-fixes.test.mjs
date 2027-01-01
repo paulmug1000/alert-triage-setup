@@ -2254,15 +2254,21 @@ test("26. DirDashList preserves verbatim string dates, contractor reconciliation
 
   const baselinesAfter = supabase.__getRows("pulse_sheet_bridge_baselines");
   const pendingOps = baselinesAfter[0]?.tabs?.__pending_structural_ops || [];
+  assert.equal(
+    pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.insertDimension),
+    false,
+    "Part C: must never emit mid-sheet insertDimension on Confirmed"
+  );
   assert.ok(
     pendingOps.some(
       (op) =>
         op.tabName === "Confirmed" &&
-        op.req?.insertDimension?.range?.dimension === "ROWS" &&
-        op.req.insertDimension.range.startIndex === 10 &&
-        op.req.insertDimension.range.endIndex === 11
+        op.req?.moveDimension?.source?.dimension === "ROWS" &&
+        op.req.moveDimension.source.startIndex === 5000 &&
+        op.req.moveDimension.source.endIndex === 5001 &&
+        op.req.moveDimension.destinationIndex === 10
     ),
-    "Part C: insertDimension structural op recorded at 0-based startIndex 10 (1-indexed Row 11)"
+    "Part C: moveDimension blank-pool structural op recorded to 0-based destinationIndex 10 (1-indexed Row 11)"
   );
 });
 

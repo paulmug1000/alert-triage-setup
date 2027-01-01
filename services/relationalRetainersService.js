@@ -43,6 +43,7 @@ import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { attachJobCostingOptOutPayload, checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { buildWave10JobRowFormulas } from "./sheetBridge/wave10SheetFormulas.js";
+import { buildBlankPoolRowMoveRequest } from "./sheetBridge/sheetBridgeStructuralRowPool.js";
 
 // FIXED RETAINER DIRECT WRITERS (100% VERBATIM SERVICES/RETAINERS.JS PARITY)
 // ============================================================================
@@ -2780,23 +2781,15 @@ export async function changeRetainerMonthlyAmountDirect({
   });
   const canSurgicalSplitInsert =
     validRealParent !== null && newParentRowNum !== null && Number.isInteger(newParentRowNum) && newParentRowNum >= 3;
+  const { data: confirmedTailRows } = canSurgicalSplitInsert && sbCtx?.sheetBridgeMode === "live" ? await supabase.from("pulse_jobs").select("sheet_row_num, sheet_child_row_count").eq("client_id", sbCtx.clientId).eq("tab_type", "confirmed").order("sheet_row_num", { ascending: false }).limit(5) : { data: [] };
+  const maxConfirmedRow1 = Math.max(Number(newParentRowNum) || 1, ...(Array.isArray(confirmedTailRows) ? confirmedTailRows : []).map((r) => (Number(r.sheet_row_num) || 0) + (Number(r.sheet_child_row_count) || 0)));
   const splitExtraStructOps =
     canSurgicalSplitInsert && sbCtx?.sheetBridgeMode === "live"
       ? [
           {
             tabName: "Confirmed",
             sheetId: 1,
-            req: {
-              insertDimension: {
-                range: {
-                  sheetId: 1,
-                  dimension: "ROWS",
-                  startIndex: newParentRowNum - 1,
-                  endIndex: newParentRowNum,
-                },
-                inheritFromBefore: true,
-              },
-            },
+            req: buildBlankPoolRowMoveRequest({ tabName: "Confirmed", sheetId: 1, destStartIndex0: newParentRowNum - 1, count: 1, maxActiveRow1: maxConfirmedRow1 }),
           },
           {
             tabName: "Confirmed",

@@ -17,6 +17,7 @@ import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import { projectRelationalTabsForBridge, compareBridgeProjectedEditableCells } from "./sheetBridge/sheetBridgeProjector.js";
 import { commitInboundBridgeMergesDirect } from "./sheetBridge/sheetBridgeInboundCommitter.js";
 import { buildOutboundSlotFormattingRequests, buildJobRowGroupSyncRequests, buildCanonicalInsertedRowFormulaRequests_, extractCanonicalJobTabFormulaTemplates_ } from "./sheetBridge/sheetBridgeFormattingSync.js";
+import { JOB_TAB_TO_CALC_TAB, findLastPopulatedRow0, isFixedPoolJobTab, normalizeJobTabStructuralOpForPool } from "./sheetBridge/sheetBridgeStructuralRowPool.js";
 import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, BRIDGE_SPREADSHEET_ERROR_RE, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, acquireRedisBridgeIoLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeLockHeldInContext, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, releaseRedisBridgeIoLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_, withClientSheetBridgeLock } from "./clientSheetBridgeService.js";
 
 if (typeof window !== "undefined") {
@@ -1012,6 +1013,7 @@ export async function checkAndSyncClientSheetBridge(
           return info;
         };
 
+        const lastPopulatedRow0ByTab = createSafeMap_();
         for (const op of coreRowShiftOps) {
           let realGid = preShiftPropsByTitle[op.tabName]?.sheetId;
           if (realGid === null || realGid === undefined) {
@@ -1020,12 +1022,60 @@ export async function checkAndSyncClientSheetBridge(
           if (realGid === null || realGid === undefined) continue;
           if (op.opId) executedPreDiffIds.add(op.opId);
           executedPreDiffCoreCount++;
+
+          const rewritten = rewriteStructuralRequestSheetId_(op.req, realGid);
+          if (isFixedPoolJobTab(op.tabName)) {
+            if (lastPopulatedRow0ByTab[op.tabName] === undefined) {
+              lastPopulatedRow0ByTab[op.tabName] = findLastPopulatedRow0(baseline.tabs?.[op.tabName]?.values);
+            }
+            const calcTabName = JOB_TAB_TO_CALC_TAB[op.tabName];
+            const calcProps = calcTabName ? preShiftPropsByTitle[calcTabName] : null;
+            const calcTabMeta = calcProps
+              ? { sheetId: calcProps.sheetId, rowCount: preRowCountByTab[calcTabName] ?? calcProps.rowCount }
+              : null;
+            const normalized = normalizeJobTabStructuralOpForPool({
+              op,
+              rewrittenReq: rewritten,
+              realGid,
+              curRows: preRowCountByTab[op.tabName] || 0,
+              lastPopulatedRow0: lastPopulatedRow0ByTab[op.tabName] || 0,
+              calcTabMeta,
+            });
+            if (normalized.baselineOp) {
+              if (!opsByTabForBaseline[op.tabName]) opsByTabForBaseline[op.tabName] = [];
+              opsByTabForBaseline[op.tabName].push(normalized.baselineOp);
+            }
+            preDiffCoreBatch.push(...normalized.requests);
+            if (normalized.formulaSeedRanges.length > 0) {
+              const tmpl = await getPreShiftJobTabTemplates_(op.tabName);
+              for (const rng of normalized.formulaSeedRanges) {
+                preDiffCoreBatch.push(
+                  ...buildCanonicalInsertedRowFormulaRequests_({
+                    tabName: op.tabName,
+                    sheetId: realGid,
+                    startIndex: rng.startIndex,
+                    endIndex: rng.endIndex,
+                    isJobCosting: Boolean(tmpl?.isJobCosting),
+                    isWave10DirectCosts: Boolean(tmpl?.isWave10DirectCosts),
+                    commissionsEnabled: bridgeCommissionsEnabled,
+                    canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
+                    canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
+                  })
+                );
+              }
+            }
+            preRowCountByTab[op.tabName] = normalized.nextCurRows;
+            if (calcTabName && normalized.nextCalcRowCount !== null) {
+              preRowCountByTab[calcTabName] = normalized.nextCalcRowCount;
+            }
+            continue;
+          }
+
           if (op.tabName) {
             if (!opsByTabForBaseline[op.tabName]) opsByTabForBaseline[op.tabName] = [];
             opsByTabForBaseline[op.tabName].push(op);
           }
 
-          const rewritten = rewriteStructuralRequestSheetId_(op.req, realGid);
           const delRange = op.req?.deleteDimension?.range;
           const insRange = op.req?.insertDimension?.range;
           const mov = op.req?.moveDimension;
@@ -1034,7 +1084,7 @@ export async function checkAndSyncClientSheetBridge(
             const curRows = preRowCountByTab[op.tabName] || 0;
             if (curRows > 0 && neededMax > curRows) {
               preDiffCoreBatch.push({
-                insertDimension: {
+                insertDimension: { // tail-capacity-append-only
                   range: {
                     sheetId: realGid,
                     dimension: "ROWS",
@@ -1044,22 +1094,6 @@ export async function checkAndSyncClientSheetBridge(
                   inheritFromBefore: true,
                 },
               });
-              if (op.tabName === "Confirmed" || op.tabName === "Pipeline") {
-                const tmpl = await getPreShiftJobTabTemplates_(op.tabName);
-                preDiffCoreBatch.push(
-                  ...buildCanonicalInsertedRowFormulaRequests_({
-                    tabName: op.tabName,
-                    sheetId: realGid,
-                    startIndex: curRows,
-                    endIndex: neededMax + 15,
-                    isJobCosting: Boolean(tmpl?.isJobCosting),
-                    isWave10DirectCosts: Boolean(tmpl?.isWave10DirectCosts),
-                    commissionsEnabled: bridgeCommissionsEnabled,
-                    canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
-                    canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
-                  })
-                );
-              }
               preRowCountByTab[op.tabName] = neededMax + 15;
             }
             if (Number(mov.destinationIndex || 0) > Number(mov.source.endIndex || 0)) {
@@ -1078,22 +1112,6 @@ export async function checkAndSyncClientSheetBridge(
             }
           }
           preDiffCoreBatch.push(rewritten);
-          if (insRange?.dimension === "ROWS" && (op.tabName === "Confirmed" || op.tabName === "Pipeline")) {
-            const tmpl = await getPreShiftJobTabTemplates_(op.tabName);
-            preDiffCoreBatch.push(
-              ...buildCanonicalInsertedRowFormulaRequests_({
-                tabName: op.tabName,
-                sheetId: realGid,
-                startIndex: Number(insRange.startIndex || 0),
-                endIndex: Number(insRange.endIndex || 0),
-                isJobCosting: Boolean(tmpl?.isJobCosting),
-                isWave10DirectCosts: Boolean(tmpl?.isWave10DirectCosts),
-                commissionsEnabled: bridgeCommissionsEnabled,
-                canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
-                canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
-              })
-            );
-          }
           if (op.tabName) {
             if (delRange?.dimension === "ROWS") {
               preRowCountByTab[op.tabName] = Math.max(
@@ -1682,7 +1700,7 @@ export async function checkAndSyncClientSheetBridge(
           const reqMaxRow = maxTargetRowByTab[tName] || 0;
           if (reqMaxRow > postRows) {
             postShiftExpandBatch.push({
-              insertDimension: {
+              insertDimension: { // tail-capacity-append-only
                 range: {
                   sheetId: props.sheetId,
                   dimension: "ROWS",
@@ -2947,7 +2965,7 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
       const reqMaxRow = maxTargetRowByTab[tName] || 0;
       if (props && reqMaxRow > props.rowCount) {
         structuralBatch.push({
-          insertDimension: {
+          insertDimension: { // tail-capacity-append-only
             range: {
               sheetId: props.sheetId,
               dimension: "ROWS",

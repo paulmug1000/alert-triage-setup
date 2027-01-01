@@ -4,7 +4,7 @@ import { createHash } from "crypto";
 import { withRetry } from "./sheetsClient.js";
 import { buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, queryAlertMemoryTargeted, appendAlertMemoryRow, appendAlertMemoryRowsBatch, updateAlertMemoryRow, getHandledFingerprintHashes_, findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "./alertMemory.js";
 import { buildCrmLegacyCompatFingerprints, findCrmCompatibleIgnoredMemoryMatches } from "./alertFingerprint.js";
-import { checkRetainerInvoices_, checkCreditAdjustedRetainerInvoices_, checkCRMWipe_, checkCrmSyncBlocked_, checkCrmIllegalDataCorrections_, checkCrmOverrides_, checkRevenueMismatch_, checkDirectCostsMismatch_, checkPipelineConfirmedOverlap_, checkRetainerShrinkBlocked_, checkRetainerScheduleAnomalies_, checkSheetBridgeRetainerEdits_, checkDuplicateConfirmedJobs_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_, checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_, checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_, checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, checkAccountingCrossCheckDrift_, checkUnallocatedCreditNotes_, checkUnlinkedCommissionPayees_, checkPayableCommissionsOnClientPayment_, checkStaleCashReconCarryovers_, checkUnconfiguredInitialTaxPlaceholders_, checkSubZeroCashDips_, checkTaxPotShortfalls_, checkPendingYeJournals_, checkFixedDepreciationActuals_, checkClosedMonthDateChanges_, isAutoLogTimestampNewer_, parseAutoLogTimestampMs_, deduplicateProactiveJobAlerts_ } from "./proactiveChecks.js";
+import { checkRetainerInvoices_, checkCreditAdjustedRetainerInvoices_, checkCRMWipe_, checkCrmSyncBlocked_, checkCrmIllegalDataCorrections_, checkCrmOverrides_, checkRevenueMismatch_, checkDirectCostsMismatch_, checkPipelineConfirmedOverlap_, checkRetainerShrinkBlocked_, checkRetainerScheduleAnomalies_, checkSheetBridgeRetainerEdits_, checkDuplicateConfirmedJobs_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_, checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_, checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_, checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, checkAccountingCrossCheckDrift_, checkUnallocatedCreditNotes_, checkUnlinkedCommissionPayees_, checkPayableCommissionsOnClientPayment_, checkStaleCashReconCarryovers_, checkUnconfiguredInitialTaxPlaceholders_, checkSubZeroCashDips_, checkTaxPotShortfalls_, checkPendingYeJournals_, checkFixedDepreciationActuals_, checkClosedMonthDateChanges_, isAutoLogTimestampNewer_, parseAutoLogTimestampMs_, deduplicateProactiveJobAlerts_, collectSupersedingUninvoicedJobKeys } from "./proactiveChecks.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { logFlagSweepRun, logBuildOptionsRun } from "./systemLogs.js";
@@ -1230,67 +1230,42 @@ export async function handleRunFlagSweep(req, res, sheets) {
       }
 
       let proactiveSubjMatcher = createProactiveSweepSubjectMatcher();
-      if (sweepItems.some(it => it.category === "proactive") || memoryRows.some(r => r.alertType === "uninvoiced_new_job" || r.alertType === "uninvoiced_revenue")) {
+      if (sweepItems.some(it => it.category === "proactive") || memoryRows.some(r => r.alertType === "uninvoiced_new_job" || r.alertType === "uninvoiced_revenue" || r.alertType === "retainer_invoice")) {
         try {
           const sbPro = getSupabaseAdmin();
           if (sbPro) proactiveSubjMatcher = await (await import("./relationalAlertsService.js")).loadProactiveSweepSubjectMatcher({ sb: sbPro, clientChunk, resolveClientContext: (cl) => resolveSupabaseSheetContext({ clientName: cl.clientName, spreadsheetId: cl.clientSheetId, masterSheetId: cl.masterSheetId }) });
         } catch (_) { }
       }
 
-      // Auto-resolve any legacy/cached "uninvoiced_new_job" rows superseded by "uninvoiced_revenue" for the same job
-      const revenueJobKeys = new Set();
-      memoryRows.forEach(r => {
-        if (r.alertType === "uninvoiced_revenue" && (r.status === "cached" || r.status === "task" || r.status === "accepted" || r.status === "pending_automation")) {
+      // Auto-resolve legacy/cached "uninvoiced_new_job" rows superseded by "uninvoiced_revenue" or "retainer_invoice"
+      const { revenueJobKeys, retainerJobKeys } = collectSupersedingUninvoicedJobKeys({ memoryRows, sweepItems, proactiveSubjMatcher });
+      if (revenueJobKeys.size > 0 || retainerJobKeys.size > 0) {
+        const matchesSet = (set, r, snap) => {
+          const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
+          if (jobKey && set.has(`${r.clientName}:::${jobKey}`)) return true;
+          const subj = proactiveSubjMatcher.normalizeJobSubject(proactiveSubjMatcher.getMemoryRowSubject(r, snap));
+          return Boolean(subj && set.has(`${r.clientName}:::subj:${subj}`));
+        };
+        const supersededNewJobRows = memoryRows.filter(r => {
+          if (r.alertType !== "uninvoiced_new_job" || (r.status !== "cached" && r.status !== "pending_automation")) return false;
           try {
             const snap = JSON.parse(r.dataSnapshot || "{}");
-            const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
-            if (jobKey) revenueJobKeys.add(`${r.clientName}:::${jobKey}`);
-            const subj = proactiveSubjMatcher.normalizeJobSubject(proactiveSubjMatcher.getMemoryRowSubject(r, snap));
-            if (subj) revenueJobKeys.add(`${r.clientName}:::subj:${subj}`);
-          } catch (e) { }
-        }
-      });
-      sweepItems.forEach(item => {
-        if (item.alertType === "uninvoiced_revenue") {
-          (item.alerts || []).forEach(a => {
-            const jobKey = a.stableJobKey || a.metadata?.stableJobKey;
-            if (jobKey) revenueJobKeys.add(`${item.clientName}:::${jobKey}`);
-            const subj = proactiveSubjMatcher.normalizeJobSubject(proactiveSubjMatcher.getAlertSubject(item.clientName, "uninvoiced_revenue", a));
-            if (subj) revenueJobKeys.add(`${item.clientName}:::subj:${subj}`);
-          });
-        }
-      });
-
-      if (revenueJobKeys.size > 0) {
-        const supersededNewJobRows = memoryRows.filter(r =>
-          r.alertType === "uninvoiced_new_job" &&
-          (r.status === "cached" || r.status === "pending_automation") &&
-          (() => {
-            try {
-              const snap = JSON.parse(r.dataSnapshot || "{}");
-              const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
-              if (jobKey && revenueJobKeys.has(`${r.clientName}:::${jobKey}`)) return true;
-              const subj = proactiveSubjMatcher.normalizeJobSubject(proactiveSubjMatcher.getMemoryRowSubject(r, snap));
-              return Boolean(subj && revenueJobKeys.has(`${r.clientName}:::subj:${subj}`));
-            } catch (e) { return false; }
-          })()
-        );
+            return matchesSet(revenueJobKeys, r, snap) || matchesSet(retainerJobKeys, r, snap);
+          } catch (e) { return false; }
+        });
         for (const sRow of supersededNewJobRows) {
           try {
             let updatedSnapshot = sRow.dataSnapshot;
+            let byRetainer = false;
             try {
               const snap = JSON.parse(sRow.dataSnapshot || "{}");
-              snap.autoResolvedReason = "Superseded by completed job uninvoiced revenue alert";
+              byRetainer = !matchesSet(revenueJobKeys, sRow, snap) && matchesSet(retainerJobKeys, sRow, snap);
+              snap.autoResolvedReason = byRetainer ? "Superseded by retainer invoice overdue alert" : "Superseded by completed job uninvoiced revenue alert";
               updatedSnapshot = JSON.stringify(snap);
             } catch (e) { }
-            await updateAlertMemoryRow(sheets, acIdSweep, sRow.rowIndex, {
-              ...sRow,
-              status: "auto_resolved",
-              lastRechecked: new Date().toISOString(),
-              dataSnapshot: updatedSnapshot
-            }, { skipPulseAlertsMirror: true });
+            await updateAlertMemoryRow(sheets, acIdSweep, sRow.rowIndex, { ...sRow, status: "auto_resolved", lastRechecked: new Date().toISOString(), dataSnapshot: updatedSnapshot }, { skipPulseAlertsMirror: true });
             sRow.status = "auto_resolved";
-            console.log(`  Auto-resolved superseded uninvoiced_new_job row for ${sRow.clientName} (Row ${sRow.rowIndex}) in favour of uninvoiced_revenue`);
+            console.log(`  Auto-resolved superseded uninvoiced_new_job row for ${sRow.clientName} (Row ${sRow.rowIndex}) in favour of ${byRetainer ? "retainer_invoice" : "uninvoiced_revenue"}`);
           } catch (e) {
             console.log(`  Failed to auto-resolve superseded uninvoiced_new_job row: ${e.message}`);
           }

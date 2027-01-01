@@ -1393,11 +1393,15 @@ export function extractFixedRetainerPeriodsForJob({
       (!existingHasDuplicateYm ? String(matchedExistingPeriod?.period_ym || "").trim() : "") ||
       "";
     if (!derivedYm || usedPeriodYms.has(derivedYm)) {
-      let cand = contractScheduledYm || (lastAssignedYm ? addMonthsToYm_(lastAssignedYm, intervalMonths) : rowInvYm);
+      let cand =
+        contractScheduledYm ||
+        (lastAssignedYm ? addMonthsToYm_(lastAssignedYm, intervalMonths) : rowInvYm) ||
+        (/^\d{4}-\d{2}$/.test(derivedYm) ? addMonthsToYm_(derivedYm, 1) : "");
       for (let step = 0; step < 240 && cand && usedPeriodYms.has(cand); step++) {
         cand = addMonthsToYm_(cand, 1);
       }
-      if (cand) derivedYm = cand;
+      if (cand && !usedPeriodYms.has(cand)) derivedYm = cand;
+      else if (derivedYm && usedPeriodYms.has(derivedYm)) derivedYm = "";
     }
     if (derivedYm) {
       usedPeriodYms.add(derivedYm);
@@ -1573,6 +1577,8 @@ export function extractFixedRetainerPeriodsForJob({
 
   return { periods, invoicePeriodLinks, expensePeriodLinks };
 }
+
+export { deduplicateDesiredRetainerPeriodsByYm } from "./utils/retainerPeriodDeduplication.js";
 
 // ============================================================================
 // 4. OPERATING INPUTS `YYYY-MM` BIDIRECTIONAL MAPPER

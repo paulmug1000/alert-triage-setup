@@ -548,6 +548,23 @@ export async function verifyInboundBridgePersistenceDirect({
         ? item.sheetTab.values[0]
         : []);
 
+    const isZeroOrBlankEquiv_ = (v) => v === "" || v === 0 || v === "0" || v === null || v === undefined;
+    const isCanonicalSynthesizedJobDefaultFormula_ = (tabName, row0, col0, formStr) => {
+      if ((tabName !== "Confirmed" && tabName !== "Pipeline") || row0 < 1 || typeof formStr !== "string") return false;
+      const r1 = row0 + 1;
+      const compact = formStr.replace(/\s+/g, "").toUpperCase();
+      if (col0 === 33) {
+        return (
+          compact === `=IF(N(K${r1})+N(Q${r1})=0,"",N(K${r1})+N(Q${r1}))` ||
+          compact === `=N(K${r1})+N(Q${r1})`
+        );
+      }
+      if (col0 === 10) {
+        return Boolean(isOverridableJobCostingDefaultFormula_(tabName, col0, formStr, true));
+      }
+      return false;
+    };
+
     for (const chg of cellChanges) {
       const actualVal = freshSupaRec?.values_grid?.[chg.row0]?.[chg.col0] ?? "";
       const actualForm = freshSupaRec?.formulas_grid?.[chg.row0]?.[chg.col0] ?? "";
@@ -562,10 +579,17 @@ export async function verifyInboundBridgePersistenceDirect({
       const isEditablePos = isCellInEditableBridgePosition(item.tabName, chg.row0, chg.col0, {
         headerRow: tabHeaderRow,
       });
+      const matchesSynthesizedJobDefault =
+        !mergedIsFormula &&
+        actualIsFormula &&
+        isCanonicalSynthesizedJobDefaultFormula_(item.tabName, chg.row0, chg.col0, actualForm) &&
+        (areBridgeCellsEquivalent(actualVal, expectedVal, eqOpts) ||
+          (isZeroOrBlankEquiv_(actualVal) && isZeroOrBlankEquiv_(expectedVal)));
       if (
         !mergedIsFormula &&
         actualIsFormula &&
         isEditablePos &&
+        !matchesSynthesizedJobDefault &&
         !(item.tabName === "Cash" && isCanonicalCashBlueprintFormula(actualForm, chg.row0 + 1))
       ) {
         throw new Error(
@@ -592,7 +616,13 @@ export async function verifyInboundBridgePersistenceDirect({
           ((item.tabName === "Outgoings" && chg.col0 === 4 && (actualVal === 1 || actualVal === 0)) ||
             (item.tabName === "Budget" && (chg.col0 === 1 || chg.col0 === 4) && (actualVal === 1 || actualVal === 0))));
 
-      if (!matchesValue && !matchesFormula && !isClearedRowTemplateDefault && !(actualIsFormula && !isEditablePos)) {
+      if (
+        !matchesValue &&
+        !matchesFormula &&
+        !matchesSynthesizedJobDefault &&
+        !isClearedRowTemplateDefault &&
+        !(actualIsFormula && !isEditablePos)
+      ) {
         throw new Error(
           `[clientSheetBridge] Inbound persistence verification failed for ${ctx.clientName} on ${item.tabName}!${chg.cellA1}: expected ${JSON.stringify(expectedVal)}, got ${JSON.stringify(actualVal)}. Aborting baseline update to protect Google Sheet edits.`
         );

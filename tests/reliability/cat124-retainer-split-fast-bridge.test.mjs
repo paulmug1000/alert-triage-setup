@@ -499,17 +499,16 @@ test("Cat124.1: Mode B mid-retainer split on live bridge tenant skips blocking s
   assert.equal(movedInvs.find((i) => i.row_offset === 1)?.cell_notes?.["0"], "Note month 3");
   assert.equal(movedExps.find((e) => e.row_offset === 1)?.cell_notes?.["1"], "Exp note 0");
 
-  // Verify 3 surgical structural ops queued in baseline (insertDimension, deleteDimensionGroup, updateDimensionProperties)
+  // Verify 3 surgical structural ops queued in baseline (moveDimension from blank pool, deleteDimensionGroup, updateDimensionProperties)
   const baseRows = supabase.__getRows("pulse_sheet_bridge_baselines");
   const pendingOps = baseRows[0]?.tabs?.__pending_structural_ops || [];
-  const insOp = pendingOps.find((op) => op.tabName === "Confirmed" && op.req?.insertDimension);
+  const moveOp = pendingOps.find((op) => op.tabName === "Confirmed" && op.req?.moveDimension);
   const delGrpOp = pendingOps.find((op) => op.tabName === "Confirmed" && op.req?.deleteDimensionGroup);
   const unhideOp = pendingOps.find((op) => op.tabName === "Confirmed" && op.req?.updateDimensionProperties);
-  assert.deepEqual(insOp?.req?.insertDimension?.range, {
-    sheetId: 1,
-    dimension: "ROWS",
-    startIndex: 5,
-    endIndex: 6,
+  assert.equal(pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.insertDimension), false, "Must never queue mid-sheet insertDimension on Confirmed");
+  assert.deepEqual(moveOp?.req?.moveDimension, {
+    source: { sheetId: 1, dimension: "ROWS", startIndex: 5000, endIndex: 5001 },
+    destinationIndex: 5,
   });
   assert.deepEqual(delGrpOp?.req?.deleteDimensionGroup?.range, {
     sheetId: 1,

@@ -54,6 +54,14 @@ const {
   evaluateScenarioCommissionsDeltas,
 } = await import("../../services/scenarioCommissionsHelper.js");
 const {
+  buildPortalJobsDirectFromBundle,
+} = await import("../../services/relationalJobReadService.js");
+const {
+  computeParentJobDatesAndMonths_,
+  parseDateToExcelSerial,
+  excelSerialToYmd,
+} = await import("../../services/calcEngine/jobVectors.js");
+const {
   computeCommissionAgreementTotal,
   computeJobFeeAndMarginForCommission,
 } = await import("../../services/commissionsScheduleEngine.js");
@@ -1228,4 +1236,176 @@ test("Cat274.6 — All 4 commission bases respect Wave 10 dual direct cost bucke
   });
   assert.ok(Math.abs(commEval.pnlDelExpByYm["2026-04"] - 425) <= 0.01, `ext exp delta ${commEval.pnlDelExpByYm["2026-04"]}`);
   assert.ok(Math.abs(commEval.pnlDelStaffByYm["2026-05"] - 300) <= 0.01, `ext contr delta ${commEval.pnlDelStaffByYm["2026-05"]}`);
+});
+
+// ============================================================================
+// 7. BLANK job_type PROJECT DATE RULES & OVERDUE PIPELINE DATE-SHIFT ORACLE
+// ============================================================================
+test("Cat274.7 — Blank job_type defaults to Project with date_adjustment_rules, and overdue shifted pipeline deals confirm on shifted window", () => {
+  const { employees, employeeTerms } = makeBaseEmployees();
+
+  // 7a. Blank job_type pipeline deal (Eleven / TOAST shape: 6-Jan-26 .. 5-Apr-26, £3,500, 0% likelihood, 5-day adjust)
+  const toastId = makeSyntheticUuid("cat274-toast-blank-type");
+  const tkiEleven = buildTenantKeyInfo({
+    fy_start_date: "2025-04-01",
+    use_direct_contractor_costs: "Yes",
+    use_direct_passthrough_costs: "No",
+    date_adjustment_rules: {
+      projectStartDate: "5-day adjust",
+      projectEndDate: "5-day adjust",
+      retainerDates: "10-day min",
+      retainerDur: "Raw date rounding",
+      moveCrmDatesIfPast: "Yes - to curr month",
+      noEndDateRetainerMonths: 18,
+    },
+  });
+  const toastDbJob = {
+    id: toastId,
+    tab_type: "pipeline",
+    sheet_row_num: 2,
+    customer_name: "TOAST",
+    job_name: "",
+    job_type: "",
+    start_date: "6-Jan-26",
+    end_date: "5-Apr-26",
+    revenue: 3500,
+    direct_costs: 0,
+    vat_applicable: "Yes",
+    likelihood_pct: 0,
+    copied_to_confirmed: "No",
+    raw_scalars: {},
+    extra_fields: {},
+  };
+  const toastBundle = {
+    tenantKeyInfo: tkiEleven,
+    jobsByTab: { Pipeline: [toastDbJob], Confirmed: [] },
+    invoices: [],
+    expenses: [],
+    retainerPeriods: [],
+    retainerSeries: [],
+    retainerRateTiers: [],
+    paymentTranches: [],
+    jobRecognitionSchedules: [],
+    relLookup: {
+      seriesById: new Map(),
+      periodsByJobId: new Map(),
+      jobRecognitionSchedulesByJobId: new Map(),
+    },
+  };
+  const toastPortal = buildPortalJobsDirectFromBundle(toastBundle, "Pipeline", { isJobCosting: false });
+  assert.equal(toastPortal.length, 1);
+  assert.equal(toastPortal[0].projectRetainer, "Project");
+  assert.equal(toastPortal[0].eqStartDate, "2026-01-01", "Blank job_type must apply Project start date rules");
+  assert.equal(toastPortal[0].erEndDate, "2026-03-31", "Blank job_type must apply 5-day adjust end date rule (5-Apr-26 -> 31-Mar-26)");
+
+  const toastSnap = buildWave10Snapshot({
+    tenantKeyInfo: tkiEleven,
+    jobs: [toastDbJob],
+    employees,
+    employeeTerms,
+    refDateIso: "2026-01-15",
+  });
+  const toastMut = mutateFYDataForScenarios(
+    toastSnap.performanceData.years[1],
+    makeScenarioCfg(toastSnap, {
+      yearIndex: 1,
+      jobs: toastPortal,
+      confirmedJobs: new Set([toastId]),
+    })
+  );
+  const toastOracle = buildWave10Snapshot({
+    tenantKeyInfo: tkiEleven,
+    jobs: [{ ...toastDbJob, tab_type: "confirmed", job_type: "Project", likelihood_pct: 1 }],
+    employees,
+    employeeTerms,
+    refDateIso: "2026-01-15",
+  });
+  // Jan-Mar 2026 (M9, M10, M11 of FY25/26) get £1,167/mo; Apr 2026 (Y2 M0) stays £0
+  assertRowParity("BlankType_TOAST", toastMut, toastOracle.performanceData.years[1], [3, 4, 8], { tol: 1 });
+  assert.equal(Math.round(numRowVal(toastMut.rows[3], 9)), 1167);
+  assert.equal(Math.round(numRowVal(toastMut.rows[3], 10)), 1167);
+  assert.equal(Math.round(numRowVal(toastMut.rows[3], 11)), 1167);
+
+  // 7b. Overdue pipeline deal rolled forward by moveCrmDatesIfPast (The Anteroom shape: 30-Nov-26 .. 30-Jan-27 at 2027-01-01)
+  const anteroomId = makeSyntheticUuid("cat274-anteroom-shifted");
+  const tkiAnteroom = buildTenantKeyInfo({
+    fy_start_date: "2026-07-01",
+    use_direct_contractor_costs: "Yes",
+    use_direct_passthrough_costs: "No",
+    uneven_split: "No",
+    date_adjustment_rules: {
+      projectStartDate: "5-day adjust",
+      projectEndDate: "10-day adjust",
+      retainerDates: "10-day min",
+      retainerDur: "Raw date rounding",
+      moveCrmDatesIfPast: "Yes - to next month",
+      noEndDateRetainerMonths: 18,
+    },
+  });
+  const shiftedDates = computeParentJobDatesAndMonths_({
+    jobType: "Project",
+    alSerial: parseDateToExcelSerial("30-Nov-26"),
+    amSerial: parseDateToExcelSerial("30-Jan-27"),
+    likelihoodPct: 0.1,
+    copiedToConfirmed: false,
+    dateRules: tkiAnteroom.date_adjustment_rules,
+    isPipeline: true,
+    todaySerial: parseDateToExcelSerial("2027-01-01"),
+  });
+  const fmtSer = (s) => {
+    const ymd = excelSerialToYmd(s);
+    return `${ymd.year}-${String(ymd.month1).padStart(2, "0")}-${String(ymd.day).padStart(2, "0")}`;
+  };
+  const shiftedStart = fmtSer(shiftedDates.eqSerial);
+  const shiftedEnd = fmtSer(shiftedDates.erSerial);
+  assert.equal(shiftedStart, "2027-02-01");
+  assert.equal(shiftedEnd, "2027-03-31");
+
+  const antDbJob = {
+    id: anteroomId,
+    tab_type: "pipeline",
+    sheet_row_num: 2,
+    customer_name: "Bentry Infrastructure",
+    job_name: "Workshop 2",
+    job_type: "Project",
+    start_date: "30-Nov-26",
+    end_date: "30-Jan-27",
+    revenue: 5000,
+    direct_costs: 0,
+    vat_applicable: "Yes",
+    likelihood_pct: 0.1,
+    copied_to_confirmed: "No",
+  };
+  const antBaseSnap = buildWave10Snapshot({
+    tenantKeyInfo: tkiAnteroom,
+    jobs: [antDbJob],
+    employees,
+    employeeTerms,
+    refDateIso: "2027-01-01",
+  });
+  const antPortalJob = {
+    ...antBaseSnap.pipePortalJobs[0],
+    eqStartDate: shiftedStart,
+    erEndDate: shiftedEnd,
+  };
+  const antMut = mutateFYDataForScenarios(
+    antBaseSnap.performanceData.years[1],
+    makeScenarioCfg(antBaseSnap, {
+      yearIndex: 1,
+      jobs: [antPortalJob],
+      confirmedJobs: new Set([anteroomId]),
+    })
+  );
+  // Oracle promotes deal using its shifted pipeline forecast window (Feb-Mar 2027)
+  const antOracle = buildWave10Snapshot({
+    tenantKeyInfo: tkiAnteroom,
+    jobs: [{ ...antDbJob, tab_type: "confirmed", start_date: shiftedStart, end_date: shiftedEnd, likelihood_pct: 1 }],
+    employees,
+    employeeTerms,
+    refDateIso: "2027-01-01",
+  });
+  assertRowParity("ShiftedPipe_Anteroom", antMut, antOracle.performanceData.years[1], [3, 4, 8], { tol: 1 });
+  assert.equal(Math.round(numRowVal(antMut.rows[3], 5)), 0, "Elapsed Dec 2026 must remain £0");
+  assert.equal(Math.round(numRowVal(antMut.rows[3], 7)), 2500, "Feb 2027 gets £2,500");
+  assert.equal(Math.round(numRowVal(antMut.rows[3], 8)), 2500, "Mar 2027 gets £2,500");
 });

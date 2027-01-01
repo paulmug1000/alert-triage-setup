@@ -19,6 +19,11 @@ import { computeUnallocatedInvoiceRemainder, groupOtherPlacementsByJob } from ".
 import { computeUnallocatedDirectCostRemainder } from "./apTimingAndAllocationsSchemaStatus.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import {
+  computeParentJobDatesAndMonths_,
+  getLondonTodaySerial_,
+  parseDateToExcelSerial,
+} from "./calcEngine/jobVectors.js";
+import {
   preloadClientRelationalJobsBundle,
   buildPhase8PlacedJobsList_,
   buildCanonicalJobTabHeaderRow,
@@ -886,7 +891,9 @@ export function buildPortalJobsDirectFromBundle(
       continue;
     }
 
-    const projectRetainer = getByH(cells, ["project / retainer", "proj / ret"]) || "Project";
+    const rawJobTypeCell = getByH(cells, ["project / retainer", "proj / ret"]);
+    const hasExplicitJobType = Boolean(String(rawJobTypeCell || "").trim());
+    const projectRetainer = hasExplicitJobType ? rawJobTypeCell : "Project";
     const isRetainer = projectRetainer.toLowerCase().includes("retainer");
     const rawSplitAe = getByH(cells, ["revunevensplit"]) || (cells[30] !== undefined ? String(cells[30]) : "");
     const retResolved = isRetainer
@@ -1198,8 +1205,22 @@ export function buildPortalJobsDirectFromBundle(
       : (tabName === "Confirmed" ? 1 : 0.5);
     const startDate = formatDateYmd_(startDateRaw);
     const endDate = formatDateYmd_(endDateRaw);
-    const rawEqStart = cells[146] !== undefined && String(cells[146]).trim() !== "" ? cells[146] : (getByH(cells, ["start month"]) || startDateRaw);
-    const rawErEnd = cells[147] !== undefined && String(cells[147]).trim() !== "" ? cells[147] : (getByH(cells, ["end month"]) || endDateRaw);
+    let rawEqStart = cells[146] !== undefined && String(cells[146]).trim() !== "" ? cells[146] : (getByH(cells, ["start month"]) || startDateRaw);
+    let rawErEnd = cells[147] !== undefined && String(cells[147]).trim() !== "" ? cells[147] : (getByH(cells, ["end month"]) || endDateRaw);
+    if (!hasExplicitJobType && startDateRaw) {
+      const fbDates = computeParentJobDatesAndMonths_({
+        jobType: "Project",
+        alSerial: parseDateToExcelSerial(startDateRaw),
+        amSerial: parseDateToExcelSerial(endDateRaw),
+        likelihoodPct: likelihoodNum,
+        copiedToConfirmed: /^(yes|true|1)$/i.test(String(cells[107] ?? relJob?.copied_to_confirmed ?? "").trim()),
+        dateRules: bundle?.tenantKeyInfo?.date_adjustment_rules || {},
+        isPipeline: tabName === "Pipeline",
+        todaySerial: getLondonTodaySerial_(),
+      });
+      if (fbDates.eqSerial !== null) rawEqStart = fbDates.eqSerial;
+      if (fbDates.erSerial !== null) rawErEnd = fbDates.erSerial;
+    }
     const addedMeta = extractJobAddedMeta(relJob);
 
     const rawExt =

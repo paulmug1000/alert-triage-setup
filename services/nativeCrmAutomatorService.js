@@ -249,13 +249,12 @@ export function valuesAreDifferent_(val1, val2, timeZone = DEFAULT_TZ, { textOnl
     const ymd2 = toSafeYmd(v2);
 
     if (ymd1 && ymd2) return ymd1 !== ymd2;
-    if (ymd1 || ymd2) return true;
-
     const n1 = parseNum_(v1);
     const n2 = parseNum_(v2);
     if (!Number.isNaN(n1) && !Number.isNaN(n2)) {
       return Math.abs(n1 - n2) > 0.005;
     }
+    if (ymd1 || ymd2) return true;
   }
 
   const s1 = String(v1).replace(/^'(?=[=+\-@])/, "").replace(/[\u00A0\s]+/g, " ").trim();

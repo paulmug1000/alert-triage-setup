@@ -148,79 +148,11 @@ export function formatAccountingToolName_(rawTool) {
   return s;
 }
 
-/**
- * Deduplicates proactive job alerts for the same job (`stableJobKey`):
- * 1. `uninvoiced_revenue` and `retainer_invoice` take precedence over `uninvoiced_new_job`.
- * 2. `uninvoiced_revenue` takes precedence over `revenue_mismatch` when the
- *    `revenue_mismatch` represents an under-invoiced shortfall (not over-invoiced
- *    and not a recharged-only split discrepancy).
- */
-export function deduplicateProactiveJobAlerts_(alerts = []) {
-  const completedRevenueKeys = new Set();
-  const retainerInvoiceKeys = new Set();
-  for (const a of alerts || []) {
-    if (!a || !a.stableJobKey) continue;
-    const key = `${String(a.clientName || "").trim().toLowerCase()}:::${a.stableJobKey}`;
-    if (a.alertType === "uninvoiced_revenue") completedRevenueKeys.add(key);
-    else if (a.alertType === "retainer_invoice") retainerInvoiceKeys.add(key);
-  }
-  if (completedRevenueKeys.size === 0 && retainerInvoiceKeys.size === 0) return alerts || [];
-  return (alerts || []).filter((a) => {
-    if (!a || !a.stableJobKey) return true;
-    const key = `${String(a.clientName || "").trim().toLowerCase()}:::${a.stableJobKey}`;
-    if (a.alertType === "uninvoiced_new_job") {
-      return !completedRevenueKeys.has(key) && !retainerInvoiceKeys.has(key);
-    }
-    if (!completedRevenueKeys.has(key)) return true;
-    if (a.alertType === "revenue_mismatch") {
-      if (a.rechargedOnlyMismatch) return true;
-      const totalInv = parseFloat(String(a.totalInvoiced ?? "0").replace(/[£$€,\s]/g, ""));
-      const budget = parseFloat(String(a.billableBudget ?? a.revenue ?? "0").replace(/[£$€,\s]/g, ""));
-      if (Number.isFinite(totalInv) && Number.isFinite(budget) && budget > 0 && totalInv < budget - 0.01) {
-        return false;
-      }
-    }
-    return true;
-  });
-}
-
-/**
- * Collects active job keys and normalized subjects for `uninvoiced_revenue` and
- * `retainer_invoice` rows so legacy `alert_memory` sweeps auto-resolve
- * superseded `uninvoiced_new_job` rows in lockstep with `pulse_alerts`.
- * @param {{ memoryRows?: any[], sweepItems?: any[], proactiveSubjMatcher?: any }} [options]
- */
-export function collectSupersedingUninvoicedJobKeys({ memoryRows = [], sweepItems = [], proactiveSubjMatcher = null } = {}) {
-  const revenueJobKeys = new Set();
-  const retainerJobKeys = new Set();
-  const activeStatuses = new Set(["cached", "task", "accepted", "pending_automation"]);
-  const addKey = (targetSet, clientName, jobKey, subject) => {
-    if (jobKey) targetSet.add(`${clientName}:::${jobKey}`);
-    const subj = proactiveSubjMatcher ? proactiveSubjMatcher.normalizeJobSubject(subject) : "";
-    if (subj) targetSet.add(`${clientName}:::subj:${subj}`);
-  };
-  for (const r of memoryRows || []) {
-    if (!r || !activeStatuses.has(r.status)) continue;
-    if (r.alertType !== "uninvoiced_revenue" && r.alertType !== "retainer_invoice") continue;
-    try {
-      const snap = JSON.parse(r.dataSnapshot || "{}");
-      const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
-      const rawSubj = proactiveSubjMatcher ? proactiveSubjMatcher.getMemoryRowSubject(r, snap) : "";
-      addKey(r.alertType === "retainer_invoice" ? retainerJobKeys : revenueJobKeys, r.clientName, jobKey, rawSubj);
-    } catch (_) { }
-  }
-  for (const item of sweepItems || []) {
-    if (!item) continue;
-    if (item.alertType !== "uninvoiced_revenue" && item.alertType !== "retainer_invoice") continue;
-    const targetSet = item.alertType === "retainer_invoice" ? retainerJobKeys : revenueJobKeys;
-    for (const a of item.alerts || []) {
-      const jobKey = a.stableJobKey || a.metadata?.stableJobKey;
-      const rawSubj = proactiveSubjMatcher ? proactiveSubjMatcher.getAlertSubject(item.clientName, item.alertType, a) : "";
-      addKey(targetSet, item.clientName, jobKey, rawSubj);
-    }
-  }
-  return { revenueJobKeys, retainerJobKeys };
-}
+export {
+  deduplicateProactiveJobAlerts_,
+  collectSupersedingUninvoicedJobKeys,
+  filterSupersededUninvoicedNewJobSweepItems,
+} from "./utils/proactiveJobAlertSuperseding.js";
 
 export function parseConfirmedDate_(val) {
   if (!val) return null;

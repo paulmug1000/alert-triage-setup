@@ -1029,13 +1029,13 @@ export function createProactiveSweepSubjectMatcher(lookupsByClientLower = new Ma
     return m ? `job:${m[1].toLowerCase()}` : s;
   };
 
-  const getAlertSubject = (clientName, alertType, alert) => {
-    if (!alert || typeof alert !== "object") return "";
+  const getAlertEntry = (clientName, alertType, alert) => {
+    if (!alert || typeof alert !== "object") return { subj: "", jobId: "" };
     const cacheKey = `${normKey(clientName)}|${alertType || ""}`;
     const prev = alertSubjCache.get(alert);
-    if (prev && prev.cacheKey === cacheKey) return prev.subj;
+    if (prev && prev.cacheKey === cacheKey) return prev;
     const ctx = lookupsByClientLower.get(normKey(clientName)) || null;
-    const subj = deriveAlertSubjectAndCondition(
+    const derived = deriveAlertSubjectAndCondition(
       { ...alert, clientName, alertType },
       {
         clientId: ctx?.clientId || null,
@@ -1044,13 +1044,18 @@ export function createProactiveSweepSubjectMatcher(lookupsByClientLower = new Ma
         categoryOverride: "proactive",
         entityLookups: ctx?.lookups || null,
       }
-    ).subjectKey || "";
-    alertSubjCache.set(alert, { cacheKey, subj });
-    return subj;
+    );
+    const entry = {
+      cacheKey,
+      subj: derived.subjectKey || "",
+      jobId: String(derived.entityFks?.job_id || "").trim().toLowerCase(),
+    };
+    alertSubjCache.set(alert, entry);
+    return entry;
   };
 
-  const getMemoryRowSubject = (row, parsedSnap = null) => {
-    if (!row || typeof row !== "object") return "";
+  const getMemoryRowEntry = (row, parsedSnap = null) => {
+    if (!row || typeof row !== "object") return { subj: "", jobId: "" };
     const cached = rowSubjCache.get(row);
     if (cached !== undefined) return cached;
     let snap = parsedSnap;
@@ -1062,7 +1067,7 @@ export function createProactiveSweepSubjectMatcher(lookupsByClientLower = new Ma
       }
     }
     const ctx = lookupsByClientLower.get(normKey(row.clientName)) || null;
-    const subj = deriveAlertSubjectAndCondition(
+    const derived = deriveAlertSubjectAndCondition(
       {
         ...snap,
         clientName: row.clientName,
@@ -1077,10 +1082,19 @@ export function createProactiveSweepSubjectMatcher(lookupsByClientLower = new Ma
         categoryOverride: "proactive",
         entityLookups: ctx?.lookups || null,
       }
-    ).subjectKey || "";
-    rowSubjCache.set(row, subj);
-    return subj;
+    );
+    const entry = {
+      subj: derived.subjectKey || "",
+      jobId: String(derived.entityFks?.job_id || "").trim().toLowerCase(),
+    };
+    rowSubjCache.set(row, entry);
+    return entry;
   };
+
+  const getAlertSubject = (clientName, alertType, alert) => getAlertEntry(clientName, alertType, alert).subj;
+  const getAlertJobId = (clientName, alertType, alert) => getAlertEntry(clientName, alertType, alert).jobId;
+  const getMemoryRowSubject = (row, parsedSnap = null) => getMemoryRowEntry(row, parsedSnap).subj;
+  const getMemoryRowJobId = (row, parsedSnap = null) => getMemoryRowEntry(row, parsedSnap).jobId;
 
   const collectAlertSubjectsSet = (clientName, alertType, alerts) => {
     const out = new Set();
@@ -1093,7 +1107,9 @@ export function createProactiveSweepSubjectMatcher(lookupsByClientLower = new Ma
 
   return {
     getAlertSubject,
+    getAlertJobId,
     getMemoryRowSubject,
+    getMemoryRowJobId,
     normalizeJobSubject,
     collectAlertSubjectsSet,
   };

@@ -1644,11 +1644,29 @@ async function loadReconGridsForAdjustments_(supabase, cashAdjustments, { client
  * When `dirtyDomains` is narrow and a valid `pulse_calc_dag_states` snapshot exists,
  * skips loading untouched upstream tables (e.g. `pulse_jobs` / `pulse_employees`).
  */
-function computeCalcHorizonConfig_(tenantKeyInfo, options = {}, existingRollups = []) {
+export function resolveLatestStoredCalcDateIso(existingRollups = [], dagStateRow = null, existingStatements = []) {
+  let latestIso = "";
+  const consider = (ts) => {
+    if (!ts) return;
+    const d = String(ts).trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d > latestIso) latestIso = d;
+  };
+  consider(dagStateRow?.computed_at);
+  consider(dagStateRow?.updated_at);
+  if (Array.isArray(existingRollups)) {
+    for (const r of existingRollups) consider(r?.updated_at ?? r?.computed_at);
+  }
+  if (!latestIso && Array.isArray(existingStatements)) {
+    for (const s of existingStatements) consider(s?.updated_at);
+  }
+  return latestIso || null;
+}
+
+function computeCalcHorizonConfig_(tenantKeyInfo, options = {}, existingRollups = [], dagStateRow = null, existingStatements = []) {
   const refDateIso =
     options.asOfDate ??
-    (Array.isArray(existingRollups) && options.useStoredRollupDate && existingRollups[0]?.updated_at
-      ? String(existingRollups[0].updated_at).slice(0, 10)
+    (options.useStoredRollupDate
+      ? resolveLatestStoredCalcDateIso(existingRollups, dagStateRow, existingStatements)
       : null);
 
   const dual = computeDualFyCalendars(tenantKeyInfo, {
@@ -1773,7 +1791,8 @@ export async function loadPureRelationalInputs(
             useStoredRollupDate,
             allowRunRateContinuation,
           },
-          []
+          [],
+          dagStateRow
         );
       } catch {
         expectedCfg = null;
@@ -2119,7 +2138,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     totalMonths,
     fyCount,
     allowRunRateContinuation,
-  } = computeCalcHorizonConfig_(tenantKeyInfo, options, existingRollups);
+  } = computeCalcHorizonConfig_(tenantKeyInfo, options, existingRollups, inputs?._dagState || null, existingStatements);
   if (!fyCalendar || fyCalendar.months.length !== fyCount * 12) {
     throw new Error(`Invalid FY calendar start date: ${tenantKeyInfo.fy_start_date}`);
   }

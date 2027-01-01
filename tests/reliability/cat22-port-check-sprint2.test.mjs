@@ -123,7 +123,7 @@ test("Cat22.2 (A1-H2): getLondonTodaySerial_ respects Europe/London BST midnight
 
   const src = fs.readFileSync(path.join(SERVICES_DIR, "calcEngine/pureRelationalCalcEngine.js"), "utf8");
   assert.ok(
-    src.includes("options.useStoredRollupDate && existingRollups[0]?.updated_at"),
+    src.includes("options.useStoredRollupDate") && src.includes("resolveLatestStoredCalcDateIso(existingRollups, dagStateRow, existingStatements)"),
     "runPureRelationalCalculation must gate stale updated_at fallback behind options.useStoredRollupDate"
   );
   // Default calculation with no useStoredRollupDate flag should NOT pass stale updated_at string

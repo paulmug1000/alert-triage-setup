@@ -35,6 +35,7 @@ import {
   normaliseArrayForFingerprint,
   normaliseForFingerprint,
 } from "./alertMemory.js";
+import { prepareCrmFingerprintArrays } from "./alertFingerprint.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -474,26 +475,28 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
 function buildConditionHash_(src, alertType, category) {
   const parts = [alertType, category];
   if (src.data && typeof src.data === "object") {
+    const crmFp = prepareCrmFingerprintArrays(src, alertType);
     if (Array.isArray(src.data.accounting)) {
       parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.accounting)));
     }
     if (Array.isArray(src.data.confirmed)) {
       parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.confirmed)));
     }
-    if (Array.isArray(src.data.crmData)) {
-      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.crmData)));
-    }
-    if (Array.isArray(src.data.sheetData)) {
-      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.sheetData)));
-    }
-    if (Array.isArray(src.data.flags)) {
-      parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.flags)));
-    }
-    if (src.data.unmappedCrmFields && typeof src.data.unmappedCrmFields === "object") {
-      const sorted = Object.entries(src.data.unmappedCrmFields)
-        .filter(([, v]) => String(v ?? "").trim() !== "")
-        .sort(([a], [b]) => a.localeCompare(b));
-      if (sorted.length > 0) parts.push(JSON.stringify(sorted));
+    if (crmFp) {
+      if (Array.isArray(crmFp.crmData)) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.crmData)));
+      if (Array.isArray(crmFp.sheetData)) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.sheetData)));
+      if (Array.isArray(crmFp.flags)) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.flags)));
+      if (Array.isArray(crmFp.unmappedEntries)) parts.push(JSON.stringify(crmFp.unmappedEntries));
+    } else {
+      if (Array.isArray(src.data.crmData)) parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.crmData)));
+      if (Array.isArray(src.data.sheetData)) parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.sheetData)));
+      if (Array.isArray(src.data.flags)) parts.push(JSON.stringify(normaliseArrayForFingerprint(src.data.flags)));
+      if (src.data.unmappedCrmFields && typeof src.data.unmappedCrmFields === "object") {
+        const sorted = Object.entries(src.data.unmappedCrmFields)
+          .filter(([, v]) => String(v ?? "").trim() !== "")
+          .sort(([a], [b]) => a.localeCompare(b));
+        if (sorted.length > 0) parts.push(JSON.stringify(sorted));
+      }
     }
   }
 
@@ -1204,4 +1207,42 @@ export function consolidateSingletonAlertCandidates({
   }
 
   return { winner: effectiveWinner, extraSuperseded };
+}
+
+export function collectSupersededNewJobKeys(sweepItems, { clientId, clientName, entityLookups }) {
+  const revenueJobIds = new Set();
+  const retainerInvoiceJobIds = new Set();
+  for (const item of sweepItems || []) {
+    if (item?.alertType !== "uninvoiced_revenue" && item?.alertType !== "retainer_invoice") continue;
+    const target = item.alertType === "uninvoiced_revenue" ? revenueJobIds : retainerInvoiceJobIds;
+    for (const a of item.alerts || []) {
+      const d = deriveAlertSubjectAndCondition(a, {
+        clientId,
+        clientName,
+        alertTypeOverride: item.alertType,
+        categoryOverride: item.category,
+        entityLookups,
+      });
+      if (d.entityFks.job_id) target.add(d.entityFks.job_id);
+      const sk = a?.stableJobKey || a?.metadata?.stableJobKey;
+      if (sk) target.add(`sk:${sk}`);
+    }
+  }
+  return { revenueJobIds, retainerInvoiceJobIds };
+}
+
+export function filterSupersededNewJobSweepItems(sweepItems, supersededKeys, deriveOpts) {
+  const { revenueJobIds, retainerInvoiceJobIds } = supersededKeys || {};
+  if (!revenueJobIds?.size && !retainerInvoiceJobIds?.size) return sweepItems;
+  return (sweepItems || []).map((it) => {
+    if (it?.alertType !== "uninvoiced_new_job") return it;
+    const filtered = (it.alerts || []).filter((a) => {
+      const d = deriveAlertSubjectAndCondition(a, { ...deriveOpts, alertTypeOverride: it.alertType, categoryOverride: it.category });
+      const sk = a?.stableJobKey || a?.metadata?.stableJobKey;
+      const hitRev = (d.entityFks.job_id && revenueJobIds.has(d.entityFks.job_id)) || (sk && revenueJobIds.has(`sk:${sk}`));
+      const hitRet = (d.entityFks.job_id && retainerInvoiceJobIds.has(d.entityFks.job_id)) || (sk && retainerInvoiceJobIds.has(`sk:${sk}`));
+      return !hitRev && !hitRet;
+    });
+    return filtered.length === (it.alerts || []).length ? it : { ...it, alerts: filtered };
+  });
 }

@@ -504,16 +504,28 @@ function resolveJobScalar_(job, colIdx, scalarFallback) {
   return val;
 }
 
+function pickEntityCell_(typedVal, rawVal, isNumeric = false) {
+  const hasTyped = typedVal !== undefined && typedVal !== null && String(typedVal).trim() !== "";
+  if (!hasTyped) return rawVal ?? "";
+  if (isNumeric && rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "") {
+    const tNum = parseMoney_(typedVal);
+    const rNum = parseMoney_(rawVal);
+    if (Number.isFinite(tNum) && Number.isFinite(rNum) && Math.abs(Math.round(rNum * 100) - Math.round(tNum * 100)) < 1e-4) {
+      return rawVal;
+    }
+  }
+  return typedVal;
+}
+
 function normalizeInvoiceEntity_(inv, rowOffset, slotIndex, baseRow) {
   const rawCells = Array.isArray(inv?.raw_cells) ? inv.raw_cells : [];
-  const hasRaw = rawCells.length > 0;
-  const amountRaw = hasRaw ? (rawCells[0] ?? "") : (inv?.amount ?? "");
-  const refRaw = hasRaw ? (rawCells[1] ?? "") : (inv?.invoice_ref ?? "");
-  const sendDateRaw = hasRaw ? (rawCells[2] ?? "") : (inv?.send_date ?? "");
-  const daysToPayRaw = hasRaw ? (rawCells[3] ?? "") : (inv?.days_to_pay ?? "");
-  const statusRaw = hasRaw ? (rawCells[4] ?? "") : (inv?.status ?? "");
-  const rechargedRaw = hasRaw ? (rawCells[5] ?? "") : (inv?.of_which_recharged ?? "");
-  const costMonthRaw = hasRaw ? (rawCells[6] ?? "") : (inv?.cost_month ?? "");
+  const amountRaw = pickEntityCell_(inv?.amount, rawCells[0], true);
+  const refRaw = pickEntityCell_(inv?.invoice_ref, rawCells[1]);
+  const sendDateRaw = pickEntityCell_(inv?.send_date, rawCells[2]);
+  const daysToPayRaw = pickEntityCell_(inv?.days_to_pay, rawCells[3], true);
+  const statusRaw = pickEntityCell_(inv?.status, rawCells[4]);
+  const rechargedRaw = pickEntityCell_(inv?.of_which_recharged, rawCells[5], true);
+  const costMonthRaw = pickEntityCell_(inv?.cost_month, rawCells[6]);
 
   const effRowOffset = Number.isInteger(rowOffset) && rowOffset >= 0 ? rowOffset : (Number(inv?.row_offset) || 0);
   const effSlotIndex = Number.isInteger(slotIndex) && slotIndex >= 0
@@ -549,14 +561,13 @@ function normalizeInvoiceEntity_(inv, rowOffset, slotIndex, baseRow) {
 
 function normalizeExpenseEntity_(exp, rowOffset, slotIndex, baseRow) {
   const rawCells = Array.isArray(exp?.raw_cells) ? exp.raw_cells : [];
-  const hasRaw = rawCells.length > 0;
-  const descRaw = hasRaw ? (rawCells[0] ?? "") : (exp?.description ?? "");
-  const amountRaw = hasRaw ? (rawCells[1] ?? "") : (exp?.amount ?? "");
-  const vatRaw = hasRaw ? (rawCells[2] ?? "") : (exp?.vat_applicable ?? "");
-  const recDateRaw = hasRaw ? (rawCells[3] ?? "") : (exp?.received_date ?? "");
-  const daysToPayRaw = hasRaw ? (rawCells[4] ?? "") : (exp?.days_to_pay ?? "");
-  const statusRaw = hasRaw ? (rawCells[5] ?? "") : (exp?.status ?? "");
-  const appIdRaw = hasRaw ? (rawCells[6] ?? "") : (exp?.external_app_id ?? "");
+  const descRaw = pickEntityCell_(exp?.description, rawCells[0]);
+  const amountRaw = pickEntityCell_(exp?.amount, rawCells[1], true);
+  const vatRaw = pickEntityCell_(exp?.vat_applicable, rawCells[2]);
+  const recDateRaw = pickEntityCell_(exp?.received_date, rawCells[3]);
+  const daysToPayRaw = pickEntityCell_(exp?.days_to_pay, rawCells[4], true);
+  const statusRaw = pickEntityCell_(exp?.status, rawCells[5]);
+  const appIdRaw = pickEntityCell_(exp?.external_app_id, rawCells[6]);
 
   const effRowOffset = Number.isInteger(rowOffset) && rowOffset >= 0 ? rowOffset : (Number(exp?.row_offset) || 0);
   const effSlotIndex = Number.isInteger(slotIndex) && slotIndex >= 0
@@ -1802,9 +1813,6 @@ export function resolveFixedRetainerChildSchedule_({
       ? exps.filter((e) => e && (isNonEmptyVal_(e.amountRaw) || Math.abs(Number(e.amountNum) || 0) > 0.004)).length
       : 0;
 
-  // Collapse expense-only continuation child rows (>3 expenses spilling onto
-  // an adjacent row_offset with no invoice) onto their owning invoice period
-  // so multi-expense retainer months are never split across period buckets.
   const mergedBuckets = [];
   let lastRowExpCount = 0;
   for (let rawCi = 0; rawCi < effectiveBuckets.length; rawCi++) {
@@ -1812,6 +1820,8 @@ export function resolveFixedRetainerChildSchedule_({
     if (!cb || cb.isCreditNoteOnlyOriginal) continue;
     const hasInv = hasNonEmptyBucketInv_(cb.invoices);
     const expCount = countNonEmptyBucketExps_(cb.expenses);
+    // Skip completely empty sparse gap row_offsets (no invoice, no expense, no anchored period).
+    if (!hasInv && expCount === 0 && !(Array.isArray(periodsForJob) && periodsForJob.some((p) => Number(p?.metadata?.sourceRowOffset) === cb.rowOffset))) continue;
     if (!hasInv && expCount > 0 && mergedBuckets.length > 0 && lastRowExpCount >= 3) {
       const prev = mergedBuckets[mergedBuckets.length - 1];
       prev.expenses = [...(Array.isArray(prev.expenses) ? prev.expenses : []), ...(Array.isArray(cb.expenses) ? cb.expenses : [])];
@@ -1927,6 +1937,8 @@ export function resolveFixedRetainerChildSchedule_({
       );
     const minorityOutlierInMonthlyRetainer =
       hasMinorityMultiMonthPattern && !confirmedMultiMonthByEvidence;
+    const isSingleMonthOverride =
+      b.hasMatchingPeriodOverride && effSeriesInterval <= 1 && !String(b.matchedPeriod?.billing_group_key || "").trim();
     const isSuspectMultiMonth =
       b.rawMult > 1 &&
       effSeriesInterval <= 1 &&
@@ -1937,12 +1949,14 @@ export function resolveFixedRetainerChildSchedule_({
         minorityOutlierInMonthlyRetainer ||
         (b.nonIntegerMultiple && contractMonths !== null && activeBucketCount >= contractMonths)
       );
-
-    const expectedMult = isSuspectMultiMonth ? 1 : b.rawMult;
+    const expectedMult = (isSingleMonthOverride || isSuspectMultiMonth) ? 1 : b.rawMult;
     if (isSuspectMultiMonth) shiftedPeriodsCount++;
 
-    const schedStartYmVal = baseStartYmVal + cumulativePrevMonths;
-    cumulativePrevMonths += expectedMult;
+    const mpYm = expectedMult === 1 && /^\d{4}-\d{2}$/.test(String(b.matchedPeriod?.period_ym || "").trim())
+      ? String(b.matchedPeriod.period_ym).trim() : "";
+    const mpYmVal = mpYm ? Number(mpYm.slice(0, 4)) * 12 + (Number(mpYm.slice(5, 7)) - 1) : null;
+    const schedStartYmVal = mpYmVal !== null ? mpYmVal : baseStartYmVal + cumulativePrevMonths;
+    cumulativePrevMonths = mpYmVal !== null ? (mpYmVal - baseStartYmVal) + 1 : cumulativePrevMonths + expectedMult;
     const calcStartYmVal = baseStartYmVal + cumulativeRawPrevMonths;
     cumulativeRawPrevMonths += b.rawMult;
     const calcStartYr = Math.floor(calcStartYmVal / 12);

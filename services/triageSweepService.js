@@ -3008,18 +3008,21 @@ export async function handleStorePrecomputed(req, res, sheets) {
           (na) => !isRetiredAlertType(na?.flagType || na?.alertType)
         );
 
-        // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
-        const completedRevenueKeys = new Set(
-          newProactiveFromMemory
-            .filter(a => a.alertType === "uninvoiced_revenue")
-            .map(a => `${a.clientName}:::${/** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey}`)
-            .filter(k => !k.endsWith(":::undefined"))
-        );
-        finalProactiveAlerts = completedRevenueKeys.size > 0
+        // Precedence rule: "uninvoiced_revenue" and "retainer_invoice" take precedence over "uninvoiced_new_job" for the same job
+        const supersededNewJobKeys = new Set();
+        for (const a of newProactiveFromMemory) {
+          if (a.alertType !== "uninvoiced_revenue" && a.alertType !== "retainer_invoice") continue;
+          const sk = /** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey;
+          const jid = /** @type {any} */ (a).jobUuid || a.metadata?.jobUuid;
+          if (sk) supersededNewJobKeys.add(`${a.clientName}:::sk:${sk}`);
+          if (jid) supersededNewJobKeys.add(`${a.clientName}:::id:${jid}`);
+        }
+        finalProactiveAlerts = supersededNewJobKeys.size > 0
           ? newProactiveFromMemory.filter(a => {
             if (a.alertType === "uninvoiced_new_job") {
-              const k = `${a.clientName}:::${/** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey}`;
-              if (completedRevenueKeys.has(k)) return false;
+              const sk = /** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey;
+              const jid = /** @type {any} */ (a).jobUuid || a.metadata?.jobUuid;
+              if ((sk && supersededNewJobKeys.has(`${a.clientName}:::sk:${sk}`)) || (jid && supersededNewJobKeys.has(`${a.clientName}:::id:${jid}`))) return false;
             }
             return true;
           })

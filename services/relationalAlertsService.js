@@ -31,13 +31,17 @@ import {
   ALERTS_SHADOW_BURNIN_REQUIRED_DAYS,
   VALID_ALERTS_EXEC_MODES,
   NON_UNIQUE_CRM_EXT_ID_RE,
+  collectSupersededNewJobKeys,
+  filterSupersededNewJobSweepItems,
   consolidateSingletonAlertCandidates, createProactiveSweepSubjectMatcher,
   deriveAlertSubjectAndCondition,
   normalizeCanonicalAlertCategory,
 } from "./relationalAlertsIdentityService.js";
 import {
   buildAlertFingerprintLegacy,
+  buildCrmLegacyCompatFingerprints,
   extractCrmComparisonSnapshot,
+  hasSemanticCrmDiscrepancyChange,
   normaliseForFingerprint,
 } from "./alertFingerprint.js";
 import { isActiveClientRow, matchesClientName, isAutoLogTimestampNewer, isRetiredAlertType } from "../utils/helpers.js";
@@ -1733,34 +1737,14 @@ export async function reconcileClientPulseAlerts(
   const toUpsert = [];
   const resolvedCount = { autoResolved: 0, woken: 0, revived: 0, created: 0, updated: 0 };
 
-  const revenueJobIds = new Set();
-  for (const item of sweepItems || []) {
-    if (item.alertType === "uninvoiced_revenue") {
-      for (const a of item.alerts || []) {
-        const d = deriveAlertSubjectAndCondition(a, {
-          clientId,
-          clientName,
-          alertTypeOverride: item.alertType,
-          categoryOverride: item.category,
-          entityLookups: lookups,
-        });
-        if (d.entityFks.job_id) revenueJobIds.add(d.entityFks.job_id);
-        const sk = a.stableJobKey || a.metadata?.stableJobKey;
-        if (sk) revenueJobIds.add(`sk:${sk}`);
-      }
-    }
-  }
-
-  // Merge uncapped additions into sweepItems and coalesce by alertType so each runs in one atomic pass
+  const supersededNewJobs = collectSupersededNewJobKeys(sweepItems, { clientId, clientName, entityLookups: lookups });
+  const { revenueJobIds, retainerInvoiceJobIds } = supersededNewJobs;
   const effItemsMap = new Map();
-  for (const it of sweepItems || []) {
+  for (const it of filterSupersededNewJobSweepItems(sweepItems, supersededNewJobs, { clientId, clientName, entityLookups: lookups }) || []) {
     if (!it?.alertType) continue;
     const prev = effItemsMap.get(it.alertType);
-    if (!prev) {
-      effItemsMap.set(it.alertType, { ...it, alerts: [...(it.alerts || [])] });
-    } else {
-      prev.alerts.push(...(it.alerts || []));
-    }
+    if (!prev) effItemsMap.set(it.alertType, { ...it, alerts: [...(it.alerts || [])] });
+    else prev.alerts.push(...(it.alerts || []));
   }
   if (uncappedExtras.length > 0) {
     const prevSal = effItemsMap.get("salary_forecast_in_actual_month");
@@ -1813,21 +1797,19 @@ export async function reconcileClientPulseAlerts(
     }
   }
 
-  // 2. Auto-resolve uninvoiced_new_job superseded by uninvoiced_revenue
-  if (revenueJobIds.size > 0) {
+  // 2. Auto-resolve uninvoiced_new_job superseded by uninvoiced_revenue or retainer_invoice
+  if (revenueJobIds.size > 0 || retainerInvoiceJobIds.size > 0) {
     for (const row of existingRows) {
-      if (
-        row.alert_type === "uninvoiced_new_job" &&
-        (row.status === "active" || row.status === "pending_automation")
-      ) {
-        const sk = row.payload?.stableJobKey || row.payload?.metadata?.stableJobKey;
-        if ((row.job_id && revenueJobIds.has(row.job_id)) || (sk && revenueJobIds.has(`sk:${sk}`))) {
-          row.status = "auto_resolved";
-          row.auto_resolved_reason = "Superseded by completed job uninvoiced revenue alert";
-          row.last_rechecked_at = nowIso;
-          toUpsert.push(row);
-          resolvedCount.autoResolved++;
-        }
+      if (row.alert_type !== "uninvoiced_new_job" || (row.status !== "active" && row.status !== "pending_automation")) continue;
+      const sk = row.payload?.stableJobKey || row.payload?.metadata?.stableJobKey;
+      const hitRev = (row.job_id && revenueJobIds.has(row.job_id)) || (sk && revenueJobIds.has(`sk:${sk}`));
+      const hitRet = (row.job_id && retainerInvoiceJobIds.has(row.job_id)) || (sk && retainerInvoiceJobIds.has(`sk:${sk}`));
+      if (hitRev || hitRet) {
+        row.status = "auto_resolved";
+        row.auto_resolved_reason = hitRev ? "Superseded by completed job uninvoiced revenue alert" : "Superseded by retainer invoice overdue alert";
+        row.last_rechecked_at = nowIso;
+        toUpsert.push(row);
+        resolvedCount.autoResolved++;
       }
     }
   }
@@ -1903,6 +1885,7 @@ export async function reconcileClientPulseAlerts(
         flagType: derived.alertType,
       });
       if (computedLegacyFp) fpSet.add(computedLegacyFp);
+      for (const ch of buildCrmLegacyCompatFingerprints({ ...alert, clientName, alertType: derived.alertType, flagType: derived.alertType })) fpSet.add(ch);
       entry.fpSet = fpSet;
 
       const candidates = existingRows.filter((row) => {
@@ -2220,6 +2203,9 @@ export async function reconcileClientPulseAlerts(
             hasRealHandledCond && existing.handled_condition_hash === derived.conditionHash
           );
           situationChanged = !(fpMatchesExisting || condMatchesExisting);
+          if (situationChanged && derived.alertType.startsWith("crm") && oldPayload?.data && !hasSemanticCrmDiscrepancyChange(oldPayload, alert, derived.alertType)) {
+            situationChanged = false;
+          }
         }
 
         const reviewAfterYmd = String(existing.review_after_date || oldPayload?.reviewAfterDate || "").trim().slice(0, 10);
@@ -2314,13 +2300,11 @@ export async function reconcileClientPulseAlerts(
           resolvedCount.revived++;
         } else {
           const migratedKey = migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
-          if (
-            migratedKey ||
-            existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash ||
-            existing.condition_hash !== derived.conditionHash
-          ) {
+          const nextHandled = (existing.status === "ignored" || existing.ignore_reason) ? derived.conditionHash : existing.handled_condition_hash;
+          if (migratedKey || existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash || existing.condition_hash !== derived.conditionHash || existing.handled_condition_hash !== nextHandled) {
             existing.legacy_fingerprint_hash = derived.legacyFingerprintHash;
             existing.condition_hash = derived.conditionHash;
+            if (existing.status === "ignored" || existing.ignore_reason) existing.handled_condition_hash = derived.conditionHash;
             existing.last_rechecked_at = nowIso;
             toUpsert.push(existing);
             resolvedCount.updated++;

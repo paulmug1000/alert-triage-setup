@@ -1890,13 +1890,15 @@ test("cat105 syncClientCommissionsBeforeRecalc treats all months <= maxClosedYm 
     ],
   });
 
+  const { getTodayLondonYmd } = await import("../../services/commissionsScheduleEngine.js");
   await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Closed Horizon Co" });
   const { data: outRow } = await stub.from("pulse_outgoing_items").select("*").eq("id", outRowId).single();
-  // Closed actuals in 2026-06, 2026-08, 2025-11 must NOT be overwritten; stale 2026-06 forecast note/map cleared; unbilled 2026-08 payable carried forward to 2026-12
+  // Closed actuals in 2026-06, 2026-08, 2025-11 must NOT be overwritten; stale 2026-06 forecast note/map cleared; unbilled 2026-08 payable carried forward to current open month (>= 2026-12)
+  const expectedCarryYm = getTodayLondonYmd().slice(0, 7) > "2026-12" ? getTodayLondonYmd().slice(0, 7) : "2026-12";
   assert.equal(outRow.monthly_ym_amounts["2026-06"], 500);
   assert.equal(outRow.monthly_ym_amounts["2026-08"], 750);
   assert.equal(outRow.monthly_ym_amounts["2025-11"], 2131.26);
-  assert.equal(outRow.monthly_ym_amounts["2026-12"], 300);
+  assert.equal(outRow.monthly_ym_amounts[expectedCarryYm], 300);
   assert.equal(outRow.raw_scalars?._commissionProjectedByYm?.["2026-06"], undefined);
   assert.equal(outRow.field_notes?.["ym:2026-06"], undefined);
 });

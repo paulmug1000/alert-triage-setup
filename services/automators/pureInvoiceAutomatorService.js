@@ -2707,6 +2707,13 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             clearInvoiceDaysToPayFormulas_(primaryInv);
             parentDirty = true;
           }
+          if (
+            !Array.isArray(primaryInv.raw_cells) ||
+            Math.abs(parseMoneyLocal_(primaryInv.raw_cells[0]) - targetFullNet) > 0.02 ||
+            String(primaryInv.raw_cells[4] || "") !== "Part-paid"
+          ) {
+            parentDirty = true;
+          }
           const removedSibs = curSorted.slice(1);
           const affectedOffs = new Set();
           for (const sib of removedSibs) {

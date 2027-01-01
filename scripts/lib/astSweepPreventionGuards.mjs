@@ -507,6 +507,34 @@ export function buildSweepGuardRatchetBaseline(appRoot) {
   };
 }
 
+const RAW_CELLS_OVER_TYPED_RE =
+  /(?:hasRaw|rawCells\.length)\s*\?\s*\(?\s*rawCells\[\d+\][^:\n]*:\s*\(?\s*(?:inv|exp|invSlot|expSlot)\??\.(?:amount|status|invoice_ref|send_date|days_to_pay|of_which_recharged|cost_month|description|vat_applicable|received_date|external_app_id)\b|(?:rawCells\[\d+\]|raw_cells\??\.\[\d+\])\s*\?\?\s*(?:inv|exp|invSlot|expSlot|[A-Za-z_]\w*)\??\.(?:amount|status|invoice_ref|send_date|days_to_pay|of_which_recharged|cost_month|description|vat_applicable|received_date|external_app_id)\b/;
+
+/**
+ * Flags expressions that read stale `raw_cells[...]` ahead of typed
+ * `pulse_job_invoices` / `pulse_job_expenses` columns (`v3.242` Bug 2 guard).
+ */
+export function scanRawCellsOverTypedColumn(src, relPath) {
+  const out = [];
+  if (!relPath.startsWith("services/") && !relPath.startsWith("utils/")) return out;
+  if (!src.includes("rawCells") && !src.includes("raw_cells")) return out;
+  const lines = src.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(?:\/\/|\/?\*)/.test(line)) continue;
+    if (line.includes("raw-cells-precedence-ok")) continue;
+    if (RAW_CELLS_OVER_TYPED_RE.test(line)) {
+      out.push({
+        rule: "RAW_CELLS_OVER_TYPED_COLUMN_FORBIDDEN",
+        file: relPath,
+        line: i + 1,
+        message: `Stale raw_cells read ahead of typed invoice/expense column in "${relPath}:${i + 1}". Prefer typed columns (inv.amount, inv.status, exp.amount, etc.) with raw_cells only as a fallback.`,
+      });
+    }
+  }
+  return out;
+}
+
 /**
  * Run all AST, line-level, and ratchet sweep-prevention guards across `appRoot`.
  * @param {string} appRoot
@@ -541,6 +569,7 @@ export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCac
       violations.push(...scanInteractiveApiSyncRecalc(src, relPath));
       violations.push(...scanDuplicateActiveFleetCellRefs(src, relPath));
       violations.push(...scanUnsafePulseJobsDirectDelete(src, relPath));
+      violations.push(...scanRawCellsOverTypedColumn(src, relPath));
 
       // 2. AST hard-zero rules
       const needsDateInputAst = relPath.endsWith(".jsx") && src.includes("<DateInput");

@@ -1944,12 +1944,18 @@ async function fetchExternalGoogleSheetCrm_({
   };
 
   const inKeyIdx = resolveGoogleKeyIndices_(rawHeaders, { strictIncoming: true });
+  const populatedGoogleRows = googleRows.filter(
+    (r) =>
+      String(r[inKeyIdx.client] ?? "").trim() !== "" ||
+      String(r[inKeyIdx.job] ?? "").trim() !== "" ||
+      String(r[uuidColIdx] ?? "").trim() !== ""
+  );
   const bridgeData = Array.isArray(existingBridgeGrid) ? existingBridgeGrid : [];
   const bridgeHeaders = bridgeData.length > 0 ? bridgeData[0] : [];
   const brKeyIdx = resolveGoogleKeyIndices_(bridgeHeaders);
 
   const reconciled = reconcileSpreadsheetBridgeRows_({
-    incomingRows: googleRows,
+    incomingRows: populatedGoogleRows,
     rawHeaders,
     bridgeData,
     uuidColIdx,
@@ -2099,6 +2105,12 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
   if (idxClient === -1 || idxJob === -1) {
     throw new Error(`Could not find required Client ('${mClient}') and Job ('${mJob}') columns in Excel headers.`);
   }
+  const populatedExcelRows = excelRows.filter(
+    (r) =>
+      String(r[idxClient] ?? "").trim() !== "" ||
+      String(r[idxJob] ?? "").trim() !== "" ||
+      String(r[uuidColIdx] ?? "").trim() !== ""
+  );
 
   const bridgeData = Array.isArray(existingBridgeGrid) ? existingBridgeGrid : [];
   const bridgeHeaders = bridgeData.length > 0 ? bridgeData[0] : [];
@@ -2110,7 +2122,7 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
   const bIdxLike = resolveIdx(mLike, bridgeHeaders);
 
   const reconciled = reconcileSpreadsheetBridgeRows_({
-    incomingRows: excelRows,
+    incomingRows: populatedExcelRows,
     rawHeaders,
     bridgeData,
     uuidColIdx,

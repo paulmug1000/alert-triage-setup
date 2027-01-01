@@ -1447,24 +1447,30 @@ export function extractFixedRetainerPeriodsForJob({
           matchedExistingPeriod.period_status === "closed_pin" ||
           matchedExistingPeriod.is_manual_override === true)
     );
-    const preservedRevOv = hasExplicitChildRev
-      ? { overridden: false, amount: null }
-      : resolveFixedRetainerPeriodRevenueOverride({
-          period: matchedExistingPeriod,
-          jobExtraFields: extra,
-          periodIndex: nextPeriodIdx,
-          rowOffset: off,
-          periodYm: derivedYm,
-        });
-    const preservedDcOv = hasExplicitChildDc
-      ? { overridden: false, amount: null }
-      : resolveFixedRetainerPeriodDirectCostOverride({
-          period: matchedExistingPeriod,
-          jobExtraFields: extra,
-          periodIndex: nextPeriodIdx,
-          rowOffset: off,
-          periodYm: derivedYm,
-        });
+    const hasExtRevLink = Boolean(matchedExistingPeriod?.metadata?._externalLinks?.revenue?.spreadsheetId);
+    const hasExtDcLink = Boolean(matchedExistingPeriod?.metadata?._externalLinks?.directCosts?.spreadsheetId);
+    const preservedRevOv = hasExtRevLink
+      ? { overridden: true, amount: Number(matchedExistingPeriod.revenue) || 0 }
+      : hasExplicitChildRev
+        ? { overridden: Math.abs(parseNumericOrDefault_(childCols["32"], 0) - (Number(job.revenue) || 0)) > 0.005, amount: parseNumericOrDefault_(childCols["32"], 0) }
+        : resolveFixedRetainerPeriodRevenueOverride({
+            period: matchedExistingPeriod,
+            jobExtraFields: extra,
+            periodIndex: nextPeriodIdx,
+            rowOffset: off,
+            periodYm: derivedYm,
+          });
+    const preservedDcOv = hasExtDcLink
+      ? { overridden: true, amount: Number(matchedExistingPeriod.direct_costs) || 0 }
+      : hasExplicitChildDc
+        ? { overridden: Math.abs(parseNumericOrDefault_(childCols["33"], 0) - (Number(job.direct_costs) || 0)) > 0.005, amount: parseNumericOrDefault_(childCols["33"], 0) }
+        : resolveFixedRetainerPeriodDirectCostOverride({
+            period: matchedExistingPeriod,
+            jobExtraFields: extra,
+            periodIndex: nextPeriodIdx,
+            rowOffset: off,
+            periodYm: derivedYm,
+          });
 
     const period = {
       client_id: job.client_id,
@@ -1485,16 +1491,20 @@ export function extractFixedRetainerPeriodsForJob({
         : "",
       start_date: preservedStartDate,
       end_date: preservedEndDate,
-      revenue: hasExplicitChildRev
-        ? parseNumericOrDefault_(childCols["32"], 0)
-        : (preservedRevOv.overridden
-            ? preservedRevOv.amount
-            : (preservedUnifiedLifecycle ? (Number(matchedExistingPeriod?.revenue) || 0) : 0)),
-      direct_costs: hasExplicitChildDc
-        ? parseNumericOrDefault_(childCols["33"], 0)
-        : (preservedDcOv.overridden
-            ? preservedDcOv.amount
-            : (preservedUnifiedLifecycle ? (Number(matchedExistingPeriod?.direct_costs) || 0) : 0)),
+      revenue: hasExtRevLink
+        ? preservedRevOv.amount
+        : hasExplicitChildRev
+          ? parseNumericOrDefault_(childCols["32"], 0)
+          : (preservedRevOv.overridden
+              ? preservedRevOv.amount
+              : (preservedUnifiedLifecycle ? (Number(matchedExistingPeriod?.revenue) || 0) : 0)),
+      direct_costs: hasExtDcLink
+        ? preservedDcOv.amount
+        : hasExplicitChildDc
+          ? parseNumericOrDefault_(childCols["33"], 0)
+          : (preservedDcOv.overridden
+              ? preservedDcOv.amount
+              : (preservedUnifiedLifecycle ? (Number(matchedExistingPeriod?.direct_costs) || 0) : 0)),
       vat_applicable: Object.prototype.hasOwnProperty.call(childCols, "34")
         ? String(childCols["34"] ?? "").trim()
         : "",
@@ -1514,6 +1524,8 @@ export function extractFixedRetainerPeriodsForJob({
             is_manual_override: matchedExistingPeriod
               ? Boolean(
                   matchedExistingPeriod.is_manual_override ||
+                    hasExtRevLink ||
+                    hasExtDcLink ||
                     (preservedUnifiedLifecycle &&
                       ((hasExplicitChildRev && Math.abs(parseNumericOrDefault_(childCols["32"], 0) - (Number(matchedExistingPeriod.revenue) || 0)) > 0.01) ||
                         (hasExplicitChildDc && Math.abs(parseNumericOrDefault_(childCols["33"], 0) - (Number(matchedExistingPeriod.direct_costs) || 0)) > 0.01)))
@@ -1529,6 +1541,9 @@ export function extractFixedRetainerPeriodsForJob({
         childCols,
         ...(matchedExistingPeriod?.metadata?.unifiedPeriodAnchor === true ? { unifiedPeriodAnchor: true } : {}),
         ...(matchedExistingPeriod?.metadata?._lifecycle ? { _lifecycle: matchedExistingPeriod.metadata._lifecycle } : {}),
+        ...(matchedExistingPeriod?.metadata?._externalLinks ? { _externalLinks: matchedExistingPeriod.metadata._externalLinks } : {}),
+        ...(matchedExistingPeriod?.metadata?.productLineOverridden ? { productLineOverridden: matchedExistingPeriod.metadata.productLineOverridden } : {}),
+        ...(matchedExistingPeriod?.metadata?.notes ? { notes: matchedExistingPeriod.metadata.notes } : {}),
         ...(preservedRevOv.overridden ? { revenueOverridden: true } : {}),
         ...(preservedDcOv.overridden ? { directCostOverridden: true } : {}),
         ...(Object.keys(sheetCellFormulas).length > 0 ? { sheetCellFormulas } : {}),

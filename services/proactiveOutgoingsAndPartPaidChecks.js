@@ -24,6 +24,7 @@ import { isDirectRelationalWriteEnabled, provisionPlCategoryInOutgoingsDirect, u
 import { updateJobFieldsDirect } from "./relationalWorkspaceJobsCoreService.js";
 import { checkAutoLogErrorsFromEntities_, checkRetroactiveOutgoingsChangesFromEntities_, checkAutoLogInfiniteLoopsFromEntities_, checkStaleUnreconGapExpensesFromEntities_, checkQuarantinedPLCategoriesFromEntities_, checkPartPaidBalancesFromEntities_, checkSalaryForecastInActualMonthFromEntities_ } from "./proactiveEntityChecks.js";
 import { parseConfirmedDate_, parseMoney_ } from "./proactiveChecks.js";
+import { buildCleanCompletionByCategoryMap, isTransientLeaseTimeoutClearedByCleanRun } from "./alertFingerprint.js";
 
 function cleanAutoLogVal_(v) {
   if (!v) return "";
@@ -135,6 +136,7 @@ export async function checkAutoLogErrors_(clientName, masterSheetId, sharedData)
     const errorRegex = /error:\s*([^\n\r]+)/i;
     const secondaryFailureRegex = /\b((?:oauth\s+token\s+(?:expired|revoked|invalid)|token\s+refresh\s+failed|http\s+(?:401|403|429|5\d\d)\b|unhandled\s+exception|exception:|fatal:|failed\s+to\s+(?:pull|sync|fetch|refresh|authenticate|connect|write|load))[^\n\r]*)/i;
     const errorsBySignature = new Map();
+    const cleanByCategory = buildCleanCompletionByCategoryMap(data.map((row) => ({ timestamp: row?.[0], category: row?.[1], summary: row?.[2], details: row?.[3] })));
 
     const normalizeSignature = (text) =>
       String(text || "")
@@ -188,7 +190,7 @@ export async function checkAutoLogErrors_(clientName, masterSheetId, sharedData)
       }
 
       rawErrorText = rawErrorText.replace(/[\r\n]+/g, " ").trim();
-      if (!rawErrorText) continue;
+      if (!rawErrorText || isTransientLeaseTimeoutClearedByCleanRun({ errorText: rawErrorText, category, entryTimestamp: timestamp, entryIndex: r, cleanByCategory, gasLocks })) continue;
 
       const cleanSignature = normalizeSignature(rawErrorText);
       const tsStr = timestamp instanceof Date ? timestamp.toISOString() : String(timestamp || "");

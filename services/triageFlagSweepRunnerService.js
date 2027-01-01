@@ -3,6 +3,7 @@
 import { createHash } from "crypto";
 import { withRetry } from "./sheetsClient.js";
 import { buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, queryAlertMemoryTargeted, appendAlertMemoryRow, appendAlertMemoryRowsBatch, updateAlertMemoryRow, getHandledFingerprintHashes_, findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "./alertMemory.js";
+import { buildCrmLegacyCompatFingerprints, findCrmCompatibleIgnoredMemoryMatches } from "./alertFingerprint.js";
 import { checkRetainerInvoices_, checkCreditAdjustedRetainerInvoices_, checkCRMWipe_, checkCrmSyncBlocked_, checkCrmIllegalDataCorrections_, checkCrmOverrides_, checkRevenueMismatch_, checkDirectCostsMismatch_, checkPipelineConfirmedOverlap_, checkRetainerShrinkBlocked_, checkRetainerScheduleAnomalies_, checkSheetBridgeRetainerEdits_, checkDuplicateConfirmedJobs_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_, checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_, checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_, checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, checkAccountingCrossCheckDrift_, checkUnallocatedCreditNotes_, checkUnlinkedCommissionPayees_, checkPayableCommissionsOnClientPayment_, checkStaleCashReconCarryovers_, checkUnconfiguredInitialTaxPlaceholders_, checkSubZeroCashDips_, checkTaxPotShortfalls_, checkPendingYeJournals_, checkFixedDepreciationActuals_, checkClosedMonthDateChanges_, isAutoLogTimestampNewer_, parseAutoLogTimestampMs_, deduplicateProactiveJobAlerts_ } from "./proactiveChecks.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
@@ -1506,19 +1507,13 @@ export async function handleRunFlagSweep(req, res, sheets) {
           alertType: a?.alertType || item.alertType,
         });
         const findStaleIgnoredForAlert_ = (targetAlert) => {
+          const ctxAlert = withItemAlertContext_(targetAlert);
           const excludeFps = new Set(currentItemFingerprints);
           if (targetAlert?._fingerprint) excludeFps.add(targetAlert._fingerprint);
           if (targetAlert?._legacyFingerprint) excludeFps.add(targetAlert._legacyFingerprint);
-          if (Array.isArray(targetAlert?._matchedLegacyFingerprints)) {
-            for (const h of targetAlert._matchedLegacyFingerprints) {
-              if (h) excludeFps.add(h);
-            }
-          }
-          return findSupersededIgnoredMemoryRows(
-            memoryRows,
-            withItemAlertContext_(targetAlert),
-            { excludeFingerprints: excludeFps }
-          );
+          for (const h of targetAlert?._matchedLegacyFingerprints || []) if (h) excludeFps.add(h);
+          for (const h of buildCrmLegacyCompatFingerprints(ctxAlert)) excludeFps.add(h);
+          return findSupersededIgnoredMemoryRows(memoryRows, ctxAlert, { excludeFingerprints: excludeFps });
         };
         const supersedeMatchingIgnoredRows_ = async (targetAlert, tsIso, precomputed = null) => {
           try {
@@ -1612,6 +1607,10 @@ export async function handleRunFlagSweep(req, res, sheets) {
               return false;
             });
 
+            if (item.alertType.startsWith("crm")) {
+              const crmCompat = findCrmCompatibleIgnoredMemoryMatches({ alertWithContext: withItemAlertContext_(alert), itemAlertType: item.alertType, clientName: item.clientName, memoryRows, claimedKeys: claimedMemoryRowIndices, currentItemFingerprints, getClaimKey: getMemoryClaimKey, getSnap, findStaleIgnored: () => findStaleIgnoredForAlert_(alert) });
+              for (const cr of crmCompat) if (!candidateMatches.includes(cr)) candidateMatches.push(cr);
+            }
             // Priority: Handled (accepted/ignored/task) > Active (cached/pending_automation) > Inactive (auto_resolved/superseded/task_resolved),
             // then exact fingerprint/alertKey match > fallback legacy match.
             // Tie-break: if both are active ("cached"), prefer the row that already has cachedOptionsJSON and earliest firstSeen

@@ -82,7 +82,7 @@ function buildPeriodDirectCostOverridesForJob_(relJob, relLookup, isFixedRetaine
   const periodsForJob =
     periodsByJobId instanceof Map && relJob.id ? periodsByJobId.get(relJob.id) || [] : [];
   for (const p of periodsForJob) {
-    if (!p || p.metadata?.directCostOverridden !== true) continue;
+    if (!p || !(p.metadata?.directCostOverridden === true || Boolean(p.metadata?._externalLinks?.directCosts?.spreadsheetId) || p.period_status === "closed_pin")) continue;
     const pIdx = Number(p.period_index);
     if (!Number.isInteger(pIdx) || pIdx < 0) continue;
     const amt = Number(p.direct_costs);
@@ -107,7 +107,7 @@ function buildPeriodRevenueOverridesForJob_(relJob, relLookup, isFixedRetainer) 
   const periodsForJob =
     periodsByJobId instanceof Map && relJob.id ? periodsByJobId.get(relJob.id) || [] : [];
   for (const p of periodsForJob) {
-    if (!p || p.metadata?.revenueOverridden !== true) continue;
+    if (!p || !(p.metadata?.revenueOverridden === true || Boolean(p.metadata?._externalLinks?.revenue?.spreadsheetId) || p.period_status === "closed_pin")) continue;
     const pIdx = Number(p.period_index);
     if (!Number.isInteger(pIdx) || pIdx < 0) continue;
     const amt = Number(p.revenue);

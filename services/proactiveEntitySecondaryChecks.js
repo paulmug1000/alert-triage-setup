@@ -12,6 +12,7 @@ import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { detectPLSectionForAccount } from "./plQuarantineService.js";
 import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers.js";
 import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
+import { buildCleanCompletionByCategoryMap, isTransientLeaseTimeoutClearedByCleanRun } from "./alertFingerprint.js";
 import { buildPayrollOverrideSignature, computeStandingFutureSheetOverrideMap } from "../utils/salariesPeriodUtils.js";
 import { BRIDGE_GUARD_MAX_AGE_MS, DUP_MONTH_ENDED_CUTOFF_MS, FX_RETAINER_TOLERANCE_PCT, MONTHS_SHORT, PROTOTYPE_KEYS, SALARIES_SUBCOL_KEYS, analyzeRetainerInvoiceMixedLines_, buildAccountingInvoiceCurrencyIndex_, buildAccountingInvoiceLineItemsIndex_, buildCreditNoteAllocationIndex_, buildStableJobKey_, extractNoteBlocksFromMonth_, fmtDateShort_, formatAccountingToolName_, formatYmLabel_, getProactiveEntitiesFromBundle, getRetainerCommissionSummary_, hasForeignCurrencyRetainerInvoice_, hasValStr_, isFixedRetainerJob_, isFutureOrUnstartedDraftRetainerPeriod_, isNonEmptyVal_, isVariableRetainerJob_, lookupAccountingInvoiceLineItems_, normalizePersonName_, parseConfirmedDate_, parseDeliveryFraction_, parseLogEntryAgeMs_, parseMoney_, parseYmFromHeaderLabel_, resolveEffectiveFixedRetainerChildBuckets_, resolveFixedRetainerChildSchedule_, resolveProactiveBaseCurrency_, resolveSeriesIntervalForJob_, stripInvoiceRefPrefix_, sumEntityInvBreakdown_ } from "./proactiveEntityChecks.js";
 
@@ -2226,6 +2227,7 @@ export function checkAutoLogErrorsFromEntities_(clientName, sharedData) {
     const entries = getLogEntriesFromBundle_(sharedData).slice(0, 100);
     const gasLocks = sharedData?.gasLocks || null;
     if (!entries.length && !gasLocks) return alerts;
+    const cleanByCategory = buildCleanCompletionByCategoryMap(entries.map((e) => ({ ...e, timestamp: e.timestampFormatted || e.timestamp })));
 
     const errorRegex = /error:\s*([^\n\r]+)/i;
     const secondaryFailureRegex = /\b((?:oauth\s+token\s+(?:expired|revoked|invalid)|token\s+refresh\s+failed|http\s+(?:401|403|429|5\d\d)\b|unhandled\s+exception|exception:|fatal:|failed\s+to\s+(?:pull|sync|fetch|refresh|authenticate|connect|write|load))[^\n\r]*)/i;
@@ -2240,7 +2242,8 @@ export function checkAutoLogErrorsFromEntities_(clientName, sharedData) {
         .toLowerCase()
         .slice(0, 80);
 
-    for (const entry of entries) {
+    for (let entryIdx = 0; entryIdx < entries.length; entryIdx++) {
+      const entry = entries[entryIdx];
       const category = String(entry.category || "").trim();
       const summary = String(entry.summary || "").trim();
       const details = String(entry.details || "").trim();
@@ -2271,6 +2274,7 @@ export function checkAutoLogErrorsFromEntities_(clientName, sharedData) {
       }
       rawErrorText = rawErrorText.replace(/[\r\n]+/g, " ").trim();
       if (!rawErrorText) continue;
+      if (isTransientLeaseTimeoutClearedByCleanRun({ errorText: rawErrorText, category, entryTimestamp: entry.timestampFormatted || entry.timestamp, entryIndex: entryIdx, cleanByCategory, gasLocks })) continue;
 
       const cleanSignature = normalizeSignature(rawErrorText);
       const tsStr = String(entry.timestampFormatted || "");

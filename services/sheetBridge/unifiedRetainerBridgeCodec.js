@@ -824,13 +824,27 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
           const existingPeriodDcHome = ROUND2(toNum_(existingPeriod.direct_costs, 0) * fxMult);
           const expectedProjRev = pInvs.length > 0 ? pInvNetSum : existingPeriodRevHome;
           const expectedProjDc = pExps.length > 0 ? pExpSum : existingPeriodDcHome;
+          const existingJobRevHome = ROUND2(toNum_(existingJob.revenue, 0) * fxMult);
+          const existingJobDcHome = ROUND2(toNum_(existingJob.direct_costs, 0) * fxMult);
+          const hasExtRev = Boolean(existingPeriod.metadata?._externalLinks?.revenue?.spreadsheetId);
+          const hasExtDc = Boolean(existingPeriod.metadata?._externalLinks?.directCosts?.spreadsheetId);
+          const revLooksLikeStaleBase =
+            Math.abs(inRev - existingJobRevHome) <= 0.01 &&
+            (existingPeriod.metadata?.revenueOverridden === true || (pInvs.length > 0 && Math.abs(existingPeriodRevHome - pInvNetSum) <= 0.01));
+          const dcLooksLikeStaleBase =
+            Math.abs(inDc - existingJobDcHome) <= 0.01 &&
+            (existingPeriod.metadata?.directCostOverridden === true || (pExps.length > 0 && Math.abs(existingPeriodDcHome - pExpSum) <= 0.01));
           if (
+            !hasExtRev &&
+            !revLooksLikeStaleBase &&
             Math.abs(inRev - existingPeriodRevHome) > 0.01 &&
             Math.abs(inRev - expectedProjRev) > 0.01
           ) {
             extraFields[`${nextOff}:32`] = ROUND2(inRev / fxMult);
           }
           if (
+            !hasExtDc &&
+            !dcLooksLikeStaleBase &&
             Math.abs(inDc - existingPeriodDcHome) > 0.01 &&
             Math.abs(inDc - expectedProjDc) > 0.01
           ) {

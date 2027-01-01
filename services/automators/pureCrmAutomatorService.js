@@ -3638,7 +3638,11 @@ export async function runPureCrmSequenceDirect(
         for (let i = 1; i < freshDataFromCrmGrid.length; i++) {
           const r = freshDataFromCrmGrid[i];
           const id = String(r?.[crmColIndices.idIdx] || "").trim();
-          if (id) afterCrmMap.set(id, r);
+          const hasIdentity =
+            (crmColIndices.clientIdx >= 0 && String(r?.[crmColIndices.clientIdx] || "").trim() !== "") ||
+            (crmColIndices.jobIdx >= 0 && String(r?.[crmColIndices.jobIdx] || "").trim() !== "") ||
+            (crmColIndices.codeIdx >= 0 && String(r?.[crmColIndices.codeIdx] || "").trim() !== "");
+          if (id && hasIdentity) afterCrmMap.set(id, r);
         }
 
         afterCrmMap.forEach((newRow, id) => {

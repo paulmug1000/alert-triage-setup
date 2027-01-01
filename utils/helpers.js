@@ -180,7 +180,7 @@ export function resolveFixedRetainerPeriodDirectCostOverride({
     ? String(periodYm).trim()
     : (/^\d{4}-\d{2}$/.test(String(period?.period_ym || "").trim()) ? String(period.period_ym).trim() : "");
 
-  if (period && period.metadata && period.metadata.directCostOverridden === true) {
+  if (period && (period.metadata?.directCostOverridden === true || Boolean(period.metadata?._externalLinks?.directCosts?.spreadsheetId) || period.period_status === "closed_pin")) {
     const rawDc = period.direct_costs;
     const parsedDc = typeof rawDc === "number" ? rawDc : parseFloat(String(rawDc ?? "").replace(/[£$€,\s]/g, ""));
     if (Number.isFinite(parsedDc) && parsedDc >= 0) {
@@ -253,18 +253,14 @@ export function resolveFixedRetainerPeriodTargetDirectCosts({
     periodYm,
   });
 
-  if (ov.overridden) {
-    return {
-      targetDirectCosts: ov.amount,
-      isOverridden: true,
-      baseTargetDirectCosts: baseTarget,
-    };
+  if (ov.overridden) return { targetDirectCosts: ov.amount, isOverridden: true, baseTargetDirectCosts: baseTarget };
+  if (period && period.is_manual_override === true && period.metadata?.unifiedPeriodAnchor === true) {
+    const pDc = typeof period.direct_costs === "number" ? period.direct_costs : parseFloat(stripCurrency(period.direct_costs));
+    if (Number.isFinite(pDc) && pDc >= 0 && Math.abs(pDc - safeBase) > 0.005) {
+      return { targetDirectCosts: round2PeriodDc_(pDc), isOverridden: true, baseTargetDirectCosts: baseTarget };
+    }
   }
-  return {
-    targetDirectCosts: baseTarget,
-    isOverridden: false,
-    baseTargetDirectCosts: baseTarget,
-  };
+  return { targetDirectCosts: baseTarget, isOverridden: false, baseTargetDirectCosts: baseTarget };
 }
 
 /**
@@ -321,7 +317,7 @@ export function resolveFixedRetainerPeriodRevenueOverride({
     ? String(periodYm).trim()
     : (/^\d{4}-\d{2}$/.test(String(period?.period_ym || "").trim()) ? String(period.period_ym).trim() : "");
 
-  if (period && period.metadata && period.metadata.revenueOverridden === true) {
+  if (period && (period.metadata?.revenueOverridden === true || Boolean(period.metadata?._externalLinks?.revenue?.spreadsheetId) || period.period_status === "closed_pin")) {
     const rawRev = period.revenue;
     const parsedRev = typeof rawRev === "number" ? rawRev : parseFloat(String(rawRev ?? "").replace(/[£$€,\s]/g, ""));
     if (Number.isFinite(parsedRev) && parsedRev >= 0) {

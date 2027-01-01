@@ -613,6 +613,7 @@ test("Cat16.4: cashflowReconService >100 row slicing, zero-Sheets Cash writers &
     clientSheetId: f.clientSheetId,
     masterSheetId: f.masterSheetId,
     reconSheetId: f.reconSheetId,
+    targetMonthKey: "2026-11",
     tabName: "2611",
     isAdmin: true,
   });

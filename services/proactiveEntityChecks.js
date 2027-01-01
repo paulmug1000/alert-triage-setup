@@ -3427,7 +3427,8 @@ export function checkUninvoicedNewJobsFromEntities_(clientName, sharedData) {
     today.setHours(0, 0, 0, 0);
     const oneMonthAgo = new Date(today);
     oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
-    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+    const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays ?? sharedData?.relationalBundle?.masterMeta?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
+    const postEndGraceMs = graceDays * 24 * 60 * 60 * 1000;
 
     for (const job of confirmedJobs) {
       if ((!job.revenueRaw && !job.rechargedRaw) || !job.startRaw) continue;
@@ -3444,7 +3445,7 @@ export function checkUninvoicedNewJobsFromEntities_(clientName, sharedData) {
 
       const endDate = job.endRaw ? parseConfirmedDate_(job.endRaw) : null;
       const isCompletedPastGrace =
-        !isRetainer && endDate && today.getTime() - endDate.getTime() > TWO_WEEKS_MS;
+        !isRetainer && endDate && today.getTime() - endDate.getTime() > postEndGraceMs;
       if (isCompletedPastGrace) continue;
       if (!job.jobName) continue;
 
@@ -3549,7 +3550,6 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
       DEFAULT_POST_MONTH_END_ALERT_DAYS
     );
     const postMonthEndMs = graceDays * 24 * 60 * 60 * 1000;
-    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
     const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
     const cnAllocIndex = buildCreditNoteAllocationIndex_(sharedData);
@@ -3923,8 +3923,9 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
       const uninvoicedRecharged = Math.max(0, r2(rechargedAmt - invSums.rechargedTotal));
 
       let triggerKind = "";
+      let earliestOverdueMilestoneDate = null;
       let displayEndDate = endDateFinite ? fmtDateShort_(endDate) : "No end date";
-      if (endDateFinite && today.getTime() - endDate.getTime() > TWO_WEEKS_MS) {
+      if (endDateFinite && today.getTime() - endDate.getTime() > postMonthEndMs) {
         triggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) continue;
@@ -3951,8 +3952,9 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
           const isExplicitManual = cls.isManualPlaceholder && (Boolean(ref) || Boolean(st));
           if (!isExplicitDraft && !isExplicitManual) continue;
           const sd = parseConfirmedDate_(inv.sendDateRaw);
-          if (sd && today.getTime() - sd.getTime() > TWO_WEEKS_MS && inv.amountNum > 0.005) {
+          if (sd && today.getTime() - sd.getTime() > postMonthEndMs && inv.amountNum > 0.005) {
             overdueMilestoneAmt = r2(overdueMilestoneAmt + inv.amountNum);
+            if (!earliestOverdueMilestoneDate || sd < earliestOverdueMilestoneDate) earliestOverdueMilestoneDate = sd;
           }
         }
         if (overdueMilestoneAmt > TOLERANCE) {
@@ -3963,26 +3965,17 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
       }
 
       if (uninvoiced > TOLERANCE) {
-        const draftNote =
-          invSums.draftCount > 0
-            ? ` Note: ${invSums.draftCount} invoice(s) totalling £${invSums.draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.`
-            : "";
-        const billableBreakdown =
-          rechargedAmt > 0
-            ? `billable = £${billableAmt.toFixed(2)} (£${revenueAmt.toFixed(2)} fee + £${rechargedAmt.toFixed(2)} recharged)`
-            : `revenue = £${revenueAmt.toFixed(2)}`;
-        const heading =
-          triggerKind === "open_ended"
-            ? "Open-ended job has uninvoiced revenue"
-            : triggerKind === "overdue_milestone"
-              ? "Ongoing job has overdue unbilled milestone"
-              : "Completed job has uninvoiced revenue";
-        const statusPhrase =
-          triggerKind === "open_ended"
-            ? "open-ended job has had no invoicing activity for over 60 days"
-            : triggerKind === "overdue_milestone"
-              ? `milestone invoice date is over 14 days overdue (job ends ${displayEndDate})`
-              : `job ended ${displayEndDate}`;
+        const overdueMilestoneDateStr = earliestOverdueMilestoneDate ? fmtDateShort_(earliestOverdueMilestoneDate) : "";
+        const draftNote = invSums.draftCount > 0 ? ` Note: ${invSums.draftCount} invoice(s) totalling £${invSums.draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.` : "";
+        const billableBreakdown = rechargedAmt > 0 ? `billable = £${billableAmt.toFixed(2)} (£${revenueAmt.toFixed(2)} fee + £${rechargedAmt.toFixed(2)} recharged)` : `revenue = £${revenueAmt.toFixed(2)}`;
+        const heading = triggerKind === "open_ended" ? "Open-ended job has uninvoiced revenue" : triggerKind === "overdue_milestone" ? "Ongoing job has overdue unbilled milestone" : "Completed job has uninvoiced revenue";
+        const statusPhrase = triggerKind === "open_ended"
+          ? "open-ended job has had no invoicing activity for over 60 days"
+          : triggerKind === "overdue_milestone"
+            ? graceDays === 0
+              ? `milestone invoice date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is overdue (job ends ${displayEndDate})`
+              : `milestone invoice date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is over ${graceDays} ${graceDays === 1 ? "day" : "days"} overdue (job ends ${displayEndDate})`
+            : `job ended ${displayEndDate}`;
 
         alerts.push({
           alertType: "uninvoiced_revenue",
@@ -3995,6 +3988,7 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
           recognisedRevenue: revenueAmt.toFixed(2),
           ...(triggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
           ...(triggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+          ...(triggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
           heading,
           detail: `${job.customerName} | ${job.jobName}${job.projectCode ? ` [${job.projectCode}]` : ""}: ${statusPhrase}, ${billableBreakdown}, real sent/paid invoiced (excl. placeholders and drafts) = £${invSums.total.toFixed(2)} - £${uninvoiced.toFixed(2)} uninvoiced.${draftNote}`,
           jobName: job.jobName,
@@ -4028,6 +4022,7 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
             recognisedRevenue: revenueAmt.toFixed(2),
             ...(triggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
             ...(triggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+            ...(triggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
             revenue: billableAmt.toFixed(2),
             feeRevenue: revenueAmt.toFixed(2),
             rechargedExpenses: rechargedAmt.toFixed(2),

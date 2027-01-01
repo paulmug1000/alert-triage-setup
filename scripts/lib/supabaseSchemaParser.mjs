@@ -46,6 +46,7 @@ export const HIGH_VOLUME_TABLES = new Set([
   "bank_recon_items",
   "pulse_bank_recon_rules",
   "pulse_bank_recon_item_splits",
+  "pulse_matching_affinities",
   "alert_memory",
   "pulse_pipeline_snapshot_items",
   "pulse_job_commission_instalments",

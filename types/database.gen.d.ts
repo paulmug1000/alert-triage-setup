@@ -1409,6 +1409,37 @@ export interface PulseJobsRow {
   vat_applicable: string;
 }
 
+export interface PulseMatchingAffinitiesRow {
+  affinity_kind: string;
+  client_id: string;
+  client_name: string;
+  context_display: string;
+  context_key: string;
+  created_at: string;
+  created_by: string;
+  first_seen_at: string;
+  id: string;
+  is_active: boolean;
+  is_pinned: boolean;
+  last_matched_at: string;
+  metadata: any;
+  negative_count: number;
+  origin: string;
+  positive_count: number;
+  source_display: string;
+  source_key: string;
+  target_client_name: string;
+  target_display: string;
+  target_job_id: string | null;
+  target_key: string;
+  target_kind: string;
+  target_outgoing_item_id: string | null;
+  target_retainer_series_id: string | null;
+  target_series_name: string;
+  updated_at: string;
+  updated_by: string;
+}
+
 export interface PulseMetricSeriesRow {
   client_id: string;
   client_name: string;
@@ -2158,6 +2189,7 @@ export interface DatabaseTables {
   "pulse_job_period_recognitions": PulseJobPeriodRecognitionsRow;
   "pulse_job_recognition_schedules": PulseJobRecognitionSchedulesRow;
   "pulse_jobs": PulseJobsRow;
+  "pulse_matching_affinities": PulseMatchingAffinitiesRow;
   "pulse_metric_series": PulseMetricSeriesRow;
   "pulse_nb_to_find": PulseNbToFindRow;
   "pulse_note_replies": PulseNoteRepliesRow;

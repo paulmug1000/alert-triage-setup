@@ -385,7 +385,7 @@ test("Cat239.7: UI wiring and browser-safety source contracts", () => {
     "UnassignedItemsModal must render selected item description inside the light blue context bar"
   );
   assert.ok(
-    unassignedSrc.includes("findTopOptionAJobMatch(itemType, it, jobsById, { thousandsSeparator })"),
+    unassignedSrc.includes("findTopOptionAJobMatch(itemType, it, jobsById, { thousandsSeparator"),
     "UnassignedItemsModal must pass thousandsSeparator to findTopOptionAJobMatch"
   );
   assert.ok(

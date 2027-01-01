@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import HelpTooltip from "./HelpTooltip";
+import LearnedMappingsDrawer from "./matching/LearnedMappingsDrawer";
 import {
   DEFAULT_DIRECT_COST_VAT,
   DEFAULT_DIRECT_COST_VAT_OPTIONS,
@@ -136,7 +137,12 @@ export default function AutomationSettingsPanel({
   productLineMappings = null,
   leadSourceMappings = null,
   availableCrmHeaders = null,
+  clientId = "",
+  clientName = "",
+  canManageLearnedMappings = false,
+  isReadOnly = false,
 }) {
+  const [learnedDrawerOpen, setLearnedDrawerOpen] = useState(false);
   const [expandedDirectionalStages, setExpandedDirectionalStages] = useState({});
   const [expandedSections, setExpandedSections] = useState({
     invoices: false,
@@ -594,6 +600,90 @@ export default function AutomationSettingsPanel({
         </div>
       )}
 
+      {!isSetupMode && (
+        <div
+          style={{
+            marginBottom: "18px",
+            padding: "14px 16px",
+            borderRadius: "10px",
+            background: "#F8FAFC",
+            border: "1px solid #E2E8F0",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "12px",
+          }}
+        >
+          <div style={{ flex: "1 1 280px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "3px" }}>
+              Smart matching and learning
+            </div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>
+              Automatically learns from resolved alerts and manual assignments to boost suggestions and automate confirmed matches.
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateAutomation?.((prev) => ({
+                  ...prev,
+                  smartMatchingEnabled: prev?.smartMatchingEnabled === false ? true : false,
+                }))
+              }
+              style={{
+                padding: "6px 12px",
+                borderRadius: "999px",
+                fontSize: "var(--pma-text-sm, 12px)",
+                fontWeight: "600",
+                border: "1px solid",
+                borderColor: automation?.smartMatchingEnabled !== false ? "#059669" : "#CBD5E1",
+                background: automation?.smartMatchingEnabled !== false ? "#ECFDF5" : "#FFFFFF",
+                color: automation?.smartMatchingEnabled !== false ? "#047857" : "#475569",
+                cursor: "pointer",
+              }}
+            >
+              {automation?.smartMatchingEnabled !== false ? "On" : "Off"}
+            </button>
+            {canManageLearnedMappings && clientId && (
+              <button
+                type="button"
+                onClick={() => setLearnedDrawerOpen(true)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  fontSize: "var(--pma-text-sm, 12px)",
+                  fontWeight: "600",
+                  border: "1px solid #CBD5E1",
+                  background: "#FFFFFF",
+                  color: "#334155",
+                  cursor: "pointer",
+                }}
+              >
+                Manage learned mappings
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {canManageLearnedMappings && clientId && (
+        <LearnedMappingsDrawer
+          isOpen={learnedDrawerOpen}
+          clientId={clientId}
+          clientName={clientName}
+          isSysAdmin={isAdmin}
+          isReadOnly={isReadOnly}
+          onClose={() => setLearnedDrawerOpen(false)}
+          onChanged={(res) => {
+            if (typeof res?.smartMatchingEnabled === "boolean") {
+              onUpdateAutomation?.((prev) => ({ ...prev, smartMatchingEnabled: res.smartMatchingEnabled }));
+            }
+          }}
+        />
+      )}
+
       {isSetupMode && (
         <div
           style={{
@@ -667,7 +757,7 @@ export default function AutomationSettingsPanel({
         </div>
       )}
 
-      {/* Sub-section 0: Post-month-end alert timing */}
+      {/* Sub-section 0: Unbilled & unreceived alert timing */}
       <div
         style={{
           marginBottom: "24px",
@@ -678,11 +768,11 @@ export default function AutomationSettingsPanel({
         }}
       >
         <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "8px" }}>
-          Post-month-end alert timing
+          Unbilled &amp; unreceived alert timing
         </div>
         <div style={{ maxWidth: "360px" }}>
           {renderTextField(
-            "Days after month-end before raising unbilled / unreceived alerts",
+            "Days after end date / month-end before raising unbilled / unreceived alerts",
             automation?.postMonthEndAlertDays ?? "5",
             (v) =>
               onUpdateAutomation?.((prev) => ({
@@ -693,7 +783,7 @@ export default function AutomationSettingsPanel({
           )}
         </div>
         <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748B", marginTop: "6px", lineHeight: "1.45" }}>
-          Applies to completed retainer billing periods (uninvoiced fees and unreceived direct costs) and past-month contractor gaps. Default: 5 days.
+          Applies to completed jobs, overdue project milestones, completed retainer billing periods (uninvoiced fees and unreceived direct costs), and past-month contractor gaps. Default: 5 days.
         </div>
       </div>
 

@@ -26,6 +26,15 @@ import {
   captureAccountingPreflightBaseline,
 } from "./accountingPreflightService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { loadClientMatchingLearningBundle } from "./matchingLearningService.js";
+import { recordCatalogBatchAssignFeedback, recordCatalogMoveItemFeedback } from "./matchingLearningFeedbackHooks.js";
+import {
+  isSmartMatchingEnabled,
+  serializeLearnedMatchingBundleForClient,
+  hydrateLearnedMatchingBundle,
+  evaluateLearnedInvoiceClientMatch,
+  evaluateLearnedExpenseJobMatch,
+} from "../utils/matchingLearningEngine.js";
 import { sumRealInvoicesFromGridRows, sumRealExpensesFromGridRows, sumNonAutoSlotRechargedFromGridRows, reconcileIncreasedJobBillableTarget, reconcileIncreasedJobDirectCostsTarget } from "../utils/jobItemsHelpers.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
@@ -229,8 +238,9 @@ function toMonthKey_(val) {
 /**
  * Scores how likely an accounting item belongs to a target job.
  */
-export function scoreAccountingItemMatch(item, targetJob, itemType = "invoice") {
+export function scoreAccountingItemMatch(item, targetJob, itemType = "invoice", { learnedBundle = null } = {}) {
   if (!item || !targetJob) return { score: 0, isLikelyMatch: false };
+  const activeBundle = learnedBundle ? hydrateLearnedMatchingBundle(learnedBundle) : null;
 
   const targetClient = normalizeStr_(targetJob.client);
   const targetName = normalizeStr_(targetJob.jobName);
@@ -239,6 +249,14 @@ export function scoreAccountingItemMatch(item, targetJob, itemType = "invoice") 
   if (itemType === "invoice") {
     const invClient = normalizeStr_(item.client);
     let score = computeTextSimilarity_(invClient, targetClient);
+    let matchReason = "";
+    if (score < 45 && activeBundle?.enabled) {
+      const lc = evaluateLearnedInvoiceClientMatch(activeBundle, invClient, targetClient);
+      if (lc.matched) {
+        score = Math.max(score, lc.tier === "confirmed" ? 85 : lc.tier === "high" ? 75 : 60);
+        matchReason = lc.reason || "Learned client mapping";
+      }
+    }
     const invJobText = `${normalizeStr_(item.job)} ${normalizeStr_(item.reference)}`.trim();
     if (targetCode && invJobText.toLowerCase().includes(targetCode)) {
       score = Math.min(100, score + 15);
@@ -272,7 +290,7 @@ export function scoreAccountingItemMatch(item, targetJob, itemType = "invoice") 
         return { score, isLikelyMatch: true, matchReason: `Allocated to #${matchedAlloc} on this job` };
       }
     }
-    return { score, isLikelyMatch: score >= 45 };
+    return { score, isLikelyMatch: score >= 45, ...(matchReason ? { matchReason } : {}) };
   }
 
   // Direct costs: supplier/vendor is in contactName, while job hints live in description / reference
@@ -322,8 +340,21 @@ export function scoreAccountingItemMatch(item, targetJob, itemType = "invoice") 
     }
   }
 
-  const totalScore = Math.min(100, bestTextScore + (bestTextScore >= 15 ? dateBonus : Math.min(dateBonus, 8)));
-  return { score: totalScore, isLikelyMatch: totalScore >= 35 };
+  let learnedExpBonus = 0;
+  let learnedExpReason = "";
+  if (activeBundle?.enabled) {
+    const le = evaluateLearnedExpenseJobMatch(
+      activeBundle,
+      { supplierName: item.contactName, description: item.description, reference: item.reference },
+      targetJob
+    );
+    if (le.matched) {
+      learnedExpBonus = le.tier === "confirmed" ? 85 : le.tier === "high" ? 70 : 50;
+      learnedExpReason = le.reason || "Learned supplier mapping";
+    }
+  }
+  const totalScore = Math.min(100, Math.max(bestTextScore, learnedExpBonus) + (Math.max(bestTextScore, learnedExpBonus) >= 15 ? dateBonus : Math.min(dateBonus, 8)));
+  return { score: totalScore, isLikelyMatch: totalScore >= 35, ...(learnedExpReason ? { matchReason: learnedExpReason } : {}) };
 }
 
 function findHeaderCol_(headers, candidates, fallbackIdx) {
@@ -971,6 +1002,7 @@ export async function getAccountingCatalog({
   cutoffDate.setHours(0, 0, 0, 0);
   cutoffDate.setMonth(cutoffDate.getMonth() - cleanLookback);
   const cutoffMs = cutoffDate.getTime();
+  const learnedBundle = supaCtx?.clientId ? await loadClientMatchingLearningBundle(null, { clientId: supaCtx.clientId }).catch(() => null) : null;
 
   const unassigned = [];
   const assignedToCurrentJob = [];
@@ -1007,7 +1039,7 @@ export async function getAccountingCatalog({
         continue;
       }
 
-      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, targetJob, "invoice");
+      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, targetJob, "invoice", { learnedBundle });
       if (otherPlacements.length > 0) {
         const groupedOthers = groupOtherPlacementsByJob(otherPlacements, parseMoney_);
         for (const og of groupedOthers) {
@@ -1125,7 +1157,7 @@ export async function getAccountingCatalog({
         continue;
       }
 
-      const { score, isLikelyMatch } = scoreAccountingItemMatch(item, targetJob, "directCost");
+      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, targetJob, "directCost", { learnedBundle });
       if (otherJobPlacements.length > 0) {
         const groupedOthers = groupOtherPlacementsByJob(otherJobPlacements, parseMoney_);
         for (const og of groupedOthers) {
@@ -1136,6 +1168,7 @@ export async function getAccountingCatalog({
             amountOnJob: og.amountOnJob || item.amount,
             matchScore: score,
             isLikelyMatch,
+            ...(matchReason ? { matchReason } : {}),
             sourceType: "job",
             trancheCount: og.placements.length,
             isPartPaidSplit: og.placements.length > 1,
@@ -1240,6 +1273,8 @@ export async function getAccountingCatalog({
     unassigned,
     assignedToCurrentJob,
     assignedToOtherJobs,
+    smartMatchingEnabled: Boolean(learnedBundle?.enabled ?? true),
+    learnedMatchingBundle: serializeLearnedMatchingBundleForClient(learnedBundle),
   };
   if (effectiveStage1Mode === "shadow_entity" && canUseDirectCatalog) {
     try {
@@ -2014,6 +2049,7 @@ export async function batchAssignOrUnassignJobItems({
   automationCommanderSheetId = undefined,
   sessionId = null,
   isSysAdmin = false,
+  rememberMapping = false,
 } = {}) {
   if (itemType !== "invoice" && itemType !== "directCost") {
     throw new Error("Invalid itemType. Must be 'invoice' or 'directCost'.");
@@ -2078,6 +2114,7 @@ export async function batchAssignOrUnassignJobItems({
       directBatchRes.clientName ||
       resolvedClientName ||
       (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
+    waitUntil(recordCatalogBatchAssignFeedback({ clientName: tenantClient, itemType, targetJob, assignItems: assignList, unassignKeys, pinExplicit: Boolean(rememberMapping), userEmail }));
     const effectiveMasterId = cleanMasterSheetId || directBatchRes.masterSheetId || "";
 
     await Promise.all([
@@ -2579,6 +2616,7 @@ export async function moveAccountingItemToJob({
   automationCommanderSheetId = undefined,
   sessionId = null,
   isSysAdmin = false,
+  rememberMapping = false,
 } = {}) {
   if (itemType !== "invoice" && itemType !== "directCost") {
     throw new Error("Invalid itemType. Must be 'invoice' or 'directCost'.");
@@ -2640,6 +2678,7 @@ export async function moveAccountingItemToJob({
       directMoveCat.clientName ||
       resolvedClientName ||
       (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
+    waitUntil(recordCatalogMoveItemFeedback({ clientName: tenantClient, itemType, item: directMoveCat.movedItem || { key: cleanKey }, sourceJob, targetJob, pinExplicit: Boolean(rememberMapping), userEmail }));
     const effectiveMasterId = cleanMasterSheetId || directMoveCat.masterSheetId || "";
     const cacheScopes = directMoveCat.movedFrom === "outgoings"
       ? ["outgoings", "jobs", "views", "cash"]

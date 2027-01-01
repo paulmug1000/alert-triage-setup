@@ -7,6 +7,7 @@ import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/noEndDa
 import { resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import { resolveOutgoingMonthlyCashAndVatVectors } from "../utils/outgoingsCashScheduleHelpers.js";
 import { filterJobExpensesForBucket, resolveJobDualCostTotals, resolveScenarioDualFlags } from "../utils/scenarioDualDirectCostsHelper.js";
+import { resolveJobDisplayDates } from "../utils/pipelineDateShiftHelpers.js";
 
 /**
  * deepDiveHelper.js
@@ -755,9 +756,9 @@ export const PulseMath = {
             if (targetMonthIdx >= cStartIdx && targetMonthIdx <= cEndIdx) {
               hasActiveChild = true;
               const crTot = cr.dcPm || 0;
-              const hasCrDual = cr.contrPm !== undefined || cr.ptPm !== undefined;
-              const crContr = hasCrDual ? Number(cr.contrPm) || 0 : splitPair(crTot).c;
-              const crPt = hasCrDual ? Number(cr.ptPm) || 0 : (hasCrDual ? 0 : crTot - crContr);
+              const hasCrDual = (cr.contrPm !== undefined && cr.contrPm !== null) || (cr.ptPm !== undefined && cr.ptPm !== null);
+              const crContr = hasCrDual ? (cr.contrPm !== undefined && cr.contrPm !== null ? Number(cr.contrPm) || 0 : Math.max(0, crTot - (Number(cr.ptPm) || 0))) : splitPair(crTot).c;
+              const crPt = hasCrDual ? (cr.ptPm !== undefined && cr.ptPm !== null ? Number(cr.ptPm) || 0 : Math.max(0, crTot - crContr)) : crTot - crContr;
               if (valueType === "revenue") {
                 const val = isIncomeMode ? (isDualV10 ? (cr.revPm - crPt) : (cr.incPm || (cr.revPm - crTot))) : cr.revPm;
                 activeChildSum += val * prob;
@@ -795,37 +796,44 @@ export const PulseMath = {
         return 0;
       }
 
-      const rev = matchedTier ? pm(matchedTier.monthlyRevenue ?? matchedTier.monthly_revenue) : pm(job.revenue || job.revNum);
-      const hasTierDual = matchedTier && (matchedTier.monthlyContractorCosts !== undefined || matchedTier.monthly_contractor_costs !== undefined || matchedTier.monthlyPassthroughCosts !== undefined || matchedTier.monthly_passthrough_costs !== undefined);
-      const dc = matchedTier ? pm(matchedTier.monthlyDirectCosts ?? matchedTier.monthly_direct_costs) : (isDualV10 ? jobTotDc : pm(job.directCosts || job.dcNum));
-      const tContr = hasTierDual ? pm(matchedTier.monthlyContractorCosts ?? matchedTier.monthly_contractor_costs) : (matchedTier ? splitPair(dc).c : jobContrDc);
-      const tPt = hasTierDual ? pm(matchedTier.monthlyPassthroughCosts ?? matchedTier.monthly_passthrough_costs) : (matchedTier ? dc - tContr : jobPtDc);
+      const hasTierVal_ = (v) => v !== undefined && v !== null && String(v).trim() !== "";
+      const rawTierContr = matchedTier ? (hasTierVal_(matchedTier.monthlyContractorCosts) ? matchedTier.monthlyContractorCosts : (hasTierVal_(matchedTier.monthly_contractor_costs) ? matchedTier.monthly_contractor_costs : null)) : null;
+      const rawTierPt = matchedTier ? (hasTierVal_(matchedTier.monthlyPassthroughCosts) ? matchedTier.monthlyPassthroughCosts : (hasTierVal_(matchedTier.monthly_passthrough_costs) ? matchedTier.monthly_passthrough_costs : null)) : null;
+      const hasTierDual = rawTierContr !== null || rawTierPt !== null;
+      const rev = (matchedTier ? pm(matchedTier.monthlyRevenue ?? matchedTier.monthly_revenue) : pm(job.revenue || job.revNum)) * fxMult;
+      const dc = (matchedTier ? pm(matchedTier.monthlyDirectCosts ?? matchedTier.monthly_direct_costs) : (isDualV10 ? jobTotDc : pm(job.directCosts || job.dcNum))) * fxMult;
+      const tPt = hasTierDual ? (rawTierPt !== null ? pm(rawTierPt) * fxMult : (dc > 0 && rawTierContr !== null ? Math.max(0, dc - pm(rawTierContr) * fxMult) : 0)) : (matchedTier ? dc - splitPair(dc).c : jobPtDc * fxMult);
+      const tContr = hasTierDual
+        ? (rawTierContr !== null ? pm(rawTierContr) * fxMult : (dc > tPt ? Math.max(0, dc - tPt) : (isDualV10 && dualFlags?.useContr && dualFlags?.jobCostingPct > 0 && !(job.jobCostingOptOut || job.job_costing_opt_out) ? Math.round(Math.max(0, rev - Math.max(0, tPt)) * dualFlags.jobCostingPct * 100) / 100 : 0)))
+        : (matchedTier ? splitPair(dc).c : jobContrDc * fxMult);
       const retRev = rev * prob, retDC = dc * prob, retContr = tContr * prob, retPt = tPt * prob;
       if (valueType === "revenue") return isIncomeMode ? retRev - (isDualV10 ? retPt : retDC) : retRev;
       return pickDc(retDC, retContr, retPt);
     }
 
     // --- STANDARD PROJECT LOGIC (Matches Calcs!K2 std_sum + EvenByDay / EvenByDayFlatMonths) ---
-    const rev = pm(job.revenue || job.revNum);
-    const dc = isDualV10 ? jobTotDc : pm(job.directCosts || job.dcNum);
+    const rev = pm(job.revenue || job.revNum) * fxMult;
+    const dc = (isDualV10 ? jobTotDc : pm(job.directCosts || job.dcNum)) * fxMult;
+    const stdContr = jobContrDc * fxMult;
+    const stdPt = jobPtDc * fxMult;
     const spreadFrac = computeSpreadMonthFraction_(job, eqStart, eqEnd, targetYear, targetMonth, isPipeline, spreadMethod);
     if (spreadFrac !== null) {
       const prob = isPipeline && !ignoreLikelihood ? parseLikelihood(job.likelihoodNum !== undefined ? job.likelihoodNum : job.likelihood, 0.5) : 1;
-      if (valueType === "revenue") return (isIncomeMode ? (rev - (isDualV10 ? jobPtDc : dc)) : rev) * spreadFrac * prob;
-      return pickDc(dc, jobContrDc, jobPtDc) * spreadFrac * prob;
+      if (valueType === "revenue") return (isIncomeMode ? (rev - (isDualV10 ? stdPt : dc)) : rev) * spreadFrac * prob;
+      return pickDc(dc, stdContr, stdPt) * spreadFrac * prob;
     }
 
     const totalMonths = Math.max(1, (eqEnd.getFullYear() - eqStart.getFullYear()) * 12 + (eqEnd.getMonth() - eqStart.getMonth()) + 1);
 
     if (ignoreLikelihood) {
-      if (valueType === "revenue") return ((isIncomeMode ? (rev - (isDualV10 ? jobPtDc : dc)) : rev) / totalMonths);
-      return pickDc(dc, jobContrDc, jobPtDc) / totalMonths;
+      if (valueType === "revenue") return ((isIncomeMode ? (rev - (isDualV10 ? stdPt : dc)) : rev) / totalMonths);
+      return pickDc(dc, stdContr, stdPt) / totalMonths;
     }
 
     if (isDualV10) {
       const prob = isPipeline ? parseLikelihood(job.likelihoodNum !== undefined ? job.likelihoodNum : job.likelihood, 0.5) : 1;
-      if (valueType === "revenue") return ((isIncomeMode ? (rev - jobPtDc) : rev) / totalMonths) * prob;
-      return (pickDc(dc, jobContrDc, jobPtDc) / totalMonths) * prob;
+      if (valueType === "revenue") return ((isIncomeMode ? (rev - stdPt) : rev) / totalMonths) * prob;
+      return (pickDc(dc, stdContr, stdPt) / totalMonths) * prob;
     }
 
     let origBaseRev = pm(job.origBaseRev);
@@ -939,13 +947,16 @@ export const DeepDiveEngine = {
     });
   },
 
-  getJobsForMonth(allJobs, targetDate, type, isIncomeMode = false, isScenarioView = false, scenariosConfig = null, splitEnabled = true, spreadMethod = "EvenByMonth", thousandsSeparator = null) {
+  getJobsForMonth(allJobs, targetDate, type, isIncomeMode = false, isScenarioView = false, scenariosConfig = null, splitEnabled = true, spreadMethod = "EvenByMonth", thousandsSeparator = null, keyDataOrDualFlags = null) {
     let results = [];
     if (!allJobs || allJobs.length === 0) return results;
 
     const confirmedJobs = (isScenarioView && scenariosConfig?.confirmedJobs) || new Set();
     const disabledJobs = (isScenarioView && scenariosConfig?.disabledJobs) || new Set();
-    const dualFlags = resolveScenarioDualFlags(scenariosConfig, null, !isIncomeMode);
+    const dualFlags = keyDataOrDualFlags && typeof keyDataOrDualFlags === "object" && typeof keyDataOrDualFlags.isWave10 === "boolean"
+      ? keyDataOrDualFlags
+      : resolveScenarioDualFlags(scenariosConfig, keyDataOrDualFlags, !isIncomeMode);
+    const defaultUntaggedBucket = dualFlags.useContr === false && dualFlags.usePt ? "passthrough" : "contractor";
     const isDcType = type === "dirCosts" || type === "contractorCosts" || type === "passthroughCosts";
     const valueType = type === "contractorCosts" ? "contractorCosts" : type === "passthroughCosts" ? "passthroughCosts" : type === "dirCosts" ? "directCosts" : "revenue";
     const expBucket = type === "contractorCosts" ? "contractor" : type === "passthroughCosts" ? "passthrough" : "all";
@@ -973,16 +984,18 @@ export const DeepDiveEngine = {
       const monthlyAmount = PulseMath.calcMonthly(job, targetDate, valueType, isIncomeMode, isAssumedConfirmed, splitEnabled, spreadMethod, thousandsSeparator, dualFlags);
 
       if (Math.abs(monthlyAmount) >= 0.01) {
+        const jFx = Number.isFinite(Number(job.fxMult)) && Number(job.fxMult) > 0 ? Number(job.fxMult) : 1;
         const jDual = resolveJobDualCostTotals(job, { thousandsSeparator, flags: dualFlags });
         const isJobV10 = Boolean(job.isDualDirectCostsV2 || dualFlags.isWave10);
-        const rawAmount = isDcType
+        const rawAmount = (isDcType
           ? (type === "contractorCosts" ? jDual.contrDc : type === "passthroughCosts" ? jDual.ptDc : jDual.totalDc)
-          : (isIncomeMode ? parseMoney(job.revenue, thousandsSeparator) - (isJobV10 ? jDual.ptDc : jDual.totalDc) : parseMoney(job.revenue, thousandsSeparator));
+          : (isIncomeMode ? parseMoney(job.revenue, thousandsSeparator) - (isJobV10 ? jDual.ptDc : jDual.totalDc) : parseMoney(job.revenue, thousandsSeparator))) * jFx;
 
         const isRetainer = String(job.projectRetainer || "").toLowerCase().includes("retainer");
-        const isNoEnd = Boolean(job.noEndDate) || isNoEndDateSentinel(job.endDate) || isNoEndDateSentinel(job.erEndDate);
-        const startStr = DeepDiveEngine.formatShortDate(job.startDate);
-        const endStr = isNoEnd ? NO_END_DATE_DISPLAY_LABEL : DeepDiveEngine.formatShortDate(job.endDate);
+        const effDispDates = resolveJobDisplayDates(job);
+        const isNoEnd = Boolean(job.noEndDate) || isNoEndDateSentinel(effDispDates.displayEndDate) || isNoEndDateSentinel(job.erEndDate);
+        const startStr = DeepDiveEngine.formatShortDate(effDispDates.displayStartDate);
+        const endStr = isNoEnd ? NO_END_DATE_DISPLAY_LABEL : DeepDiveEngine.formatShortDate(effDispDates.displayEndDate);
         const datesStr = startStr && endStr ? ` | ${startStr} to ${endStr}` : "";
 
         let detail = "";
@@ -1005,14 +1018,14 @@ export const DeepDiveEngine = {
           totalDC: isDcType ? rawAmount : (job.totalDC ?? job.directCosts),
           directCosts: job.directCosts,
           dcNum: job.dcNum,
-          directExpenses: filterJobExpensesForBucket(job.directExpenses, expBucket),
+          directExpenses: filterJobExpensesForBucket(job.directExpenses, expBucket, defaultUntaggedBucket),
           type: job.projectRetainer || "Project",
           isRetainer: Boolean(isRetainer),
           productLine: String(job.productLine || "").trim(),
           leadSource: String(job.leadSource || "").trim(),
           detail,
-          startStr: job.startDate,
-          endStr: isNoEnd ? NO_END_DATE_DISPLAY_LABEL : job.endDate,
+          startStr: effDispDates.displayStartDate,
+          endStr: isNoEnd ? NO_END_DATE_DISPLAY_LABEL : effDispDates.displayEndDate,
           status: effectiveType,
           likelihood: effectiveType === "confirmed" ? "100%" : (job.likelihood || "50%"),
         });

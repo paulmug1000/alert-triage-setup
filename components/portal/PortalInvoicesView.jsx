@@ -1110,6 +1110,8 @@ export default function PortalInvoicesView({
           thousandsSeparator={thousandsSeparator}
           isLoading={isLoading}
           isSysAdmin={isSysAdmin}
+          learnedMatchingBundle={data?.learnedMatchingBundle || null}
+          smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setUnassignedModalOpen(false)}
           onOpenItemDetails={(invItem) => setSelectedModalRef({ id: invItem.id, invoiceNo: invItem.invoiceNo })}
           onCreateNewJob={(invItem) => setNewJobModalInv(invItem)}
@@ -2803,6 +2805,8 @@ export default function PortalInvoicesView({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isSysAdmin={isSysAdmin}
+          learnedMatchingBundle={data?.learnedMatchingBundle || null}
+          smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setAssignModalCtx(null)}
           onCreateNewJob={(invItem) => {
             setAssignModalCtx(null);

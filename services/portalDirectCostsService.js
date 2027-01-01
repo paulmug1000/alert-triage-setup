@@ -36,6 +36,8 @@ import {
 import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
 import { extractApPaymentRunConfig } from "./apTimingAndAllocationsSchemaStatus.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { loadClientMatchingLearningBundle } from "./matchingLearningService.js";
+import { isSmartMatchingEnabled, serializeLearnedMatchingBundleForClient } from "../utils/matchingLearningEngine.js";
 import { isSettledTranche } from "../utils/paymentTranchesEngine.js";
 
 if (typeof window !== "undefined") {
@@ -588,6 +590,7 @@ export async function buildPortalDirectCostsPayload({
   let availableContractorMonths = [];
   let ignoredDirectCosts = [];
   let tranchesBundleRes = { byJobExpenseId: new Map(), byContractorEntryId: new Map() };
+  let learnedBundle = null;
 
   const canUseRelationalJobs = Boolean(
     sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
@@ -595,7 +598,7 @@ export async function buildPortalDirectCostsPayload({
 
   if (sbCtx?.clientId) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
-    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes, ignoredDcRes, trRes] = await Promise.all([
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes, ignoredDcRes, trRes, lmRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
@@ -615,10 +618,12 @@ export async function buildPortalDirectCostsPayload({
       supabase
         ? loadClientPaymentTranchesBundle(supabase, sbCtx.clientId).catch(() => ({ byJobExpenseId: new Map(), byContractorEntryId: new Map() }))
         : Promise.resolve({ byJobExpenseId: new Map(), byContractorEntryId: new Map() }),
+      loadClientMatchingLearningBundle(null, { clientId: sbCtx.clientId }).catch(() => null),
     ]);
     tranchesBundleRes = trRes || { byJobExpenseId: new Map(), byContractorEntryId: new Map() };
 
     tki = tkiRes;
+    learnedBundle = isSmartMatchingEnabled(tkiRes) ? lmRes : null;
     ignoredDirectCosts = Array.isArray(ignoredDcRes) ? ignoredDcRes : [];
 
     if (relBundleRes) {
@@ -981,5 +986,7 @@ export async function buildPortalDirectCostsPayload({
     jobsById,
     monthlyContractors: enrichedContractors,
     availableContractorMonths,
+    smartMatchingEnabled: isSmartMatchingEnabled(tki),
+    learnedMatchingBundle: serializeLearnedMatchingBundleForClient(learnedBundle),
   };
 }

@@ -1,7 +1,7 @@
 // Extracted verbatim from services/triageAnalyzerService.js (Expense & CRM analysis branches).
 
 import { appendAlertMemoryRow, ensureAlertMemoryTab, findMemoryRow, queryAlertMemoryTargeted, updateAlertMemoryRow } from "./alertMemory.js";
-import { classifyExpenseCategory, findPipelineExpenseInfoMatches_, hasNonZeroMoney_, monthsWithinTolerance_, parseSheetOrJsDate_, syncRefreshedAlertOptionsToRedis_, withPipelineCheckedSnapshot_ } from "./triageShared.js";
+import { classifyExpenseCategory, findPipelineExpenseInfoMatches_, hasNonZeroMoney_, matchExpenseLearnedJob_, matchExpenseLearnedVendor_, monthsWithinTolerance_, parseRankDateExp_, parseSheetOrJsDate_, resolveExpenseLearnedSignals_, syncRefreshedAlertOptionsToRedis_, withPipelineCheckedSnapshot_ } from "./triageShared.js";
 import { fetchJobRowsForDisplay, getCRMMatchingMode, getToleranceValues } from "./sharedHelpers.js";
 import { formatOutgoingsAssignmentMonth, getExpenseSourceTypeInfo, isFixedScheduleRetainer, isJobCostingStyle, isPlaceholderExpense, parseYearMonth } from "../utils/helpers.js";
 import { invokeClaude, wrapUntrustedData } from "./aiGateway.js";
@@ -17,6 +17,7 @@ export async function analyzeExpenseDiscrepancyBranch({
   alert,
   automationCommanderSheetId,
   fingerprintHash,
+  learnedBundle = null,
   memoryRow,
   previousIgnoreReason,
   relLoader,
@@ -1170,6 +1171,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         .split(" ").filter(w => w.length > 1 && !EXP_NOISE.has(w));
 
       const expDescWords = normExpWords(expenseDescription || expenseRef);
+      const { learnedBillObj, effectiveExpVatDefault, learnedExpDest } = resolveExpenseLearnedSignals_(learnedBundle, alert, expenseDescription, expenseRef, vatYesNo);
 
       // Build job matches first (prioritised), then vendor matches, new vendor, fallback
       const jobSysOptions = [];
@@ -1196,7 +1198,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           if (rn !== null && rn <= 110 && rn - 1 > lastVendorRow2) lastVendorRow2 = rn - 1;
           const vWords = normExpWords(vName);
           const overlap = expDescWords.some(w => vWords.includes(w)) || vWords.some(w => expDescWords.includes(w));
-          if (overlap) vendorMatches.push({ outgoingItemUuid: it.id || null, sheetRow: rn, vendorName: vName, chargesVAT: vVAT });
+          const learnedVendor = !overlap ? matchExpenseLearnedVendor_(learnedBundle, learnedBillObj, it.id, vName) : null;
+          if (overlap || learnedVendor) vendorMatches.push({ outgoingItemUuid: it.id || null, sheetRow: rn, vendorName: vName, chargesVAT: vVAT, learnedMatch: learnedVendor });
         }
       } else {
         const relOutTab2 = await relLoader.getOutgoingsTab();
@@ -1217,6 +1220,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
       }
       const nextBlankOGRow2 = lastVendorRow2 < 109 ? lastVendorRow2 + 2 : null;
+      vendorMatches.sort((a, b) => (b.learnedMatch?.modalScore || 0) - (a.learnedMatch?.modalScore || 0));
       console.log(`  Outgoings vendor matches: ${vendorMatches.length}`);
 
       const expMonthYm = parseYearMonth(expenseDate);
@@ -1253,10 +1257,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             },
           },
           matchAnalysis: {
-            matchConfidence: "Medium",
+            matchConfidence: vm.learnedMatch?.tier === "confirmed" || vm.learnedMatch?.tier === "high" ? "High" : "Medium",
             placeholderMatch: "N/A - Outgoings vendor assignment",
             budgetFit: "YES",
-            reasonForChoice: `Vendor name "${vm.vendorName}" matches expense description word(s).${expMonthDisplay ? ` Will be assigned to ${expMonthDisplay}.` : ""} VAT: ${vm.chargesVAT}.`,
+            reasonForChoice: `${vm.learnedMatch ? `${vm.learnedMatch.reason}. ` : `Vendor name "${vm.vendorName}" matches expense description word(s).`}${expMonthDisplay ? ` Will be assigned to ${expMonthDisplay}.` : ""} VAT: ${vm.chargesVAT}.`,
             discrepancies: "None",
           },
           outgoingsData: {
@@ -1329,7 +1333,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const manualSupplierSlot = job.slots.find(s =>
           s.isManualPlaceholder && s.descr && normExpWords(s.descr).some(w => expDescWords.includes(w))
         );
-        if (!jobOverlap && !clientOverlap && !manualSupplierSlot) continue;
+        const learnedJobRes = matchExpenseLearnedJob_(learnedBundle, learnedBillObj, job);
+        if (!jobOverlap && !clientOverlap && !manualSupplierSlot && !learnedJobRes) continue;
 
         // Select best available slot using strict priority order:
         // 1. Manual placeholder matching within £5
@@ -1356,22 +1361,15 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const isExactClient = !!bracketText && bracketText === String(job.parentClient || "").trim().toLowerCase();
         const dateMatch = dateWithinToleranceExp(availSlot.date, job.startDate, job.endDate, availSlot.isAutoPlaceholder);
         const isAmtMatch = !availSlot.empty && expAmtTolFn(availSlot.amtNum);
-        jobDescMatches.push({ job, availSlot, cols, row, realAllocated, newTotal, budgetFit, budgetFits, isExactClient, clientOverlap, dateMatch, isAmtMatch });
+        jobDescMatches.push({ job, availSlot, cols, row, realAllocated, newTotal, budgetFit, budgetFits, isExactClient, clientOverlap, dateMatch, isAmtMatch, learnedJob: learnedJobRes });
       }
       console.log(`  Confirmed job description matches: ${jobDescMatches.length}`);
 
-      // Rank: budget fit → exact client match → partial client overlap → most recent job first
-      const parseRankDateExp = (d) => {
-        if (!d) return null;
-        const MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-        const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
-        if (!m) return null;
-        const mIdx = MONTHS_MAP[m[2].toLowerCase()];
-        if (mIdx === undefined) return null;
-        const yr = m[3].length === 2 ? 2000 + parseInt(m[3]) : parseInt(m[3]);
-        return new Date(yr, mIdx, parseInt(m[1])).getTime();
-      };
+      const parseRankDateExp = parseRankDateExp_;
       jobDescMatches.sort((a, b) => {
+        const aL = a.learnedJob?.modalPts || 0;
+        const bL = b.learnedJob?.modalPts || 0;
+        if (aL !== bL) return bL - aL;
         if (a.budgetFits !== b.budgetFits) return a.budgetFits ? -1 : 1;
         if (a.isExactClient !== b.isExactClient) return a.isExactClient ? -1 : 1;
         // clientOverlap (bracketed end-client text overlapping the job's
@@ -1454,16 +1452,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             // 2026, mirroring the invoice side's confidence logic
             // exactly (previously hardcoded "Medium" regardless of date
             // proximity, since no date comparison existed at all).
-            matchConfidence: dateMatch ? "High" : "Medium",
+            matchConfidence: dateMatch || jm.learnedJob?.tier === "confirmed" || jm.learnedJob?.tier === "high" ? "High" : "Medium",
             placeholderMatch: availSlot.empty ? `YES — empty direct cost entry available` : `PARTIAL — unallocated direct cost entry available`,
             budgetFit,
             dateRangeMatch: dateMatch === null ? "UNKNOWN" : (dateMatch ? "YES" : "PARTIAL - outside date tolerance"),
-            reasonForChoice: `Job name "${job.parentJob}" matches expense description word(s). Currently allocated: £${realAllocated.toFixed(2)}, this expense adds £${expenseAmount.toFixed(2)} → new total £${newTotal.toFixed(2)} vs budget £${job.totalBudget}.`,
+            reasonForChoice: `${jm.learnedJob ? `${jm.learnedJob.reason}. ` : `Job name "${job.parentJob}" matches expense description word(s). `}Currently allocated: £${realAllocated.toFixed(2)}, this expense adds £${expenseAmount.toFixed(2)} → new total £${newTotal.toFixed(2)} vs budget £${job.totalBudget}.`,
             discrepancies: budgetFit.startsWith("OVER") ? `Budget would be exceeded by £${(newTotal - (parseFloat(String(job.totalBudget || "0").replace(/[£$€,]/g, "")) || 0)).toFixed(2)}` : "None",
           },
           recommendedActions: [
             `Allocate expense to "${job.parentJob}"`,
-            `write ${expenseDescription || expenseRef} to ${cols.d}${row}, write ${expenseAmount} to ${cols.a}${row}, write ${vatYesNo} to ${cols.v}${row}, write ${expenseDate} to ${cols.dt}${row}, write 30 to ${cols.dp}${row}, write ${alert.summary?.status || ""} to ${cols.st}${row}${(alert.summary?.transactionId || alert.summary?.appId) ? `, write ${alert.summary?.transactionId || alert.summary?.appId} to ${cols.id}${row}` : ""}`,
+            `write ${expenseDescription || expenseRef} to ${cols.d}${row}, write ${expenseAmount} to ${cols.a}${row}, write ${effectiveExpVatDefault} to ${cols.v}${row}, write ${expenseDate} to ${cols.dt}${row}, write 30 to ${cols.dp}${row}, write ${alert.summary?.status || ""} to ${cols.st}${row}${(alert.summary?.transactionId || alert.summary?.appId) ? `, write ${alert.summary?.transactionId || alert.summary?.appId} to ${cols.id}${row}` : ""}`,
           ],
         });
       }
@@ -1542,7 +1540,13 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       // Assemble: job matches first (1-2), vendor matches (1-2), new vendor, capped at up to 4 options
       const filteredJobSysOptions = allowJobOptions ? jobSysOptions : [];
       const filteredVendorSysOptions = allowVendorOptions ? vendorSysOptions : [];
-      const sysOptions = [...filteredJobSysOptions, ...filteredVendorSysOptions].slice(0, 4);
+      const preferOutgoings =
+        learnedExpDest?.preferredDestination === "outgoings_contractor" &&
+        (learnedExpDest.tier === "high" || learnedExpDest.tier === "confirmed");
+      const sysOptions = (preferOutgoings
+        ? [...filteredVendorSysOptions, ...filteredJobSysOptions]
+        : [...filteredJobSysOptions, ...filteredVendorSysOptions]
+      ).slice(0, 4);
 
       // If no Confirmed job matches were found for this expense, scan Pipeline jobs for informational matches
       let pipelineInfoExpOptions = [];
@@ -1647,6 +1651,8 @@ export async function analyzeCrmDiscrepancyBranch({
   alert,
   automationCommanderSheetId,
   fingerprintHash,
+  learnedBundle: _learnedBundle = null,
+  learnedIgnoreHint = null,
   memoryRow,
   previousIgnoreReason,
   relLoader,
@@ -2759,7 +2765,8 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         success: true,
         options: dashOptions,
         alertId: alert.rowNumber,
-        previousIgnoreReason
+        previousIgnoreReason,
+        ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}),
       });
     }
 }

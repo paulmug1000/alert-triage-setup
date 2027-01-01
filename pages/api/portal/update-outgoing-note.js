@@ -18,6 +18,7 @@ import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesSe
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { recordOutgoingsContractorBillFeedback } from "../../../services/matchingLearningFeedbackHooks.js";
 
 function colLetterToIdx0_(letters) {
   const clean = String(letters || "").trim().toUpperCase();
@@ -338,6 +339,24 @@ export default async function handler(req, res) {
         user: sessionUser.name || sessionUser.email,
       }).catch(() => { });
       try { waitUntil(activityPromise); } catch (_) { }
+      if (Array.isArray(validatedBlocks) && validatedBlocks.length > 0 && contractorName) {
+        const pinExplicit = Boolean(req.body?.rememberMapping);
+        for (const blk of validatedBlocks) {
+          const aid = String(blk?.appId || "").trim();
+          if (!aid || isPlaceholderExpense(aid, blk?.description || "", blk?.status || "")) continue;
+          try {
+            waitUntil(recordOutgoingsContractorBillFeedback({
+              clientId: auth?.clientId || "",
+              clientName: verifiedClientName || "",
+              bill: { supplier: blk?.description || "", description: blk?.description || "", reference: aid },
+              contractorName: String(contractorName).trim(),
+              outgoingItemId: effItemUuid || null,
+              pinExplicit,
+              userEmail: sessionUser?.email || "",
+            }));
+          } catch (_) { }
+        }
+      }
     }
     return;
   } catch (err) {

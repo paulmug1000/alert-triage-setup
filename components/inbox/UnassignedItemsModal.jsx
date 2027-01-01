@@ -12,6 +12,7 @@ import {
   scoreMonthlyContractorMatch,
   findTopMonthlyContractorMatch,
 } from "../../utils/invoiceJobMatchScoring";
+import { describeLearnedCandidateBadge } from "../../utils/matchingLearningEngine";
 import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import AddContractorModal from "../portal/AddContractorModal";
 import {
@@ -183,7 +184,10 @@ export default function UnassignedItemsModal({
   onOpenItemDetails = null,
   onCreateNewJob = null,
   onMutated = null,
+  learnedMatchingBundle = null,
+  smartMatchingEnabled = true,
 }) {
+  const activeLearnedBundle = smartMatchingEnabled ? learnedMatchingBundle : null;
   const appGlobals = useOptionalAppGlobals();
   const triageCtx = useTriage();
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
@@ -229,6 +233,7 @@ export default function UnassignedItemsModal({
   const [ignoreSubmitting, setIgnoreSubmitting] = useState(false);
   const [ignoreError, setIgnoreError] = useState("");
   const [restoringKey, setRestoringKey] = useState("");
+  const [rememberMapping, setRememberMapping] = useState(false);
 
   const domainIgnoredItems = useMemo(
     () => filterIgnoredItemsForInboxDomain(ignoredItems, domain),
@@ -259,6 +264,7 @@ export default function UnassignedItemsModal({
       setShowMonthlyCostsGrid(true);
       setAddModalOpen(false);
       setIsPlacing(false);
+      setRememberMapping(false);
       setMismatchPrompt(null);
       setReplacePrompt(null);
       setInspectBillTarget(null);
@@ -389,18 +395,19 @@ export default function UnassignedItemsModal({
     const map = new Map();
     const itemType = isInvoice ? "invoice" : "directCost";
     for (const it of items) {
-      const jobMatch = findTopOptionAJobMatch(itemType, it, jobsById, { thousandsSeparator });
+      const jobMatch = findTopOptionAJobMatch(itemType, it, jobsById, { thousandsSeparator, learnedBundle: activeLearnedBundle });
       const contractorMatch = isContractors
         ? findTopMonthlyContractorMatch(
             monthlyContractors,
             it.supplier || "",
-            it.displayDescription || it.description || ""
+            it.displayDescription || it.description || "",
+            { learnedBundle: activeLearnedBundle }
           )
         : null;
       map.set(it.id, { jobMatch, contractorMatch });
     }
     return map;
-  }, [items, jobsById, monthlyContractors, isInvoice, isContractors, thousandsSeparator]);
+  }, [items, jobsById, monthlyContractors, isInvoice, isContractors, thousandsSeparator, activeLearnedBundle]);
 
   const selectedItems = useMemo(
     () => items.filter((it) => selectedKeys.has(it.id)),
@@ -441,7 +448,8 @@ export default function UnassignedItemsModal({
           ? scoreMonthlyContractorMatch(
               c.name,
               primarySelected.supplier || primarySelected.client || "",
-              primarySelected.displayDescription || primarySelected.description || ""
+              primarySelected.displayDescription || primarySelected.description || "",
+              { learnedBundle: activeLearnedBundle, outgoingItemUuid: c.outgoingItemUuid }
             )
           : 0,
       }))
@@ -453,7 +461,7 @@ export default function UnassignedItemsModal({
         if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
         return String(a.contractor.name || "").localeCompare(String(b.contractor.name || ""));
       });
-  }, [mergedContractors, contractorSearch, primarySelected]);
+  }, [mergedContractors, contractorSearch, primarySelected, activeLearnedBundle]);
 
   const billLikelyYm = useMemo(() => {
     const raw = primarySelected?.recDate || primarySelected?.txnDate || "";
@@ -467,7 +475,8 @@ export default function UnassignedItemsModal({
       const best = findTopMonthlyContractorMatch(
         mergedContractors,
         primarySelected.supplier || "",
-        primarySelected.displayDescription || primarySelected.description || ""
+        primarySelected.displayDescription || primarySelected.description || "",
+        { learnedBundle: activeLearnedBundle }
       );
       if (best?.contractor?.outgoingItemUuid) {
         setSelectedContractorId(best.contractor.outgoingItemUuid);
@@ -543,7 +552,7 @@ export default function UnassignedItemsModal({
         const res = await executeMonthlyContractorBillPlacement({
           clientId, clientName, contractor, periodYm, existingBlocks,
           bills: targetBills, mode, thousandsSeparator, appGlobals, triageCtx, isSysAdmin,
-          showLoadingToast: false,
+          showLoadingToast: false, rememberMapping,
         });
         if (res?.success) {
           await onMutated?.();
@@ -557,7 +566,7 @@ export default function UnassignedItemsModal({
         setIsPlacing(false);
       }
     },
-    [isPlacing, selectedItems, clientId, clientName, thousandsSeparator, appGlobals, triageCtx, isSysAdmin, isMobile, onMutated]
+    [isPlacing, selectedItems, clientId, clientName, thousandsSeparator, appGlobals, triageCtx, isSysAdmin, isMobile, onMutated, rememberMapping]
   );
 
   const checkPlaceholderAndRun = useCallback(
@@ -1765,6 +1774,7 @@ export default function UnassignedItemsModal({
                             Potential match
                           </span>
                         )}
+                        {activeLearnedBundle && primarySelected && (() => { const lb = describeLearnedCandidateBadge("contractor", primarySelected, contractor, activeLearnedBundle); return lb ? <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, padding: "1px 6px", borderRadius: "999px", background: "#ecfdf5", color: "#047857", border: "1px solid #a7f3d0" }}>{lb}</span> : null; })()}
                       </div>
                       {contractor.categoryName && (
                         <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>{contractor.categoryName}</div>
@@ -1848,6 +1858,12 @@ export default function UnassignedItemsModal({
               <span style={{ color: "#64748b" }}>Select a contractor and target month</span>
             )}
           </div>
+        )}
+        {smartMatchingEnabled !== false && !isReadOnly && (
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", cursor: "pointer", flexShrink: 0 }}>
+            <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
+            Remember this mapping
+          </label>
         )}
         <button
           type="button"
@@ -2421,6 +2437,8 @@ export default function UnassignedItemsModal({
                     onChildModalChange={setJobWorkspaceChildOpen}
                     onSavingChange={setJobWorkspaceSaving}
                     onMutated={onMutated}
+                    learnedMatchingBundle={activeLearnedBundle}
+                    smartMatchingEnabled={smartMatchingEnabled}
                     onAssigned={async () => {
                       try {
                         await onMutated?.();
@@ -2463,6 +2481,8 @@ export default function UnassignedItemsModal({
                   onChildModalChange={setJobWorkspaceChildOpen}
                   onSavingChange={setJobWorkspaceSaving}
                   onMutated={onMutated}
+                  learnedMatchingBundle={activeLearnedBundle}
+                  smartMatchingEnabled={smartMatchingEnabled}
                   onAssigned={async () => {
                     try {
                       await onMutated?.();

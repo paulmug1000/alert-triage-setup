@@ -28,6 +28,7 @@ import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms.js";
 import { getAllClients } from "./workspaces.js";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, readPrecomputedCache, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
 import { hydrateExpenseAlertSourceTypes_, hydrateRevenueMismatchPlaceholderInfo_ } from "./triageShared.js";
+import { recordAlertIgnoreFeedback, recordAlertUnignoreFeedback } from "./matchingLearningFeedbackHooks.js";
 export { writePrecomputedCache };
 
 export const PRECOMPUTED_KEY = "triage_precomputed";
@@ -1639,7 +1640,7 @@ export async function handleIgnoreAlert(req, res, sheets) {
 }
 
 export async function handleBulkIgnoreAlerts(req, res, sheets) {
-  const { alerts: alertsToIgnore, ignoreReason, reviewAfterDate, alsoIgnoreInInbox, sessionId, automationCommanderSheetId: acId } = req.body;
+  const { alerts: alertsToIgnore, ignoreReason, reviewAfterDate, alsoIgnoreInInbox, rememberIgnoreRule, sessionId, automationCommanderSheetId: acId } = req.body;
   if (!alertsToIgnore?.length || !acId) return res.status(400).json({ success: false, error: "Missing alerts or acId" });
   const cleanReviewAfterDate = /^\d{4}-\d{2}-\d{2}$/.test(String(reviewAfterDate || "").trim())
     ? String(reviewAfterDate).trim()
@@ -1859,6 +1860,18 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
       details: { count: alertsToIgnore.length, ignoreReason, clientName: firstAlert?.clientName },
       userEmail: sessionUser?.email || "",
     });
+
+    scheduleWaitUntil_(async () => {
+      for (const a of alertsToIgnore) {
+        await recordAlertIgnoreFeedback({
+          clientName: a?.clientName || "",
+          alert: a,
+          ignoreReason: ignoreReason || "",
+          pinExplicit: Boolean(rememberIgnoreRule),
+          userEmail: sessionUser?.email || "",
+        });
+      }
+    }, 0);
 
     return res.status(200).json({ success: true, count: alertsToIgnore.length, inboxIgnoredCount });
   } catch (err) {
@@ -2769,6 +2782,15 @@ export async function handleUnignoreAlert(req, res, sheets) {
         });
       }, 0);
     }
+    scheduleWaitUntil_(async () => {
+      let snap = null;
+      try { snap = memoryRow.dataSnapshot ? JSON.parse(memoryRow.dataSnapshot) : null; } catch (_) { }
+      await recordAlertUnignoreFeedback({
+        clientName: memoryRow.clientName || "",
+        alert: snap || { alertType: memoryRow.alertType, clientName: memoryRow.clientName },
+        userEmail: sessionUser?.email || "",
+      });
+    }, 0);
 
     return res.status(200).json({ success: true, message: "Alert un-ignored" });
   } catch (err) {

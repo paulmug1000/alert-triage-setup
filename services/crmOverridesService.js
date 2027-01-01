@@ -96,7 +96,7 @@ export function normalizeCrmOverrideScalarValue(fieldKey, val) {
     const formatted = toSheetDateFormat(val);
     return formatted || String(val).trim();
   }
-  if (fieldKey === "revenue" || fieldKey === "directCosts" || fieldKey === "externalCosts") {
+  if (fieldKey === "revenue" || fieldKey === "directCosts" || fieldKey === "externalCosts" || fieldKey === "contractorCosts" || fieldKey === "directContractorCosts" || fieldKey === "directPassthroughCosts") {
     if (typeof val === "number" && Number.isFinite(val)) return val;
     const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
     if (!cleaned) return "";

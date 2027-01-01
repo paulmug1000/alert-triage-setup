@@ -155,6 +155,7 @@ export async function seedBaselineTierForSplitRetainerSeries({
   seriesId,
   sourceSeriesId = null,
   tenantKeyInfo = null,
+  parentJob = null,
   invoiceTimingOffset = "",
   effectiveFromYm,
   monthlyRevenue,
@@ -220,7 +221,7 @@ export async function seedBaselineTierForSplitRetainerSeries({
     : { retainerTiersReady: false };
   const tierSplit =
     dcCfgTier.wave10Active && dcV2Status?.retainerTiersReady
-      ? buildChildDirectCostColumnsFromSplit({ tenantKeyInfo, dirCostVal: roundedDc })
+      ? buildChildDirectCostColumnsFromSplit({ tenantKeyInfo, parentJob, dirCostVal: roundedDc })
       : null;
   const { error } = await supabase
     .from("pulse_retainer_rate_tiers")

@@ -1269,6 +1269,17 @@ export const PMA_SETTING_HELP = {
   },
 
   // ── 6. AUTOMATIONS (ADMIN ONLY) ─────────────────────────────────────────────
+  "automation.postMonthEndAlertDays": {
+    title: "Days after end date / month-end before raising unbilled / unreceived alerts",
+    summary: "Number of days (default 5) to wait after a job end date, project milestone date, retainer period end, or contractor month-end before raising unbilled, unreceived, or stale placeholder alerts.",
+    details: "Applies to completed jobs, overdue project milestones, completed retainer billing periods (uninvoiced fees and unreceived direct costs), and past-month contractor gaps.",
+    settingId: "setting-automation-postMonthEndAlertDays",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Alert timing",
+    articleId: "pma-settings-automations",
+    adminOnly: true,
+  },
   "automation.inv.presets": {
     title: "Invoice automation presets",
     summary: "Quick presets that configure how unmatched accounting invoices are handled and whether invoice amount differences (>5p) auto-sync or hold in Triage.",
@@ -1565,6 +1576,7 @@ export const PMA_SETTING_HELP = {
     options: [
       { label: "Accounting-led", description: "Matches incoming bills into planned job or contractor slots and auto-syncs net amounts, VAT, dates, and payment status." },
       { label: "Supervised costs", description: "Syncs dates, VAT, and payment status on matched entries, while holding unmatched bills and amount changes in Triage." },
+      { label: "Auto-create expenses from unmatched expenses", description: "Matches an existing job or contractor slot first, lands in an existing contractor's month if unforecasted, or creates a new contractor entry automatically when unmatched." },
     ],
     settingId: "setting-automation-exp-presets",
     section: "automation",
@@ -1618,6 +1630,11 @@ export const PMA_SETTING_HELP = {
   "automation.exp.handlingMethod": {
     title: "Expenses: handling method",
     summary: "Controls how unmatched direct-cost bills are slotted against jobs or left in Triage.",
+    options: [
+      { label: "None", description: "Leaves unmatched bills in Triage without auto-slotting or creating entries." },
+      { label: "Look for slot", description: "Attempts to match the bill to an existing direct-cost slot or planned contractor placeholder." },
+      { label: "Look then create", description: "Matches an existing slot first, lands into a matched contractor's month if unforecasted, or creates a new contractor entry if none exists." },
+    ],
     settingId: "setting-automation-exp-handlingMethod",
     section: "automation",
     sectionLabel: "Automations",

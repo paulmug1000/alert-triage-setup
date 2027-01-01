@@ -24,6 +24,7 @@ import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import {
   formatJobCostingPctDisplay,
   normalizeJobCostingPct,
+  parseJobCostingPctInput,
   resolveDirectCostsSettings,
 } from "./calcEngine/wave10DirectCostsVersion.js";
 import { patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -1076,15 +1077,49 @@ export async function applyFleetClientSettingsUpdates({
                   ? effectiveNb.field_notes
                   : {};
               const nextFn = { ...prevFn };
-              const nextContrPct = hasNbDc
-                ? (String(tki?.direct_costs_mode || "").toLowerCase() === "pass-through" ? "0%" : nextDcPctStr)
-                : fmtPct_(effectiveNb?.direct_contractor_costs_pct ?? prevFn.direct_contractor_costs_pct, "0%");
-              const nextPtPct = hasNbDc
-                ? (String(tki?.direct_costs_mode || "").toLowerCase() === "pass-through" ? nextDcPctStr : "0%")
-                : fmtPct_(effectiveNb?.direct_passthrough_costs_pct ?? prevFn.direct_passthrough_costs_pct, "0%");
+              const effNbDcCfg = resolveDirectCostsSettings({
+                ...tki,
+                ...(changes["customisation.revenueFocus"] !== undefined ? { revenue_or_income_mode: changes["customisation.revenueFocus"] } : {}),
+                ...(changes["customisation.useDirectContractorCosts"] !== undefined ? { use_direct_contractor_costs: changes["customisation.useDirectContractorCosts"] } : {}),
+                ...(changes["customisation.useDirectPassthroughCosts"] !== undefined ? { use_direct_passthrough_costs: changes["customisation.useDirectPassthroughCosts"] } : {}),
+                ...(changes["jobs.jobCostingPct"] !== undefined ? { job_costing_pct: parseJobCostingPctInput(changes["jobs.jobCostingPct"], 0) } : {}),
+              });
+              const effNbRevMode = String(changes["customisation.revenueFocus"] ?? tki?.revenue_or_income_mode ?? "Revenue").trim().toLowerCase();
+              const nextDcRatio = hasNbDc ? parseRatioFromPercentStr_(changes["nbToFind.directCostsPct"]) : 0;
+              let nextContrPct = fmtPct_(effectiveNb?.direct_contractor_costs_pct ?? prevFn.direct_contractor_costs_pct ?? prevFn._directContractorCostsPct, "0%");
+              let nextPtPct = fmtPct_(effectiveNb?.direct_passthrough_costs_pct ?? prevFn.direct_passthrough_costs_pct ?? prevFn._directPassthroughCostsPct, "0%");
               if (hasNbDc) {
+                if (effNbDcCfg.wave10Active) {
+                  if (!effNbDcCfg.useDirectContractorCosts && effNbDcCfg.useDirectPassthroughCosts) {
+                    nextContrPct = "0%";
+                    nextPtPct = nextDcPctStr;
+                  } else if (effNbDcCfg.useDirectContractorCosts && !effNbDcCfg.useDirectPassthroughCosts) {
+                    nextContrPct = nextDcPctStr;
+                    nextPtPct = "0%";
+                  } else if (effNbDcCfg.useDirectContractorCosts && effNbDcCfg.useDirectPassthroughCosts) {
+                    const prevC = parseRatioFromPercentStr_(effectiveNb?.direct_contractor_costs_pct ?? prevFn.direct_contractor_costs_pct ?? prevFn._directContractorCostsPct);
+                    const prevP = parseRatioFromPercentStr_(effectiveNb?.direct_passthrough_costs_pct ?? prevFn.direct_passthrough_costs_pct ?? prevFn._directPassthroughCostsPct);
+                    if (prevC + prevP > 0) {
+                      const cShare = Math.round(nextDcRatio * (prevC / (prevC + prevP)) * 10000) / 100;
+                      nextContrPct = `${cShare}%`;
+                      nextPtPct = `${Math.round((Math.round(nextDcRatio * 10000) / 100 - cShare) * 100) / 100}%`;
+                    } else {
+                      nextContrPct = effNbRevMode === "income" ? "0%" : nextDcPctStr;
+                      nextPtPct = effNbRevMode === "income" ? nextDcPctStr : "0%";
+                    }
+                  } else {
+                    nextContrPct = "0%";
+                    nextPtPct = "0%";
+                  }
+                } else {
+                  const isLegacyPt = effNbRevMode === "income" || String(tki?.direct_costs_mode || "").toLowerCase() === "pass-through";
+                  nextContrPct = isLegacyPt ? "0%" : nextDcPctStr;
+                  nextPtPct = isLegacyPt ? nextDcPctStr : "0%";
+                }
                 nextFn.direct_contractor_costs_pct = nextContrPct;
                 nextFn.direct_passthrough_costs_pct = nextPtPct;
+                nextFn._directContractorCostsPct = nextContrPct;
+                nextFn._directPassthroughCostsPct = nextPtPct;
               }
               const nbPayload = {
                 client_id: clientRow.id,

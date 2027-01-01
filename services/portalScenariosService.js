@@ -21,6 +21,7 @@ import { canViewSalariesAndDividends } from "./userPermissions.js";
 import { resolvePortalCache, del2TierCache } from "./cacheService.js";
 import { sanitizeFormulaInput } from "../utils/helpers.js";
 import { precompileRoleHiresByYm } from "./scenarioCashRunwayHelper.js";
+import { normalizeScenarioAdjsByYear } from "../utils/scenarioDualDirectCostsHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/portalScenariosService.js is server-only and must not run in browser code.");
@@ -99,7 +100,8 @@ export function redactScenarioRowForUser(row, sessionUser, { knownYms = [] } = {
   if (!row || typeof row !== "object") return null;
   const cloned = stripPrototypeKeysDeep_(row);
   if (canViewSalariesAndDividends(sessionUser)) {
-    return cloned;
+    const cfg = cloned.config && typeof cloned.config === "object" ? { ...cloned.config } : {};
+    return { ...cloned, config: { ...cfg, adjsByYear: normalizeScenarioAdjsByYear(cfg.adjsByYear) } };
   }
 
   const cfg = cloned.config && typeof cloned.config === "object" ? { ...cloned.config } : {};
@@ -160,7 +162,7 @@ export function redactScenarioRowForUser(row, sessionUser, { knownYms = [] } = {
     ...cloned,
     config: {
       ...cfg,
-      adjsByYear: cleanAdjsByYear,
+      adjsByYear: normalizeScenarioAdjsByYear(cleanAdjsByYear),
       roleHires: hires.map((h) => ({
         id: h?.id || "",
         title: "Staffing adjustment",

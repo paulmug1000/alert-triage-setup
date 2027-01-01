@@ -1,0 +1,303 @@
+// @ts-check
+/**
+ * ============================================================================
+ * PURE EXPENSE MATCHING HELPERS
+ * ============================================================================
+ * Extracted from `pureExpenseAutomatorService.js` to stay below the monolith
+ * line cap and integrate Tier-C (`confirmed` only) learned routing for
+ * destination preference, Outgoings contractor aliases (UUID-first), and
+ * Confirmed job / retainer-series / phrase matching while preserving 100% of
+ * existing `<= £5` and month-window financial guardrails verbatim.
+ *
+ * Strictly server-only (`typeof window !== "undefined"` throws).
+ * ============================================================================
+ */
+
+import {
+  evaluateLearnedExpenseDestination,
+  evaluateLearnedExpenseJobMatch,
+  evaluateLearnedSupplierContractorMatch,
+} from "../../utils/matchingLearningEngine.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/automators/pureExpenseMatchingHelpers.js must never run in browser code."
+  );
+}
+
+/**
+ * Matches a direct cost bill to a Confirmed job expense slot on `repo`,
+ * consulting `repo.matchingLearningBundle` at Tier C (`confirmed`) only.
+ * Preserves exact `<= £5` tolerance, month window, and capacity guards.
+ *
+ * @param {any} repo
+ * @param {any} appData
+ * @param {number} toleranceMonths
+ * @param {any} deps
+ */
+export function findConfirmedMatchOnRepo_(repo, appData, toleranceMonths, deps) {
+  const {
+    parseDateAnyLocal_,
+    parseMoneyLocal_,
+    getContractorItems_,
+    isFuzzyMatch_,
+    isPlaceholderExpenseId_,
+    getExpRecDateNote_,
+    extractJobExpenseOriginalReceivedDate,
+    checkDateTolerance_,
+    checkExpenseStaleNoteDateGrace_,
+  } = deps;
+
+  const appAmt = Math.round(appData.amt * 100);
+  const appDate = parseDateAnyLocal_(appData.date);
+  const appDesc = String(appData.desc || "");
+  const appIdStr = String(appData.id || "").trim();
+  const EXP_TOLERANCE_PENCE = 500;
+  const learnedBundle = repo?.matchingLearningBundle || null;
+  const billForLearning = {
+    supplierName: appData.supplier || appData.supplierName || "",
+    description: appDesc,
+    reference: appData.reference || appData.ref || "",
+  };
+
+  const contractors = getContractorItems_(repo);
+  const matchesOutgoingsContractor = contractors.some((c) => {
+    if (c.name && isFuzzyMatch_(appDesc, String(c.name).trim().toLowerCase())) return true;
+    if (learnedBundle?.enabled) {
+      const lc = evaluateLearnedSupplierContractorMatch(learnedBundle, billForLearning, {
+        outgoingItemUuid: c.id,
+        name: c.name,
+      });
+      return lc.matched && lc.tier === "confirmed";
+    }
+    return false;
+  });
+  const bracketHints = (appDesc.match(/\(([^)]+)\)/g) || []).map((b) => b.replace(/[()]/g, "").trim()).filter(Boolean);
+
+  const checkJobWindow = (dTarget, jobStartRaw, jobEndRaw) => {
+    if (!dTarget) return false;
+    const sDate = parseDateAnyLocal_(jobStartRaw);
+    const eDate = parseDateAnyLocal_(jobEndRaw);
+    if (!sDate && !eDate) return false;
+    const targetM = dTarget.getFullYear() * 12 + dTarget.getMonth();
+    const startM = sDate ? sDate.getFullYear() * 12 + sDate.getMonth() - (toleranceMonths || 0) : targetM;
+    const endM = eDate ? eDate.getFullYear() * 12 + eDate.getMonth() + (toleranceMonths || 0) : targetM;
+    return targetM >= Math.min(startM, endM) && targetM <= Math.max(startM, endM);
+  };
+
+  const namedManual = [];
+  const bufferOrNameless = [];
+
+  for (const job of repo.confirmedJobs) {
+    const learnedJobRes = learnedBundle?.enabled
+      ? evaluateLearnedExpenseJobMatch(learnedBundle, billForLearning, job)
+      : null;
+    const hasConfirmedLearnedJob = Boolean(learnedJobRes?.matched && learnedJobRes.tier === "confirmed");
+
+    const exps = repo.getExpensesForJob(job.id);
+    for (const exp of exps) {
+      const existingId = String(exp.external_app_id || "").trim();
+      if (appIdStr && existingId === appIdStr) return { job, exp };
+
+      const sheetAmt = Math.round(parseMoneyLocal_(exp.amount) * 100);
+      if (sheetAmt === 0) continue;
+      if ((sheetAmt > 0 && appAmt < 0) || (sheetAmt < 0 && appAmt > 0)) continue;
+      const amtDiff = Math.abs(sheetAmt - appAmt);
+      if (amtDiff > EXP_TOLERANCE_PENCE) continue;
+
+      const isAutoPlaceholder = isPlaceholderExpenseId_(existingId);
+      const isManualPlaceholder = existingId === "";
+      if (existingId !== "" && !isAutoPlaceholder && existingId !== appIdStr) continue;
+
+      const sheetDesc = String(exp.description || "").trim();
+      const sheetDate = parseDateAnyLocal_(exp.received_date) || new Date(NaN);
+      const isPlaceholderDesc = !sheetDesc || /^placeholder/i.test(sheetDesc);
+      const recNote = getExpRecDateNote_(exp);
+      const origRecYmd = extractJobExpenseOriginalReceivedDate(exp);
+
+      if (isManualPlaceholder && !isPlaceholderDesc) {
+        if (!appDate || (!checkDateTolerance_(appDate, sheetDate, toleranceMonths) && !checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths, origRecYmd))) {
+          continue;
+        }
+        if (!isFuzzyMatch_(appDesc, sheetDesc) && !hasConfirmedLearnedJob) continue;
+        const hasBracket = bracketHints.some((h) => (job.customer_name && isFuzzyMatch_(h, job.customer_name)) || (job.job_name && isFuzzyMatch_(h, job.job_name)));
+        namedManual.push({ job, exp, groupId: job.id, amtDiff, hasBracket, learnedPhrase: hasConfirmedLearnedJob && learnedJobRes?.matchedVia === "supplier_phrase" });
+      } else if (isAutoPlaceholder || (isManualPlaceholder && isPlaceholderDesc)) {
+        const dateOk =
+          (appDate && checkDateTolerance_(appDate, sheetDate, toleranceMonths)) ||
+          (appDate && checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths, origRecYmd)) ||
+          checkJobWindow(appDate, job.start_date, job.end_date);
+        if (!dateOk) continue;
+        if (matchesOutgoingsContractor && !hasConfirmedLearnedJob) continue;
+        const clientOk = (job.customer_name && (isFuzzyMatch_(appDesc, job.customer_name) || bracketHints.some((h) => isFuzzyMatch_(h, job.customer_name)))) || hasConfirmedLearnedJob;
+        if (!clientOk) continue;
+        const jobMatchesDesc = Boolean(
+          hasConfirmedLearnedJob ||
+          (job.job_name && (isFuzzyMatch_(appDesc, job.job_name) || bracketHints.some((h) => isFuzzyMatch_(h, job.job_name))))
+        );
+        bufferOrNameless.push({
+          job,
+          exp,
+          groupId: job.id,
+          amtDiff,
+          isAutoPlaceholder,
+          jobMatchesDesc,
+          learnedPhrase: Boolean(hasConfirmedLearnedJob && learnedJobRes?.matchedVia === "supplier_phrase"),
+          learnedConfirmed: hasConfirmedLearnedJob,
+        });
+      }
+    }
+  }
+
+  if (namedManual.length === 1) return { job: namedManual[0].job, exp: namedManual[0].exp };
+  if (namedManual.length > 1) {
+    const phraseFiltered = namedManual.filter((m) => m.learnedPhrase);
+    if (phraseFiltered.length === 1) return { job: phraseFiltered[0].job, exp: phraseFiltered[0].exp };
+    const bracketFiltered = namedManual.filter((m) => m.hasBracket);
+    if (bracketFiltered.length === 1) return { job: bracketFiltered[0].job, exp: bracketFiltered[0].exp };
+    const uniq = new Set(namedManual.map((m) => m.groupId));
+    if (uniq.size === 1) {
+      namedManual.sort((a, b) => a.amtDiff - b.amtDiff || (a.exp.slot_order || 0) - (b.exp.slot_order || 0));
+      return { job: namedManual[0].job, exp: namedManual[0].exp };
+    }
+    return null;
+  }
+
+  if (bufferOrNameless.length > 0) {
+    const uniq = new Set(bufferOrNameless.map((m) => m.groupId));
+    let pool = bufferOrNameless;
+    if (uniq.size > 1) {
+      const pf = bufferOrNameless.filter((m) => m.learnedPhrase);
+      if (new Set(pf.map((m) => m.groupId)).size === 1) pool = pf;
+      else {
+        const jf = bufferOrNameless.filter((m) => m.jobMatchesDesc);
+        if (new Set(jf.map((m) => m.groupId)).size === 1) pool = jf;
+        else return null;
+      }
+    }
+    pool.sort((a, b) =>
+      (a.learnedPhrase !== b.learnedPhrase ? (a.learnedPhrase ? -1 : 1) : 0) ||
+      (a.isAutoPlaceholder !== b.isAutoPlaceholder ? (a.isAutoPlaceholder ? -1 : 1) : a.amtDiff - b.amtDiff || (a.exp.slot_order || 0) - (b.exp.slot_order || 0))
+    );
+    return { job: pool[0].job, exp: pool[0].exp };
+  }
+
+  return null;
+}
+
+/**
+ * Matches a direct cost bill to an Outgoings monthly contractor row on `repo`,
+ * consulting `repo.matchingLearningBundle` at Tier C (`confirmed`) UUID-first.
+ * Preserves exact `<= £5` tolerance, month window, and duplicate App ID guards.
+ *
+ * @param {any} repo
+ * @param {any} appData
+ * @param {number} toleranceMonths
+ * @param {string} modeStr
+ * @param {any} deps
+ */
+export function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr, deps) {
+  const {
+    parseDateAnyLocal_,
+    parseMoneyLocal_,
+    getContractorItems_,
+    getOutgoingsMonthHeaders_,
+    isFuzzyMatch_,
+    checkDateTolerance_,
+    readOutgoingNote_,
+    readOutgoingAmount_,
+  } = deps;
+
+  const appAmt = Math.round(appData.amt * 100);
+  const appDate = parseDateAnyLocal_(appData.date);
+  if (!appDate) return null;
+  const contractors = getContractorItems_(repo);
+  const headerByCol = getOutgoingsMonthHeaders_(repo);
+  const monthCols = [...headerByCol.keys()].sort((a, b) => a - b);
+  if (monthCols.length === 0) return null;
+  const earliestMonthDate = headerByCol.get(monthCols[0]);
+  const learnedBundle = repo?.matchingLearningBundle || null;
+  const billForLearning = {
+    supplierName: appData.supplier || appData.supplierName || "",
+    description: String(appData.desc || ""),
+    reference: appData.reference || appData.ref || "",
+  };
+
+  for (const item of contractors) {
+    const rowDesc = String(item.name || "").trim().toLowerCase();
+    const fuzzyOk = Boolean(rowDesc && isFuzzyMatch_(appData.desc, rowDesc));
+    const learnedOk = !fuzzyOk && Boolean(
+      learnedBundle?.enabled &&
+      (() => {
+        const lc = evaluateLearnedSupplierContractorMatch(learnedBundle, billForLearning, {
+          outgoingItemUuid: item.id,
+          name: item.name,
+        });
+        return lc.matched && lc.tier === "confirmed";
+      })()
+    );
+    if (!fuzzyOk && !learnedOk) continue;
+
+    const recTiming = String(item.invoice_timing || "Curr").toLowerCase();
+    const targetOffset = recTiming.includes("next") ? -1 : 0;
+    let pDate = new Date(appDate.getFullYear(), appDate.getMonth() + targetOffset, 1);
+    if (earliestMonthDate && pDate.getTime() < earliestMonthDate.getTime()) pDate = earliestMonthDate;
+
+    let exactSlot = null;
+    let primarySlot = null;
+    for (const c of monthCols) {
+      const hDate = headerByCol.get(c);
+      if (!hDate) continue;
+      const isPrimary = hDate.getFullYear() === pDate.getFullYear() && hDate.getMonth() === pDate.getMonth();
+      if (isPrimary) primarySlot = { item, colIdx: c, headerDate: hDate };
+      if (!checkDateTolerance_(pDate, hDate, toleranceMonths)) continue;
+
+      const note = readOutgoingNote_(repo, item, c);
+      if (note.includes(`{App ID: ${appData.id}}`)) continue;
+
+      let candDiff = null;
+      const manMatches = note.match(/\{App ID: (?:PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs);
+      if (manMatches) {
+        for (const blk of manMatches) {
+          const m = blk.match(/\{Amt:\s*(.*?)\}/);
+          if (m?.[1]) {
+            const diff = Math.abs(Math.round(parseFloat(m[1]) * 100) - appAmt);
+            if (diff <= 500 && (candDiff === null || diff < candDiff)) candDiff = diff;
+          }
+        }
+      }
+      const rawVal = readOutgoingAmount_(repo, item, c);
+      const parsedVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? parseMoneyLocal_(rawVal) : 0;
+      const sheetAmtCent = Number.isFinite(parsedVal) ? Math.round(parsedVal * 100) : 0;
+      const hasRealApps = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/.test(note);
+      const rawDiff = Math.abs(sheetAmtCent - appAmt);
+      if (!hasRealApps && sheetAmtCent !== 0 && rawDiff <= 500 && (candDiff === null || rawDiff < candDiff)) candDiff = rawDiff;
+
+      if (candDiff !== null) {
+        const mDiff = Math.abs(hDate.getFullYear() * 12 + hDate.getMonth() - (pDate.getFullYear() * 12 + pDate.getMonth()));
+        const score = (isPrimary ? 0 : 100000) + mDiff * 1000 + candDiff;
+        if (!exactSlot || score < exactSlot.score) exactSlot = { item, colIdx: c, headerDate: hDate, score };
+      }
+    }
+    if (exactSlot) return exactSlot;
+    if (primarySlot && String(modeStr || "").toLowerCase().includes("create")) return primarySlot;
+  }
+  return null;
+}
+
+/**
+ * Returns whether a supplier's Tier-C (`confirmed`) learned destination preference
+ * favors Outgoings contractor routing over Confirmed job routing.
+ * @param {any} repo
+ * @param {any} appData
+ */
+export function prefersOutgoingsDestinationConfirmed_(repo, appData) {
+  const bundle = repo?.matchingLearningBundle;
+  if (!bundle?.enabled) return false;
+  const dest = evaluateLearnedExpenseDestination(bundle, {
+    supplierName: appData?.supplier || appData?.supplierName || "",
+    description: String(appData?.desc || ""),
+    reference: appData?.reference || appData?.ref || "",
+  });
+  return dest.preferredDestination === "outgoings_contractor" && dest.tier === "confirmed";
+}

@@ -31,15 +31,52 @@ function parseNum_(raw, thousandsSeparator = ",") {
 
 function parsePctRatio_(raw) {
   if (typeof raw === "number") {
-    if (!Number.isFinite(raw)) return 0;
-    return raw > 1 ? raw / 100 : Math.max(0, raw);
+    if (!Number.isFinite(raw) || raw < 0) return 0;
+    return raw > 10 ? raw / 100 : raw;
   }
   const s = String(raw || "").trim();
   if (!s) return 0;
   const hasPct = s.includes("%");
   const n = parseFloat(s.replace(/[^0-9.\-]/g, ""));
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return hasPct || n > 1 ? n / 100 : n;
+  return hasPct || n > 10 ? n / 100 : n;
+}
+
+/**
+ * Normalizes a single financial year's manual scenario adjustment object so
+ * pre-Wave-10 saved scenarios lacking `passthrough` (or any vector) hydrate safely.
+ */
+export function normalizeScenarioYearAdjs(val = null) {
+  const src = val && typeof val === "object" ? val : {};
+  const cleanVec = (arr) =>
+    Array.from({ length: 12 }, (_, i) => {
+      const n = Number(arr?.[i]);
+      return Number.isFinite(n) ? n : 0;
+    });
+  return {
+    nbChecked: Array.from({ length: 12 }, (_, i) => src.nbChecked?.[i] !== false),
+    rev: cleanVec(src.rev),
+    delStaff: cleanVec(src.delStaff),
+    passthrough: cleanVec(src.passthrough),
+    delExp: cleanVec(src.delExp),
+    nonDelStaff: cleanVec(src.nonDelStaff),
+    nonDelExp: cleanVec(src.nonDelExp),
+  };
+}
+
+/**
+ * Normalizes a saved `adjsByYear` map over default 12-month arrays.
+ */
+export function normalizeScenarioAdjsByYear(rawAdjsByYear = null) {
+  const out = {};
+  if (!rawAdjsByYear || typeof rawAdjsByYear !== "object" || Array.isArray(rawAdjsByYear)) {
+    return out;
+  }
+  for (const [yk, val] of Object.entries(rawAdjsByYear)) {
+    if (yk === "__proto__" || yk === "constructor" || yk === "prototype") continue;
+    if (val && typeof val === "object") out[yk] = normalizeScenarioYearAdjs(val);
+  }
+  return out;
 }
 
 function hasNonZeroInArr_(arr) {
@@ -91,10 +128,18 @@ export function resolveScenarioDualFlags(cfg = {}, keyData = null, isRevModeOver
       ? Boolean(rawW10)
       : explicitContr !== undefined || explicitPt !== undefined;
 
+  const rawJobCostingPct =
+    cfg?.jobCostingPct ??
+    keyData?.jobCostingPct ??
+    keyData?.formOptions?.jobCostingPct ??
+    keyData?.customisation?.jobCostingPct ??
+    0;
+  const jobCostingPct = Math.max(0, parsePctRatio_(rawJobCostingPct));
+
   let useContr = false;
   let usePt = false;
   if (isWave10) {
-    useContr = toYesBool_(explicitContr);
+    useContr = toYesBool_(explicitContr) || jobCostingPct > 0;
     usePt = !isRevMode ? true : toYesBool_(explicitPt);
   } else {
     const rawDcMode = String(
@@ -108,17 +153,6 @@ export function resolveScenarioDualFlags(cfg = {}, keyData = null, isRevModeOver
     useContr = !isPtLegacy;
     usePt = isPtLegacy;
   }
-
-  const jobCostingPct = Math.max(
-    0,
-    Number(
-      cfg?.jobCostingPct ??
-        keyData?.jobCostingPct ??
-        keyData?.formOptions?.jobCostingPct ??
-        keyData?.customisation?.jobCostingPct ??
-        0
-    ) || 0
-  );
 
   const hasSavedPassthroughAdj =
     hasNonZeroInArr_(cfg?.adjs?.passthrough) ||
@@ -210,14 +244,16 @@ export function resolveJobDualCostTotals(job, { thousandsSeparator = ",", flags 
  * Filters a job's `directExpenses` list down to the requested cost bucket.
  * Preserves legacy untagged expenses for single-bucket jobs.
  */
-export function filterJobExpensesForBucket(directExpenses, bucket = "all") {
+export function filterJobExpensesForBucket(directExpenses, bucket = "all", defaultUntaggedBucket = "contractor") {
   if (!Array.isArray(directExpenses) || directExpenses.length === 0 || bucket === "all") {
     return Array.isArray(directExpenses) ? directExpenses : [];
   }
   const hasAnyTag = directExpenses.some((e) =>
     Boolean(String(e?.costCategory || e?.cost_category || "").trim())
   );
-  if (!hasAnyTag) return directExpenses;
+  if (!hasAnyTag) {
+    return bucket === defaultUntaggedBucket ? directExpenses : [];
+  }
   if (bucket === "passthrough") {
     return directExpenses.filter(
       (e) => String(e?.costCategory || e?.cost_category || "").trim().toLowerCase() === "passthrough"

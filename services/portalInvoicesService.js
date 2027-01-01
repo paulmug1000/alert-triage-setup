@@ -19,6 +19,8 @@ import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.j
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { loadClientCustomerPaymentStats } from "./customerPaymentStatsService.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { loadClientMatchingLearningBundle } from "./matchingLearningService.js";
+import { isSmartMatchingEnabled, serializeLearnedMatchingBundleForClient } from "../utils/matchingLearningEngine.js";
 import { isSettledTranche } from "../utils/paymentTranchesEngine.js";
 import {
   extractAccountingInvoiceOverrideMeta,
@@ -108,13 +110,14 @@ export async function buildPortalInvoicesPayload({
   let ignoredInvoices = [];
   let customerPaymentStats = {};
   let tranchesBundleRes = { byInvoiceId: new Map() };
+  let learnedBundle = null;
 
   const canUseRelationalJobs = Boolean(
     sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
   );
 
   if (sbCtx?.clientId) {
-    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes, payStatsRes, trRes] = await Promise.all([
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes, payStatsRes, trRes, lmRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
@@ -134,9 +137,11 @@ export async function buildPortalInvoicesPayload({
           return sb ? loadClientPaymentTranchesBundle(sb, sbCtx.clientId) : { byInvoiceId: new Map() };
         })
         .catch(() => ({ byInvoiceId: new Map() })),
+      loadClientMatchingLearningBundle(null, { clientId: sbCtx.clientId }).catch(() => null),
     ]);
 
     tki = tkiRes;
+    learnedBundle = isSmartMatchingEnabled(tkiRes) ? lmRes : null;
     ignoredInvoices = Array.isArray(ignoredInvRes) ? ignoredInvRes : [];
     customerPaymentStats = payStatsRes || {};
     tranchesBundleRes = trRes || { byInvoiceId: new Map() };
@@ -386,5 +391,7 @@ export async function buildPortalInvoicesPayload({
     invoices: enrichedInvoices,
     ignoredItems: ignoredInvoices,
     jobsById,
+    smartMatchingEnabled: isSmartMatchingEnabled(tki),
+    learnedMatchingBundle: serializeLearnedMatchingBundleForClient(learnedBundle),
   };
 }

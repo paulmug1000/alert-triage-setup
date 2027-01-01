@@ -1104,14 +1104,15 @@ export async function buildPortalCommissionExpenseBreakdown({
     const spanIsPipeline = String(job?.tab_type || retainerSeries?.tab_type || agr.tab_type || "confirmed")
       .toLowerCase()
       .includes("pipe");
+    const spanJob = job || (retainerSeries?.id ? (jobsBySeriesId.get(String(retainerSeries.id)) || [])[0] : null) || null;
     const spanEff = spanIsPipeline
       ? computePipelinePushedDates({
           jobType: isRetainer ? "Retainer" : "Project",
           startDate: rawSpanStart,
           endDate: rawSpanEnd,
           noEndDate: rawSpanNoEnd,
-          likelihoodPct: job?.likelihood_pct ?? 0.5,
-          copiedToConfirmed: Boolean(job && isCopiedToConfirmedFlag(job.copied_to_confirmed)),
+          likelihoodPct: spanJob?.likelihood_pct ?? 0.5,
+          copiedToConfirmed: Boolean(spanJob && isCopiedToConfirmedFlag(spanJob.copied_to_confirmed)),
           dateRules: tki?.date_adjustment_rules || {},
           isPipeline: true,
           todayYmd: resolvedTodayYmd,

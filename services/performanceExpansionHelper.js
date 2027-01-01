@@ -1337,7 +1337,7 @@ function buildExpenseCategoryAndSupplierNodes({
     const effSpreadEx = scenariosConfig?.revenueSpreadMethod || cfgEx.revenueSpreadMethod;
     const dcMonthly = monthDates.map((md, m) =>
       round2(
-        DeepDiveEngine.getJobsForMonth(allJobs, md, dualFlagsEx.isWave10 ? "passthroughCosts" : "dirCosts", false, isScenarioView, scenariosConfig, cfgEx.effectiveSplitEnabled, effSpreadEx, cfgEx.ccySep).reduce((s, x) => s + (Number(x.amount) || 0), 0) +
+        DeepDiveEngine.getJobsForMonth(allJobs, md, dualFlagsEx.isWave10 ? "passthroughCosts" : "dirCosts", false, isScenarioView, scenariosConfig, cfgEx.effectiveSplitEnabled, effSpreadEx, cfgEx.ccySep, dualFlagsEx).reduce((s, x) => s + (Number(x.amount) || 0), 0) +
           getNbDirectCostsForMonth(md, yearIdx, m, keyData, false, isScenarioView, scenariosConfig, dualFlagsEx.isWave10 ? "passthrough" : "all")
       )
     );
@@ -1592,7 +1592,7 @@ function buildStaffNodes({
     const nbDcMonthly = new Array(monthCount).fill(0);
     for (let m = 0; m < monthCount; m++) {
       const currDate = monthDates[m];
-      const dcItems = DeepDiveEngine.getJobsForMonth(allJobs, currDate, "contractorCosts", isIncomeMode, isScenarioView, scenariosConfig, cfgDc.effectiveSplitEnabled, effSpreadDc, cfgDc.ccySep);
+      const dcItems = DeepDiveEngine.getJobsForMonth(allJobs, currDate, "contractorCosts", isIncomeMode, isScenarioView, scenariosConfig, cfgDc.effectiveSplitEnabled, effSpreadDc, cfgDc.ccySep, dualFlagsSt);
       for (const j of dcItems) {
         const jobLabel = j.client ? `${j.client} – ${j.name}` : j.name;
         const breakdown = resolveJobDirectCostBreakdownForMonth_(j, currDate, Number(j.amount) || 0, false);
@@ -1908,7 +1908,8 @@ export function buildPerformanceExpansionNodes({
         scenariosConfig,
         cfg.effectiveSplitEnabled,
         effectiveSpreadMethod,
-        ccySep
+        ccySep,
+        keyData
       )
     );
     const nodes = buildGroupedJobNodes({
@@ -1946,7 +1947,8 @@ export function buildPerformanceExpansionNodes({
         scenariosConfig,
         cfg.effectiveSplitEnabled,
         effectiveSpreadMethod,
-        ccySep
+        ccySep,
+        keyData
       )
     );
     const pipeLists = monthDates.map((d) =>
@@ -1959,7 +1961,8 @@ export function buildPerformanceExpansionNodes({
         scenariosConfig,
         cfg.effectiveSplitEnabled,
         effectiveSpreadMethod,
-        ccySep
+        ccySep,
+        keyData
       )
     );
 
@@ -2066,7 +2069,7 @@ export function buildPerformanceExpansionNodes({
   if (expType === "dirCosts") {
     const dualFlagsDc = resolveScenarioDualFlags(scenariosConfig, keyData, !cfg.effectiveIncomeMode);
     const monthlyJobLists = monthDates.map((d) =>
-      DeepDiveEngine.getJobsForMonth(allJobs, d, dualFlagsDc.isWave10 ? "passthroughCosts" : "dirCosts", cfg.effectiveIncomeMode, isScenarioView, scenariosConfig, cfg.effectiveSplitEnabled, effectiveSpreadMethod, ccySep)
+      DeepDiveEngine.getJobsForMonth(allJobs, d, dualFlagsDc.isWave10 ? "passthroughCosts" : "dirCosts", cfg.effectiveIncomeMode, isScenarioView, scenariosConfig, cfg.effectiveSplitEnabled, effectiveSpreadMethod, ccySep, dualFlagsDc)
     );
     const nbDcArr = monthDates.map((d, m) =>
       getNbDirectCostsForMonth(d, yearIdx, m, keyData, cfg.effectiveIncomeMode, isScenarioView, scenariosConfig, dualFlagsDc.isWave10 ? "passthrough" : "all")

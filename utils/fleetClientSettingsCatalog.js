@@ -82,7 +82,7 @@ export function formatFleetJobCostingPercentCanonical(raw, fallback = "0%") {
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
   if (typeof raw === "number") {
     if (!Number.isFinite(raw) || raw < 0) return fallback;
-    const ratio = raw > 1 ? raw / 100 : raw;
+    const ratio = raw > 10 ? raw / 100 : raw;
     const clampedRatio = Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
     return `${Math.round(clampedRatio * 1e8) / 1e6}%`;
   }

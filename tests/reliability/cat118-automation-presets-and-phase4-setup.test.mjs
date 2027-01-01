@@ -51,12 +51,25 @@ test("Cat118.1: All Invoice, Expense, and CRM presets round-trip via detectActiv
   assert.equal(invTrulyCustom.activePresetId, null);
   assert.equal(invTrulyCustom.diffCount, 1);
 
+  assert.equal(EXPENSE_AUTOMATION_PRESETS.some((p) => p.id === "auto_create_expenses"), true);
   for (const preset of EXPENSE_AUTOMATION_PRESETS) {
     const applied = applyExpensePreset({ monthsToCompare: "6" }, preset.id);
     const detected = detectActiveExpensePreset(applied);
     assert.equal(detected.activePresetId, preset.id, `Expected Expense preset ${preset.id} to match cleanly`);
     assert.equal(detected.diffCount, 0);
   }
+
+  const expPromoted = applyExpensePreset({}, "accounting_led");
+  expPromoted.handlingMethod = "Look then create";
+  assert.equal(detectActiveExpensePreset(expPromoted).activePresetId, "auto_create_expenses");
+
+  const expAutoCreateAmtEdit = applyExpensePreset({}, "auto_create_expenses");
+  expAutoCreateAmtEdit.discrepancies.amountMismatch = "Exclude";
+  const expAutoCreateCustom = detectActiveExpensePreset(expAutoCreateAmtEdit);
+  assert.equal(expAutoCreateCustom.activePresetId, null);
+  assert.equal(expAutoCreateCustom.closestPresetId, "auto_create_expenses");
+  assert.equal(expAutoCreateCustom.diffCount, 1);
+  assert.deepEqual(expAutoCreateCustom.diffLabels, ["Net amount"]);
 
   const expModified = applyExpensePreset({}, "accounting_led");
   expModified.discrepancies.vatMismatch = "Exclude";
@@ -145,6 +158,8 @@ test("Cat118.3: Context-aware recommendations steer Invoice, Expense, and CRM pr
   assert.equal(recommendInvoicePreset(hubspotCtx, { crm: { pipelineAddJobsToConf: "Yes" } }).presetId, "accounting_led_slots");
   assert.equal(recommendInvoicePreset(hubspotCtx, { crm: { pipelineAddJobsToConf: "No" } }).presetId, "auto_create_jobs");
   assert.equal(recommendExpensePreset(hubspotCtx).presetId, "accounting_led");
+  assert.equal(recommendExpensePreset({ ...hubspotCtx, directCostsMode: "Contractors", revenueFocus: "Revenue" }).presetId, "accounting_led");
+  assert.equal(recommendExpensePreset({ ...hubspotCtx, directCostsMode: "Pass-through", revenueFocus: "Income" }).presetId, "accounting_led");
 
   const recommended = applyAllRecommendedPresets({ invoices: { monthsToCompare: "6" }, expenses: {}, crm: {} }, hubspotCtx);
   assert.equal(areAllRecommendedPresetsActive(recommended, hubspotCtx), true);
@@ -174,6 +189,11 @@ test("Cat118.4: Plain-English 'What happens in practice' summaries reflect live 
   assert.match(expSup[0].outcome, /Held in Triage/i);
   assert.match(expSup[1].outcome, /Holds the bill in Triage/i);
 
+  const expCreate = describeExpenseAutomationBehaviour(applyExpensePreset({}, "auto_create_expenses"));
+  assert.equal(expCreate.length, 3);
+  assert.match(expCreate[0].outcome, /creates a new contractor entry in Expenses/i);
+  assert.match(expCreate[1].outcome, /Auto-syncs the net amount/i);
+
   const crmClean = describeCrmAutomationBehaviour(applyCrmPreset({}, "clean_pipeline_protected_confirmed", ctx), ctx);
   assert.equal(crmClean.length, 4);
   assert.match(crmClean[2].outcome, /100%.*0%/i);
@@ -183,7 +203,7 @@ test("Cat118.4: Plain-English 'What happens in practice' summaries reflect live 
   const crmProtected = describeCrmAutomationBehaviour(applyCrmPreset({}, "crm_led_protected_confirmed", ctx), ctx);
   assert.match(crmProtected[3].outcome, /table\/board CRMs/i);
 
-  for (const row of [...invForecast, ...invCreate, ...expSup, ...crmClean, ...crmProtected]) {
+  for (const row of [...invForecast, ...invCreate, ...expSup, ...expCreate, ...crmClean, ...crmProtected]) {
     assert.equal(FORBIDDEN_SPREADSHEET_RE.test(`${row.scenario} ${row.outcome}`), false);
   }
 });

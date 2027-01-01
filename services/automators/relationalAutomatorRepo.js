@@ -725,7 +725,7 @@ export async function loadPureAutomatorRepo(
     : [];
 
   const needJobs = Boolean(includeConfirmed || includePipeline);
-  const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs, scheduleFlags, ohAllocsRes] = await Promise.all([
+  const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs, scheduleFlags, ohAllocsRes, matchingLearningBundleRes] = await Promise.all([
     tenantKeyInfoOverride
       ? Promise.resolve(tenantKeyInfoOverride)
       : loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
@@ -788,7 +788,17 @@ export async function loadPureAutomatorRepo(
         return [];
       }
     })(),
+    import("../matchingLearningService.js")
+      .then(({ loadClientMatchingLearningBundle }) =>
+        loadClientMatchingLearningBundle(supabase, {
+          clientId,
+          tenantKeyInfo: tenantKeyInfoOverride || null,
+        })
+      )
+      .catch(() => null),
   ]);
+
+  const matchingLearningBundle = matchingLearningBundleRes || null;
 
   const tenantKeyInfo = tenantKeyInfoRes || {};
   const dualCal = tenantKeyInfo?.fy_start_date
@@ -1010,6 +1020,7 @@ export async function loadPureAutomatorRepo(
     clientId,
     clientName,
     tenantKeyInfo,
+    matchingLearningBundle,
     fyCalendar,
     bridgeFyCalendar,
     bridgeOffsetYears,

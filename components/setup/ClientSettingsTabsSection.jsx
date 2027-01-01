@@ -2689,7 +2689,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                             crmField: "",
                                             formatRule: item.defaultFormat
                                           }));
-                                          const updated = currentMappings.map(item => item.key === f.key ? { ...item, crmField: nextField } : item);
+                                          const updated = currentMappings.some((item) => item.key === f.key) ? currentMappings.map((item) => item.key === f.key ? { ...item, crmField: nextField } : item) : [...currentMappings, { key: f.key, label: displayFieldLabel, crmField: nextField, formatRule: f.defaultFormat }];
                                           return { ...prev, crm: { ...prev.crm, fieldMappings: updated } };
                                         });
                                       }}
@@ -2730,7 +2730,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                               crmField: "",
                                               formatRule: item.defaultFormat
                                             }));
-                                            const updated = currentMappings.map(item => item.key === f.key ? { ...item, formatRule: nextRule } : item);
+                                            const updated = currentMappings.some((item) => item.key === f.key) ? currentMappings.map((item) => item.key === f.key ? { ...item, formatRule: nextRule } : item) : [...currentMappings, { key: f.key, label: displayFieldLabel, crmField: "", formatRule: nextRule }];
                                             return { ...prev, crm: { ...prev.crm, fieldMappings: updated } };
                                           });
                                         }}
@@ -4147,6 +4147,13 @@ export function ClientSettingsTabsSection({ ctx }) {
                   productLineMappings={settings.jobs?.productLineMappings || null}
                   leadSourceMappings={settings.jobs?.leadSourceMappings || null}
                   availableCrmHeaders={settings.crm?.availableCrmHeaders || null}
+                  clientId={
+                    (managedClient?.clientName === selectedClientName
+                      ? managedClient
+                      : allClients.find((c) => c.clientName === selectedClientName))?.clientId || ""
+                  }
+                  clientName={selectedClientName}
+                  canManageLearnedMappings={Boolean(effectiveIsAdmin)}
                 />
               )}
 

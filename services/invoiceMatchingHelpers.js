@@ -12,6 +12,7 @@
 import { DEFAULT_AUTO_MATCH_DRAFTS, parseAutoMatchDrafts } from "../utils/helpers.js";
 import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
 import { reconcileInvoiceRechargedFromLines } from "./sharedHelpers.js";
+import { evaluateLearnedInvoiceClientMatch, evaluateLearnedInvoiceLineTarget } from "../utils/matchingLearningEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/invoiceMatchingHelpers.js must never run in browser code.");
@@ -969,6 +970,8 @@ export function buildTriageSplitInvoiceRecommendation_({
   invoiceMethod = "Whole",
   scoreClientMatchFn,
   normalizeTextFn = defaultNormalizeText_,
+  learnedBundle = null,
+  learnedLineMinTier = "emerging",
 }) {
   if (String(invoiceMethod || "Whole").trim().toLowerCase() === "lines") {
     return null;
@@ -981,10 +984,10 @@ export function buildTriageSplitInvoiceRecommendation_({
     if (!jobClient) {
       return isValidProjectCode_(job.projectCode);
     }
-    if (typeof scoreClientMatchFn === "function") {
-      return scoreClientMatchFn(invoiceClient, jobClient).score > 0;
-    }
-    return normalizeTextFn(invoiceClient) === normalizeTextFn(jobClient);
+    const baseMatch = typeof scoreClientMatchFn === "function"
+      ? scoreClientMatchFn(invoiceClient, jobClient).score > 0
+      : normalizeTextFn(invoiceClient) === normalizeTextFn(jobClient);
+    return baseMatch || Boolean(learnedBundle?.enabled && evaluateLearnedInvoiceClientMatch(learnedBundle, invoiceClient, jobClient).matched);
   });
 
   if (clientJobs.length === 0) return null;
@@ -1122,6 +1125,14 @@ export function buildTriageSplitInvoiceRecommendation_({
       }
     }
 
+    if (!chosenJob && learnedBundle?.enabled) {
+      const lHit = evaluateLearnedInvoiceLineTarget(learnedBundle, invoiceClient, line.description, clientJobs, { minTier: /** @type {"emerging" | "high" | "confirmed"} */ (learnedLineMinTier) });
+      if (lHit?.matchedJob) {
+        chosenJob = lHit.matchedJob;
+        matchedBy = "learned_line_mapping";
+      }
+    }
+
     if (chosenJob) {
       lineAssignments.push({ line, job: chosenJob, matchedBy });
       const prevRem = remainingByJobParent.get(chosenJob.parentRowNum) || 0;
@@ -1233,11 +1244,13 @@ export function buildTriageSplitInvoiceRecommendation_({
 
     const matchedByPriority = g.matchedBySet.has("project_code")
       ? "project_code"
-      : g.matchedBySet.has("job_name_and_slot")
-        ? "job_name_and_slot"
-        : g.matchedBySet.has("job_name")
-          ? "job_name"
-          : "slot_amount";
+      : g.matchedBySet.has("learned_line_mapping")
+        ? "learned_line_mapping"
+        : g.matchedBySet.has("job_name_and_slot")
+          ? "job_name_and_slot"
+          : g.matchedBySet.has("job_name")
+            ? "job_name"
+            : "slot_amount";
 
     allocations.push({
       jobRow: job.parentRowNum,
@@ -1257,7 +1270,8 @@ export function buildTriageSplitInvoiceRecommendation_({
       matchedBy: matchedByPriority,
       updateClientName: Boolean(
         invoiceClient &&
-        String(job.client || "").trim().toLowerCase() !== String(invoiceClient).trim().toLowerCase()
+        String(job.client || "").trim().toLowerCase() !== String(invoiceClient).trim().toLowerCase() &&
+        !(learnedBundle?.enabled && evaluateLearnedInvoiceClientMatch(learnedBundle, invoiceClient, job.client).matched)
       ),
       jobRevenue: job.revenueNum || 0,
       uninvoicedRevenue: job.uninvoicedRevenue || 0,

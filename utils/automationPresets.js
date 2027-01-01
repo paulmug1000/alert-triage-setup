@@ -249,6 +249,23 @@ export const EXPENSE_AUTOMATION_PRESETS = Object.freeze([
       statusMismatch: "Include",
     }),
   },
+  {
+    id: "auto_create_expenses",
+    title: "Auto-create expenses from unmatched expenses",
+    summary:
+      "Matches bills into planned job or contractor slots first, or lands them into an existing contractor's month or a new contractor entry when unmatched, while auto-syncing amounts, VAT, dates, and payment status.",
+    handlingMethod: "Look then create",
+    discrepancies: Object.freeze({
+      missingCost: "Include",
+      duplicateAppId: "Ignore",
+      descrMismatch: "Include",
+      amountMismatch: "Include",
+      vatMismatch: "Include",
+      recDateMismatch: "Include",
+      payDateMismatch: "Include",
+      statusMismatch: "Include",
+    }),
+  },
 ]);
 
 export function applyExpensePreset(prevExpenses = {}, presetId) {
@@ -697,7 +714,7 @@ export function describeExpenseAutomationBehaviour(expensesCfg = {}) {
       "Held in Triage for manual placement against a job direct-cost or contractor forecast slot.";
   } else if (handlingMethod === "Look then create") {
     newCostOutcome =
-      "Matches into a planned direct-cost or contractor slot first, or lands into the contractor's month when no placeholder was forecasted.";
+      "Matches into a planned direct-cost or contractor slot first, lands into an existing contractor's month when unforecasted, or creates a new contractor entry in Expenses when no match exists.";
   } else {
     newCostOutcome =
       "Automatically matches incoming bills to planned direct-cost or contractor forecast slots; unmatched costs wait in Triage.";

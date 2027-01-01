@@ -95,17 +95,30 @@ export function buildBlankPoolRowMoveRequest({
   };
 }
 
-function buildTailCapacityRequests_({
+export const JOB_CALC_TAB_FORMULA_START_COL0 = 108;
+
+/**
+ * Expands a fixed-pool job tab (`Confirmed` / `Pipeline`) at its tail while
+ * keeping `A1:DD{rowCount}` auto-expanded by inserting before row `curRows - 1`,
+ * restoring the displaced last row back to `curRows - 1` when occupied, and
+ * expanding + formula-seeding the paired `ConfCalcs` / `PipeCalcs` tab (`cols >= 108`).
+ */
+export function buildFixedPoolTailExpansionRequests({
   realGid,
   curRows,
   neededRows,
-  calcTabMeta,
+  calcTabMeta = null,
+  isLastRowOccupied = false,
+  calcMaxColCount = 280,
 }) {
+  const safeCurRows = Math.max(1, Math.trunc(Number(curRows) || 0));
+  const safeNeededRows = Math.max(safeCurRows, Math.trunc(Number(neededRows) || safeCurRows));
   const requests = [];
   let nextCalcRowCount = calcTabMeta?.rowCount ?? null;
-  const addedRows = neededRows - curRows;
+  let formulaSeedRange = null;
+  const addedRows = safeNeededRows - safeCurRows;
   if (addedRows > 0) {
-    const insAt = Math.max(1, curRows - 1);
+    const insAt = Math.max(1, safeCurRows - 1);
     requests.push({
       insertDimension: { // tail-capacity-append-only
         range: {
@@ -117,8 +130,28 @@ function buildTailCapacityRequests_({
         inheritFromBefore: true,
       },
     });
+    if (isLastRowOccupied && safeCurRows >= 2) {
+      requests.push({
+        copyPaste: {
+          source: { sheetId: realGid, startRowIndex: safeNeededRows - 1, endRowIndex: safeNeededRows },
+          destination: { sheetId: realGid, startRowIndex: safeCurRows - 1, endRowIndex: safeCurRows },
+          pasteType: "PASTE_NORMAL",
+          pasteOrientation: "NORMAL",
+        },
+      });
+      requests.push({
+        repeatCell: {
+          range: { sheetId: realGid, startRowIndex: safeNeededRows - 1, endRowIndex: safeNeededRows },
+          cell: { userEnteredValue: {}, note: "" },
+          fields: "userEnteredValue,note",
+        },
+      });
+      formulaSeedRange = { startIndex: safeCurRows, endIndex: safeNeededRows };
+    } else {
+      formulaSeedRange = { startIndex: insAt, endIndex: insAt + addedRows };
+    }
   }
-  const desiredCalcRows = neededRows + JOB_CALC_TAB_TAIL_BUFFER;
+  const desiredCalcRows = safeNeededRows + JOB_CALC_TAB_TAIL_BUFFER;
   if (
     calcTabMeta &&
     calcTabMeta.sheetId !== null &&
@@ -139,9 +172,48 @@ function buildTailCapacityRequests_({
         inheritFromBefore: true,
       },
     });
+    const safeCalcEndCol = Math.max(JOB_CALC_TAB_FORMULA_START_COL0 + 1, Math.trunc(Number(calcMaxColCount) || 280));
+    const srcRow0 = Math.max(1, calcInsAt - 1);
+    requests.push({
+      copyPaste: {
+        source: {
+          sheetId: calcTabMeta.sheetId,
+          startRowIndex: srcRow0,
+          endRowIndex: srcRow0 + 1,
+          startColumnIndex: JOB_CALC_TAB_FORMULA_START_COL0,
+          endColumnIndex: safeCalcEndCol,
+        },
+        destination: {
+          sheetId: calcTabMeta.sheetId,
+          startRowIndex: calcInsAt,
+          endRowIndex: desiredCalcRows,
+          startColumnIndex: JOB_CALC_TAB_FORMULA_START_COL0,
+          endColumnIndex: safeCalcEndCol,
+        },
+        pasteType: "PASTE_FORMULA",
+        pasteOrientation: "NORMAL",
+      },
+    });
     nextCalcRowCount = desiredCalcRows;
   }
-  return { requests, nextCalcRowCount };
+  return { requests, nextCalcRowCount, formulaSeedRange };
+}
+
+function buildTailCapacityRequests_({
+  realGid,
+  curRows,
+  neededRows,
+  calcTabMeta,
+  isLastRowOccupied = false,
+}) {
+  return buildFixedPoolTailExpansionRequests({
+    realGid,
+    curRows,
+    neededRows,
+    calcTabMeta,
+    isLastRowOccupied,
+    calcMaxColCount: Math.max(280, Number(calcTabMeta?.columnCount) || 280),
+  });
 }
 
 /**
@@ -205,16 +277,17 @@ export function normalizeJobTabStructuralOpForPool({
     // Pure tail append (explicit capacity growth)
     if (safeCurRows > 0 && insStart >= safeCurRows) {
       const targetRows = Math.max(safeCurRows, insEnd);
-      const { requests, nextCalcRowCount } = buildTailCapacityRequests_({
+      const isLastOcc = safeLastPop0 >= safeCurRows - 1;
+      const { requests, nextCalcRowCount, formulaSeedRange } = buildTailCapacityRequests_({
         realGid,
         curRows: safeCurRows,
         neededRows: targetRows,
         calcTabMeta,
+        isLastRowOccupied: isLastOcc,
       });
-      const tailInsAt = Math.max(1, safeCurRows - 1);
       return {
         requests,
-        preMoveFormulaSeedRanges: targetRows > safeCurRows ? [{ startIndex: tailInsAt, endIndex: tailInsAt + (targetRows - safeCurRows) }] : [],
+        preMoveFormulaSeedRanges: formulaSeedRange ? [formulaSeedRange] : [],
         formulaSeedRanges: [],
         baselineOp: op,
         nextCurRows: targetRows,
@@ -240,12 +313,12 @@ export function normalizeJobTabStructuralOpForPool({
         curRows: safeCurRows,
         neededRows: effectiveRows,
         calcTabMeta,
+        isLastRowOccupied: safeLastPop0 >= safeCurRows - 1,
       });
       requests.push(...cap.requests);
       nextCalcRowCount = cap.nextCalcRowCount;
-      if (effectiveRows > safeCurRows) {
-        const tailInsAt = Math.max(1, safeCurRows - 1);
-        preMoveFormulaSeedRanges.push({ startIndex: tailInsAt, endIndex: tailInsAt + (effectiveRows - safeCurRows) });
+      if (effectiveRows > safeCurRows && cap.formulaSeedRange) {
+        preMoveFormulaSeedRanges.push(cap.formulaSeedRange);
       }
     }
 
@@ -327,11 +400,11 @@ export function normalizeJobTabStructuralOpForPool({
         curRows: safeCurRows,
         neededRows: targetRows,
         calcTabMeta,
+        isLastRowOccupied: safeLastPop0 >= safeCurRows - 1,
       });
       requests.push(...cap.requests);
       nextCalcRowCount = cap.nextCalcRowCount;
-      const tailInsAt = Math.max(1, safeCurRows - 1);
-      preMoveFormulaSeedRanges.push({ startIndex: tailInsAt, endIndex: tailInsAt + (targetRows - safeCurRows) });
+      if (cap.formulaSeedRange) preMoveFormulaSeedRanges.push(cap.formulaSeedRange);
       effectiveRows = targetRows;
     }
 

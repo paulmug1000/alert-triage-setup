@@ -14,7 +14,7 @@ import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
-import { resolveScenarioDualFlags, buildScenarioManualAdjRows, formatScenarioJobDualTooltip } from "../../utils/scenarioDualDirectCostsHelper";
+import { resolveScenarioDualFlags, buildScenarioManualAdjRows, formatScenarioJobDualTooltip, normalizeScenarioYearAdjs, normalizeScenarioAdjsByYear } from "../../utils/scenarioDualDirectCostsHelper";
 import { isNoEndDateSentinel, downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { toast } from "../../utils/toastManager";
@@ -220,7 +220,7 @@ export default function ScenariosView({
   );
 
   const manualAdjs = useMemo(
-    () => adjsByYear[activeYearIdx] || createEmptyAdjs(),
+    () => normalizeScenarioYearAdjs(adjsByYear[activeYearIdx]),
     [adjsByYear, activeYearIdx]
   );
   const adjs = useMemo(
@@ -451,7 +451,7 @@ export default function ScenariosView({
     if (isYear0 || !isScenarioDataReady) return;
     setRawAdjInputsByYear((prev) => {
       const current = prev[activeYearIdx] || createEmptyRawInputs();
-      const copy = [...current[category]];
+      const copy = [...(Array.isArray(current[category]) ? current[category] : new Array(12).fill(undefined))];
       copy[mIdx] = val;
       return {
         ...prev,
@@ -460,8 +460,8 @@ export default function ScenariosView({
     });
     const num = parseMoney(val, thousandsSeparator);
     setAdjsByYear((prev) => {
-      const current = prev[activeYearIdx] || createEmptyAdjs();
-      const copy = [...current[category]];
+      const current = normalizeScenarioYearAdjs(prev[activeYearIdx]);
+      const copy = [...(Array.isArray(current[category]) ? current[category] : new Array(12).fill(0))];
       copy[mIdx] = num;
       return {
         ...prev,
@@ -533,7 +533,7 @@ export default function ScenariosView({
     setIsPinnedScenario(Boolean(found.is_pinned));
     setConfirmedJobIds(new Set(Array.isArray(cfg.confirmedJobIds) ? cfg.confirmedJobIds : []));
     setDisabledJobIds(new Set(Array.isArray(cfg.disabledJobIds) ? cfg.disabledJobIds : []));
-    setAdjsByYear(cfg.adjsByYear && typeof cfg.adjsByYear === "object" ? cfg.adjsByYear : {});
+    setAdjsByYear(normalizeScenarioAdjsByYear(cfg.adjsByYear));
     setRawAdjInputsByYear({});
     setRoleHires(Array.isArray(cfg.roleHires) ? cfg.roleHires : []);
     setRecurringAdjustments(Array.isArray(cfg.recurringAdjustments) ? cfg.recurringAdjustments : []);

@@ -42,6 +42,7 @@ import {
   findTopOptionAJobMatch,
   getPotentialMatchBadgeThreshold,
 } from "../../utils/invoiceJobMatchScoring";
+import { describeLearnedCandidateBadge } from "../../utils/matchingLearningEngine";
 import { toast } from "../../utils/toastManager";
 
 export { scoreOptionAJobCandidate, findTopOptionAJobMatch };
@@ -609,6 +610,8 @@ export function JobAssignmentWorkspace({
   onChildModalChange = null,
   onSavingChange = null,
   onClose = null,
+  learnedMatchingBundle = null,
+  smartMatchingEnabled = true,
 }) {
   const appGlobals = useOptionalAppGlobals();
   const triageCtx = useTriage();
@@ -642,6 +645,7 @@ export function JobAssignmentWorkspace({
   const [placeInvoiceCtx, setPlaceInvoiceCtx] = useState(null);
   const [overrunPrompt, setOverrunPrompt] = useState(null);
   const [pipelineConfirmCtx, setPipelineConfirmCtx] = useState(null);
+  const [rememberMapping, setRememberMapping] = useState(false);
   const [crmOverrideChecked, setCrmOverrideChecked] = useState(false);
   const [crmOverrideNote, setCrmOverrideNote] = useState("");
   const [retainerSplitCtx, setRetainerSplitCtx] = useState(null);
@@ -777,7 +781,7 @@ export function JobAssignmentWorkspace({
         let bestScore = 0;
         let hasMatchingMonth = false;
         for (const m of months) {
-          const mScore = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, m, { thousandsSeparator }) : 0;
+          const mScore = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, m, { thousandsSeparator, learnedBundle: smartMatchingEnabled ? learnedMatchingBundle : null }) : 0;
           if (mScore > bestScore) bestScore = mScore;
           const mYm = toAssignmentMonthKey(m.rows?.[0]?.startDate || m.startDate);
           if (mYm && matchingMonthKeys.has(mYm)) hasMatchingMonth = true;
@@ -795,7 +799,7 @@ export function JobAssignmentWorkspace({
         };
       }
 
-      const score = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, entry, { thousandsSeparator }) : 0;
+      const score = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, entry, { thousandsSeparator, learnedBundle: smartMatchingEnabled ? learnedMatchingBundle : null }) : 0;
       const metrics = computeAssignmentEntryMetrics(itemType, entry, matchingMonthKeys, thousandsSeparator);
       const jYm = toAssignmentMonthKey(entry.startDate);
       const isPipeline = String(entry.type || entry.tabName || "").toLowerCase().includes("pipe");
@@ -852,6 +856,8 @@ export function JobAssignmentWorkspace({
     itemType,
     thousandsSeparator,
     matchingMonthKeys,
+    learnedMatchingBundle,
+    smartMatchingEnabled,
   ]);
 
   // Reset prompts & auto-expand top match on desktop/landscape only (mobile portrait starts collapsed)
@@ -969,6 +975,7 @@ export function JobAssignmentWorkspace({
       invoiceConfigs = null,
       crmOverride = false,
       overrideNote = "",
+      rememberMappingOverride = undefined,
     }) => {
       if (!job || !clientId || normalizedItems.length === 0) return;
       const targetKey = `${getJobKey(job)}::${targetRowNumber || ""}`;
@@ -1070,6 +1077,7 @@ export function JobAssignmentWorkspace({
             : {}),
           ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
           ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
+          ...((rememberMappingOverride ?? rememberMapping) ? { rememberMapping: true } : {}),
         };
 
         const res = await fetch("/api/portal/assign-job-items", {
@@ -1157,7 +1165,7 @@ export function JobAssignmentWorkspace({
         setSavingTargetKey("");
       }
     },
-    [clientId, clientName, normalizedItems, getItemAssignKey, itemType, promotePipelineJobIfNeeded, appGlobals, triageCtx, isSysAdmin, onAssigned]
+    [clientId, clientName, normalizedItems, getItemAssignKey, itemType, promotePipelineJobIfNeeded, appGlobals, triageCtx, isSysAdmin, onAssigned, rememberMapping]
   );
 
   const continueDirectCostAfterPlaceholder = useCallback(
@@ -2219,6 +2227,7 @@ export function JobAssignmentWorkspace({
                               Potential match
                             </span>
                           )}
+                          {smartMatchingEnabled && normalizedItems[0] && (() => { const lb = describeLearnedCandidateBadge(itemType === "invoice" ? "invoice" : "directCost", normalizedItems[0], entry, learnedMatchingBundle); return lb ? <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#ecfdf5", color: "#047857", border: "1px solid #a7f3d0" }}>{lb}</span> : null; })()}
                           {isSeries && hasMatchingMonth && (
                             <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: "#f3e8ff", color: "#6b21a8", border: "1px solid #d8b4fe" }}>
                               Includes matching month
@@ -2348,6 +2357,12 @@ export function JobAssignmentWorkspace({
                           );
                         })()}
                       </div>
+                      {smartMatchingEnabled && !effectiveReadOnly && (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", marginTop: "6px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
+                          <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
+                          Remember this mapping for future matches
+                        </label>
+                      )}
                     </div>
                   );
                 })}
@@ -2723,6 +2738,8 @@ export function JobAssignmentWorkspace({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           zIndex={10065}
+          smartMatchingEnabled={smartMatchingEnabled}
+          initialRememberMapping={rememberMapping}
           onConfirm={(opts) => {
             executeBatchAssign({
               job: placeInvoiceCtx.job,
@@ -2753,6 +2770,7 @@ export function JobAssignmentWorkspace({
               invoiceConfigs: opts?.invoiceConfigs || null,
               crmOverride: Boolean(opts?.crmOverride),
               overrideNote: opts?.crmOverrideNote || "",
+              rememberMappingOverride: opts?.rememberMapping,
             });
           }}
         />
@@ -2972,6 +2990,8 @@ export default function OptionAJobAssignModal({
   onAssigned,
   onMutated = null,
   onCreateNewJob = null,
+  learnedMatchingBundle = null,
+  smartMatchingEnabled = true,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isMobile = Boolean(mobileViewport);
@@ -3131,6 +3151,8 @@ export default function OptionAJobAssignModal({
           onChildModalChange={setChildOpen}
           onSavingChange={setWorkspaceSaving}
           onClose={onClose}
+          learnedMatchingBundle={learnedMatchingBundle}
+          smartMatchingEnabled={smartMatchingEnabled}
         />
       </div>
     </div>

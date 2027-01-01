@@ -796,6 +796,8 @@ export default function PortalDirectCostsView({
           thousandsSeparator={thousandsSeparator}
           isLoading={isLoading}
           isSysAdmin={isSysAdmin}
+          learnedMatchingBundle={data?.learnedMatchingBundle || null}
+          smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setUnassignedModalOpen(false)}
           onOpenItemDetails={(it) =>
             setSelectedModalRef({ id: it.id, appIdKey: normalizeDirectCostAppIdKey(it.appId) })
@@ -2493,6 +2495,8 @@ export default function PortalDirectCostsView({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isSysAdmin={isSysAdmin}
+          learnedMatchingBundle={data?.learnedMatchingBundle || null}
+          smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setAssignModalState(null)}
           onAssigned={async () => {
             setAssignModalState(null);

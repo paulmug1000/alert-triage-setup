@@ -24,6 +24,8 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
+import { buildAccountingInvoicePaymentSummary_ } from "./pureInvoiceAutomatorHelpers.js";
+import { evaluateLearnedInvoiceClientMatch, evaluateLearnedPartyVatDefault } from "../../utils/matchingLearningEngine.js";
 import { compileAccountingPaymentsToTranches } from "../../utils/paymentTranchesEngine.js";
 import {
   loadClientCustomerPaymentStats,
@@ -2296,118 +2298,6 @@ function parsePaymentArrayLocal_(rawVal) {
   return [];
 }
 
-function buildAccountingInvoicePaymentSummary_(repo) {
-  const masterCfg = repo.masterBundle?.config || {};
-  const headers = masterCfg.inv_headers || [];
-  const f1Rule = String(
-    masterCfg.inv_app_list_meta?.headerRows?.[0]?.[5] ||
-      repo.tenantKeyInfo?.automation_config?.invoiceNumberFormatting ||
-      "Full"
-  ).trim();
-  const hMap = Object.create(null);
-  headers.forEach((h, i) => {
-    const clean = String(h ?? "").trim();
-    if (clean && hMap[clean] === undefined) hMap[clean] = i;
-  });
-
-  const idxInvNo = hMap["InvoiceNumber"] ?? hMap["Invoice Number"] ?? hMap["DocNumber"] ?? hMap["Ref"] ?? 0;
-  const idxStatus = hMap["Status"] ?? -1;
-  const idxNet = hMap["SubTotal"] ?? hMap["Total (Excl Tax)"] ?? -1;
-  const idxGross = hMap["Total"] ?? hMap["Total (Incl Tax)"] ?? hMap["TotalAmt"] ?? -1;
-  const idxAmtPaid = hMap["AmountPaid"] ?? hMap["Amount Paid"] ?? -1;
-  const idxAmtDue = hMap["AmountDue"] ?? hMap["Amount Due"] ?? hMap["Balance"] ?? -1;
-  const idxRate = hMap["CurrencyRate"] ?? hMap["Exchange Rate"] ?? -1;
-  const idxPayments = hMap["Payments"] ?? hMap["LinkedTxn"] ?? -1;
-  const idxPaidDate = hMap["FullyPaidOnDate"] ?? hMap["Fully Paid On"] ?? hMap["Date Paid"] ?? -1;
-  const idxDueDate = hMap["DueDate"] ?? hMap["Due Date"] ?? -1;
-
-  const isQbTool = /quickbooks/i.test(String(repo.tenantKeyInfo?.accounting_tool || ""));
-  const grouped = Object.create(null);
-  for (const rec of repo.masterBundle?.accountingInvoices || []) {
-    if ((rec.record_kind || "invoice") !== "invoice") continue;
-    const isCreditNoteRow = ["ACCRECCREDIT", "CREDITMEMO"].includes(String(rec.invoice_type || "").trim().toUpperCase());
-    if (isCreditNoteRow) continue;
-
-    const row =
-      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
-        ? rec.raw_row
-        : synthesizeAccountingInvoiceRow(rec, headers);
-    const rawRef = rec.invoice_number ?? row[idxInvNo] ?? "";
-    const formattedRef = formatInvoiceNoByRule_(rawRef, f1Rule, rec.invoice_type || "") || String(rawRef || "").trim();
-    const normKey = normalizeInvoiceRef(formattedRef);
-    if (!normKey) continue;
-
-    const hasCell = (idx) => idx >= 0 && row[idx] !== "" && row[idx] !== undefined && row[idx] !== null;
-    const rateVal = hasCell(idxRate) ? parseMoneyLocal_(row[idxRate]) : Number(rec.currency_rate);
-    const rate = rateVal > 0 ? rateVal : 1;
-    const toHome = (rawV) => round2_(isQbTool ? parseMoneyLocal_(rawV) * rate : parseMoneyLocal_(rawV) / rate);
-    const netAmt = toHome(hasCell(idxNet) ? row[idxNet] : (rec.sub_total ?? rec.subtotal ?? 0));
-    const grossAmt = toHome(hasCell(idxGross) ? row[idxGross] : (rec.total ?? 0));
-    const amtPaid = toHome(hasCell(idxAmtPaid) ? row[idxAmtPaid] : (rec.amount_paid ?? 0));
-    const amtDue =
-      hasCell(idxAmtDue) || rec.amount_due !== undefined
-        ? toHome(hasCell(idxAmtDue) ? row[idxAmtDue] : (rec.amount_due ?? 0))
-        : round2_(grossAmt - amtPaid);
-    const status = String((hasCell(idxStatus) ? row[idxStatus] : rec.status) || "").trim();
-    const statusUpper = status.toUpperCase();
-    if (statusUpper === "VOIDED" || statusUpper === "DELETED") continue;
-    const paymentsRaw = hasCell(idxPayments) ? row[idxPayments] : rec.payments || [];
-    let payments = parsePaymentArrayLocal_(paymentsRaw).map((p) => ({
-      paymentId: String(p?.PaymentID || p?.paymentId || p?.Id || p?.id || "").trim(),
-      date: parsePaymentDate_(p.Date || p.date || p.PaymentDate),
-      amount: toHome(p.Amount || p.amount),
-    })).filter((p) => p.amount > 0.005);
-
-    const paidDate = parsePaymentDate_(hasCell(idxPaidDate) ? row[idxPaidDate] : (rec.fully_paid_date ?? rec.paid_date));
-    const dueDate = parsePaymentDate_(hasCell(idxDueDate) ? row[idxDueDate] : rec.due_date);
-    const hasPartPaidAmounts = amtDue > 0.01 && amtPaid > 0.01 && status.toUpperCase() !== "PAID";
-    if (payments.length === 0 && hasPartPaidAmounts) {
-      payments = [{ paymentId: "", date: paidDate || null, amount: amtPaid }];
-    }
-
-    const isPartPaid = payments.length > 0 && hasPartPaidAmounts;
-    const isPaid = status.toUpperCase() === "PAID" || (amtDue <= 0.01 && amtPaid > 0.01);
-
-    const rawLineItems = rec.line_items ?? [];
-    let parsedLineItems = [];
-    if (Array.isArray(rawLineItems)) {
-      parsedLineItems = rawLineItems;
-    } else if (typeof rawLineItems === "string" && rawLineItems.trim().startsWith("[")) {
-      try {
-        const tmp = JSON.parse(rawLineItems);
-        if (Array.isArray(tmp)) parsedLineItems = tmp;
-      } catch { }
-    }
-    const normalizedLineItems = parsedLineItems
-      .map((li) => ({
-        lineId: String(li?.LineItemID || li?.lineItemId || li?.lineId || li?.Id || li?.id || "").trim(),
-        netHome:
-          li?.amountGbp !== undefined && li?.a === undefined
-            ? round2_(parseMoneyLocal_(li.amountGbp))
-            : toHome(li?.a ?? li?.netAmount ?? li?.LineAmount ?? li?.Amount ?? li?.amount ?? 0),
-      }))
-      .filter((li) => li.lineId);
-
-    if (!grouped[normKey]) {
-      grouped[normKey] = {
-        normKey,
-        formattedRef,
-        isPartPaid,
-        isPaid,
-        netTotal: netAmt,
-        grossTotal: grossAmt,
-        amtPaid,
-        amtDue,
-        payments,
-        paidDate,
-        dueDate,
-        lineItems: normalizedLineItems,
-      };
-    }
-  }
-  return grouped;
-}
-
 function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date() } = {}) {
   const logs = [];
   let updateCount = 0;
@@ -3162,6 +3052,9 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
 
 export function maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef, changeDetails = null) {
   if (!repo || !job || !srcClient || job.customer_name === srcClient) return false;
+  if (repo.matchingLearningBundle?.enabled && evaluateLearnedInvoiceClientMatch(repo.matchingLearningBundle, srcClient, job.customer_name).matched) {
+    return false;
+  }
   const jobInvs = repo.getInvoicesForJob(job.id);
   const distinctInvClients = new Set();
   for (const ji of jobInvs) {
@@ -3772,6 +3665,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
             knownCodesMap,
             consolidatedClientsMap,
             diagnostics: slotDiag,
+            learnedBundle: repo.matchingLearningBundle || null,
           }
         );
         if (!slotRes && (slotDiag.invoiceGuardBlocked || slotDiag.candidateGuardBlocked)) {
@@ -3809,6 +3703,8 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
             invoiceMethod: "Whole",
             scoreClientMatchFn: scoreClientMatch_,
             normalizeTextFn: normalizeClientMatchText_,
+            learnedBundle: repo.matchingLearningBundle || null,
+            learnedLineMinTier: "confirmed",
           });
           const isDraftDoc =
             srcStatus.toLowerCase() === "draft" ||
@@ -3823,7 +3719,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
                 (a.matchedBy === "project_code" || a.matchedBy === "job_name_and_slot")
             );
           const strongAllocations = (splitRec?.splitAllocations || []).filter(
-            (a) => a.matchedBy === "project_code" || a.matchedBy === "job_name_and_slot" || a.matchedBy === "job_name"
+            (a) => a.matchedBy === "project_code" || a.matchedBy === "job_name_and_slot" || a.matchedBy === "job_name" || a.matchedBy === "learned_line_mapping"
           );
           const slotOnlyCount = (splitRec?.splitAllocations || []).filter((a) => a.matchedBy === "slot_amount").length;
           const corroborated =
@@ -3903,6 +3799,8 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
         const allLineIds = nonZeroLines.map((l) => l.lineId).filter(Boolean);
 
         maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef);
+        const _learnedInvVat = repo.matchingLearningBundle?.enabled ? evaluateLearnedPartyVatDefault(repo.matchingLearningBundle, "inv_contact", srcClient) : null;
+        if (_learnedInvVat?.tier === "confirmed" && _learnedInvVat.vatApplicable && !job.vat_applicable) { job.vat_applicable = _learnedInvVat.vatApplicable; }
 
         const placedInv = upsertSlotInvoiceOnJob_(repo, job, rowOffset, slotIdx, (inv) => {
           const wasPlaceholder = !inv.invoice_ref || isPlaceholderInvoice_(inv.invoice_ref);

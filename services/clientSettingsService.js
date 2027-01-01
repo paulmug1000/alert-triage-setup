@@ -59,6 +59,8 @@ import {
   normalizeDepreciationTreatmentConfig,
 } from "../utils/depreciationTreatmentHelpers.js";
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
+import { isSmartMatchingEnabled } from "../utils/matchingLearningEngine.js";
+import { invalidateClientMatchingLearningCache } from "./matchingLearningService.js";
 import {
   refreshNativeChartOfAccounts,
   pullLivePLToSupabaseNative,
@@ -865,6 +867,7 @@ function buildSettingsObjectFromRelational_({
     },
     automation: {
       postMonthEndAlertDays: fmtPostMonthEndAlertDays_(auto.postMonthEndAlertDays),
+      smartMatchingEnabled: isSmartMatchingEnabled(auto),
       frequencies: {
         invoices: String(auto.frequencies?.invoices || "").trim(),
         crm: String(auto.frequencies?.crm || "").trim(),
@@ -1653,6 +1656,7 @@ export async function getClientSettings({
     // 7. AUTOMATION (Admin Only)
     automation: {
       postMonthEndAlertDays: fmtPostMonthEndAlertDays_(legacyAuto.postMonthEndAlertDays),
+      smartMatchingEnabled: isSmartMatchingEnabled(legacyAuto),
       frequencies: {
         invoices: String(dcaY1Y5[1]?.[0] || "").trim(), // Y2
         crm: String(dcaY1Y5[2]?.[0] || "").trim(),      // Y3
@@ -2617,6 +2621,9 @@ async function saveClientSettingsRelational_({
     const a = settings.automation;
     if (a.postMonthEndAlertDays !== undefined) {
       automationConfig.postMonthEndAlertDays = fmtPostMonthEndAlertDays_(a.postMonthEndAlertDays);
+    }
+    if (a.smartMatchingEnabled !== undefined) {
+      automationConfig.smartMatchingEnabled = Boolean(a.smartMatchingEnabled);
     }
     if (a.frequencies) {
       automationConfig.frequencies = {
@@ -4105,8 +4112,10 @@ export async function saveClientSettings({
 
   const hasExpectedPaymentModeUpdate = settings.automation?.invoices?.expectedPaymentDateMode !== undefined;
   const hasApRunConfigUpdate = settings.automation?.expenses?.apPaymentRunConfig !== undefined;
+  const hasSmartMatchingUpdate = settings.automation?.smartMatchingEnabled !== undefined;
   const hasStalePushUpdates =
     settings.automation?.postMonthEndAlertDays !== undefined ||
+    hasSmartMatchingUpdate ||
     settings.automation?.invoices?.stalePushDays !== undefined ||
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     hasExpectedPaymentModeUpdate ||
@@ -4160,6 +4169,9 @@ export async function saveClientSettings({
             const nextAuto = { ...existingAuto };
             if (settings.automation?.postMonthEndAlertDays !== undefined) {
               nextAuto.postMonthEndAlertDays = fmtPostMonthEndAlertDays_(settings.automation.postMonthEndAlertDays);
+            }
+            if (hasSmartMatchingUpdate) {
+              nextAuto.smartMatchingEnabled = Boolean(settings.automation.smartMatchingEnabled);
             }
             if (
               settings.automation?.invoices?.stalePushDays !== undefined ||
@@ -4266,6 +4278,9 @@ export async function saveClientSettings({
               throw new Error(`Failed to persist tenant_key_info settings for ${clientName}: ${tkiUpdErr.message}`);
             }
             invalidateTenantKeyInfoCache(clientName, existingTki?.client_id || null);
+            if (hasSmartMatchingUpdate && existingTki?.client_id) {
+              invalidateClientMatchingLearningCache(existingTki.client_id);
+            }
             if (hasTaxReserveUpdate) {
               invalidateClientRelationalReconCache(clientName);
             }

@@ -1049,6 +1049,7 @@ export function useTriageEngine({
           mode: mode || option.outgoingsData?.mode || undefined,
           ...(extraOptions?.updateJobRevenue ? { updateJobRevenue: true } : {}),
           ...(extraOptions?.keepJobRevenue ? { keepJobRevenue: true } : {}),
+          ...(option?.rememberMapping ? { rememberMapping: true } : {}),
         }),
       });
 
@@ -1473,7 +1474,7 @@ export function useTriageEngine({
     }
   };
 
-  const ignoreAlert = async ({ alsoIgnoreInInbox = false } = {}) => {
+  const ignoreAlert = async ({ alsoIgnoreInInbox = false, rememberIgnoreRule = false } = {}) => {
     const seqAtIgnoreStart = selectClientSeqRef.current;
     const alert = clientAlerts[currentClientAlertIndex];
     try {
@@ -1488,6 +1489,7 @@ export function useTriageEngine({
           alert,
           ignoreReason,
           ...(alsoIgnoreInInbox ? { alsoIgnoreInInbox: true } : {}),
+          ...(rememberIgnoreRule ? { rememberIgnoreRule: true } : {}),
           ...(ignoreReviewAfterDate ? { reviewAfterDate: ignoreReviewAfterDate } : {}),
           sessionId,
         }),

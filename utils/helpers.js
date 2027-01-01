@@ -3500,16 +3500,20 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
     }
     case "uninvoiced_new_job":
       return "Job started over a month ago with no invoices sent";
-    case "uninvoiced_revenue":
+    case "uninvoiced_revenue": {
+      if (m.isOverdueProjectMilestone || alert.isOverdueProjectMilestone) return "Job has an overdue unbilled milestone invoice";
+      if (m.isOpenEndedProject || alert.isOpenEndedProject) return "Open-ended job has uninvoiced revenue remaining";
+      if (m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) { const p = m.periodLabel || alert.periodLabel || ""; return p ? `Completed retainer billing period (${p}) has uninvoiced revenue remaining` : "Completed retainer billing period has uninvoiced revenue remaining"; }
+      if (m.isVariableRetainer || alert.isVariableRetainer) return "Completed retainer month has uninvoiced revenue remaining";
       return "Completed job has uninvoiced revenue remaining";
-    case "unreceived_expenses":
-      if (m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) {
-        const pLbl = m.periodLabel || alert.periodLabel || "";
-        return pLbl
-          ? `Completed retainer billing period (${pLbl}) has unreceived direct cost budget remaining`
-          : "Completed retainer billing period has unreceived direct cost budget remaining";
-      }
+    }
+    case "unreceived_expenses": {
+      if (m.isOverdueProjectMilestone || alert.isOverdueProjectMilestone) return "Job has an overdue expected direct cost";
+      if (m.isOpenEndedProject || alert.isOpenEndedProject) return "Open-ended job has unreceived direct cost budget remaining";
+      if (m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) { const p = m.periodLabel || alert.periodLabel || ""; return p ? `Completed retainer billing period (${p}) has unreceived direct cost budget remaining` : "Completed retainer billing period has unreceived direct cost budget remaining"; }
+      if (m.isVariableRetainer || alert.isVariableRetainer) return "Completed retainer month has unreceived direct cost budget remaining";
       return "Completed job has unreceived direct cost budget remaining";
+    }
     case "stale_unrecon_gap":
       return "Placeholder expense received date is overdue and has not been reconciled";
     case "retroactive_outgoings_update":

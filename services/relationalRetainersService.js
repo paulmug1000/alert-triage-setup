@@ -2719,7 +2719,7 @@ export async function changeRetainerMonthlyAmountDirect({
   if (newSplitSeriesId) {
     await seedBaselineTierForSplitRetainerSeries({
       supabase, sbCtx, seriesId: newSplitSeriesId, sourceSeriesId: job.retainer_series_id || null,
-      tenantKeyInfo: splitTenantKeyInfo, invoiceTimingOffset,
+      tenantKeyInfo: splitTenantKeyInfo, parentJob: insertedNewJob, invoiceTimingOffset,
       effectiveFromYm: parseYmKeyFromDateObj_(newJobStartDate),
       monthlyRevenue: parsedAmount, monthlyDirectCosts: dirCostVal, billingIntervalMonths: intervalMonths,
       productLine: String(parsedNewJob.product_line || ""), userEmail: String(sessionUser?.email || ""),

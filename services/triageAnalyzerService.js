@@ -42,9 +42,9 @@ import { getSessionUser } from "./authService.js";
 import { analyzeExpenseDiscrepancyBranch, analyzeCrmDiscrepancyBranch } from "./triageAnalyzerExpenseAndCrmService.js";
 import { matchesClientName } from "./userPermissions.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
-import { getCompilerJobColToFieldMap } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
-import { colLetterToNum } from "./sheetUtils.js";
 import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
+import { loadClientMatchingLearningBundle } from "./matchingLearningService.js";
+import { evaluateLearnedInvoiceClientMatch, evaluateLearnedPartyVatDefault, evaluateLearnedRecurringIgnore } from "../utils/matchingLearningEngine.js";
 
 function resolvePlacedBaseRowByJobId_(rawJobs, jobsBundle, tabName = "Confirmed") {
   const placedRowByJobId = new Map();
@@ -264,6 +264,7 @@ import {
   evaluateJobVatScope_,
   fuzzyClientMatch_,
   findPipelineInvoiceInfoMatches_,
+  attachSemanticActionsToOptions_,
 } from "./triageShared.js";
 import {
   getNonZeroLineItems_,
@@ -1619,100 +1620,6 @@ function createRelAnalyzerLoader_(alert, sharedData = null) {
   return { getSbCtx, getJobsBundle, getInputsBundle, getJobRows, getJobUuidForRow, getOutgoingsTab, getMasterMeta, getInvAppRows };
 }
 
-/**
- * Attaches typed semantic action specs (`option.semanticAction`) to generated
- * triage options while preserving legacy `cellUpdates` / `recommendedActions`.
- */
-async function attachSemanticActionsToOptions_(options, { defaultTabName = "Confirmed", isJobCosting = false, relLoader = null } = {}) {
-  if (!Array.isArray(options) || options.length === 0) return options;
-  const colToField = getCompilerJobColToFieldMap(Boolean(isJobCosting));
-  const getFieldForCol_ = (colIdx0) =>
-    colToField instanceof Map ? colToField.get(colIdx0) : colToField?.[colIdx0];
-  const invColMap = {
-    41: "amount", 42: "invoice_ref", 43: "send_date", 44: "days_to_pay", 45: "status", 46: "of_which_recharged", 47: "cost_month",
-    48: "amount", 49: "invoice_ref", 50: "send_date", 51: "days_to_pay", 52: "status", 53: "of_which_recharged", 54: "cost_month",
-    55: "amount", 56: "invoice_ref", 57: "send_date", 58: "days_to_pay", 59: "status", 60: "of_which_recharged", 61: "cost_month",
-  };
-  const expColMap = {
-    75: "description", 76: "amount", 77: "vat_applicable", 78: "received_date", 79: "days_to_pay", 80: "status", 81: "external_app_id",
-    82: "description", 83: "amount", 84: "vat_applicable", 85: "received_date", 86: "days_to_pay", 87: "status", 88: "external_app_id",
-    89: "description", 90: "amount", 91: "vat_applicable", 92: "received_date", 93: "days_to_pay", 94: "status", 95: "external_app_id",
-  };
-
-  for (const opt of options) {
-    if (!opt || typeof opt !== "object" || opt.semanticAction) continue;
-    if (opt.matchType === "ignore" || opt.matchType === "info" || opt.matchType === "pipeline_info") continue;
-    const tabName = opt.tabName || defaultTabName;
-    if (opt.isCreateNew || opt.matchType === "create_new") {
-      opt.semanticAction = {
-        kind: "create_job",
-        tabName,
-        newJobData: opt.newJobData || null,
-        cellUpdates: Array.isArray(opt.cellUpdates) ? opt.cellUpdates : [],
-      };
-      continue;
-    }
-    if (opt.outgoingsData) {
-      opt.semanticAction = {
-        kind: opt.isNewVendor ? "create_outgoing_vendor_and_assign" : "assign_outgoing_expense",
-        outgoingItemId: opt.outgoingsData.outgoingItemId || opt.outgoingItemUuid || null,
-        categoryName: opt.outgoingsData.categoryName || opt.newVendorName || opt.jobName || "",
-        periodYm: opt.outgoingsData.expenseMonth || "",
-      };
-      continue;
-    }
-    if (tabName === "Outgoings" && (opt.outgoingItemUuid || opt.vatUpdate || opt.cellUpdates?.length)) {
-      const fields = {};
-      if (opt.vatUpdate?.newValue !== undefined) fields.vatApplicable = opt.vatUpdate.newValue;
-      for (const u of opt.cellUpdates || []) {
-        const m = String(u?.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
-        if (m && m[1] === "B") fields.vatApplicable = u.value;
-      }
-      opt.semanticAction = {
-        kind: "update_outgoing_item",
-        outgoingItemId: opt.outgoingItemUuid || null,
-        vendorName: opt.jobName || "",
-        fields,
-      };
-      continue;
-    }
-    if (Array.isArray(opt.cellUpdates) && opt.cellUpdates.length > 0) {
-      const jobFields = {};
-      const childUpdates = [];
-      for (const u of opt.cellUpdates) {
-        const m = String(u?.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
-        if (!m) continue;
-        const colIdx0 = colLetterToNum(m[1]) - 1;
-        const rowNum = parseInt(m[2], 10);
-        if (invColMap[colIdx0]) {
-          const slotIndex = colIdx0 < 48 ? 0 : colIdx0 < 55 ? 1 : 2;
-          childUpdates.push({ kind: "invoice", field: invColMap[colIdx0], slotIndex, rowNum, value: u.value });
-        } else if (expColMap[colIdx0]) {
-          const slotIndex = colIdx0 < 82 ? 0 : colIdx0 < 89 ? 1 : 2;
-          childUpdates.push({ kind: "expense", field: expColMap[colIdx0], slotIndex, rowNum, value: u.value });
-        } else {
-          const fieldName = getFieldForCol_(colIdx0);
-          if (fieldName) jobFields[fieldName] = u.value;
-        }
-      }
-      const resolvedJobId =
-        opt.jobUuid ||
-        (relLoader && opt.jobRow ? await relLoader.getJobUuidForRow(tabName, opt.jobRow).catch(() => null) : null);
-      if (resolvedJobId && !opt.jobUuid) opt.jobUuid = resolvedJobId;
-      opt.semanticAction = {
-        kind: "update_job_and_child",
-        tabName,
-        jobId: resolvedJobId || null,
-        targetSlotType: opt.targetSlotType || null,
-        targetSlotNum: opt.targetSlotNum || null,
-        jobFields,
-        childUpdates,
-      };
-    }
-  }
-  return options;
-}
-
 export async function handleAnalyzeAlert(req, res, sheets) {
   // Generate matching options for an alert
   const analyzerUser = req?._liveSessionUser || getSessionUser(req);
@@ -1762,6 +1669,14 @@ export async function handleAnalyzeAlert(req, res, sheets) {
 
     const sheets = await getSheetsClient();
     const relLoader = createRelAnalyzerLoader_(alert, sharedData);
+    const sbCtxForLearning = await relLoader.getSbCtx().catch(() => null);
+    const learnedBundle = sbCtxForLearning?.clientId
+      ? await loadClientMatchingLearningBundle(null, { clientId: sbCtxForLearning.clientId }).catch(() => null)
+      : null;
+    const learnedIgnoreRes = learnedBundle?.enabled ? evaluateLearnedRecurringIgnore(learnedBundle, alert) : null;
+    const learnedIgnoreHint = learnedIgnoreRes?.matched
+      ? { reason: learnedIgnoreRes.ignoreReason, positiveCount: learnedIgnoreRes.positiveCount, tier: learnedIgnoreRes.tier }
+      : null;
     const rawAlertAccTool = String(alert?.accountingTool || "").trim();
     const resolveAccountingToolLabel = async () => {
       if (rawAlertAccTool && rawAlertAccTool.toLowerCase() !== "none") return rawAlertAccTool;
@@ -2058,6 +1973,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         alert,
         automationCommanderSheetId,
         fingerprintHash,
+        learnedBundle,
         memoryRow,
         previousIgnoreReason,
         relLoader,
@@ -2073,6 +1989,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         alert,
         automationCommanderSheetId,
         fingerprintHash,
+        learnedBundle,
+        learnedIgnoreHint,
         memoryRow,
         previousIgnoreReason,
         relLoader,
@@ -4070,11 +3988,19 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         fuzzyClientMatch_(effectiveInvClient, job.client) ||
         (invClientWords.length > 0 && invClientWords.some(w => jClientWords.includes(w)))
       );
-      const hasClientMatch = isExactClient || isPartialClient;
+      const learnedClientMatch = (!isExactClient && !isPartialClient && learnedBundle?.enabled)
+        ? evaluateLearnedInvoiceClientMatch(learnedBundle, effectiveInvClient, job.client)
+        : null;
+      const isLearnedClientAlias = Boolean(learnedClientMatch?.matched);
+      const hasClientMatch = isExactClient || isPartialClient || isLearnedClientAlias;
       const isJobNameMatch = invJobWords.length > 0 && invJobWords.some(w => jJobWords.includes(w));
       const hasNameOverlap = hasClientMatch || isJobNameMatch;
 
-      const clientRank = isExactClient ? 3 : (isPartialClient ? 2 : (isJobNameMatch ? 1 : 0));
+      const clientRank = isExactClient
+        ? 3
+        : isLearnedClientAlias
+          ? (learnedClientMatch.tier === "confirmed" ? 2.5 : learnedClientMatch.tier === "high" ? 2.2 : 1.8)
+          : (isPartialClient ? 2 : (isJobNameMatch ? 1 : 0));
       const parentRowArrForHint = activeData[(job.parentRowNum || 1) - 1] || ["", job.jobName || "", job.projectCode || ""];
       const jobHintRes = computeTieredJobHintBonus_(
         triageInvDataForGuards,
@@ -4252,10 +4178,11 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
           optExplanation = `${DocLabel} amount ${fmtGbp(invoiceAmtForMatch)} matches expected ${fmtGbp(targetSlot.amt)}. ${dateNote}.`;
         }
       } else if (signalType === "Signal B") {
-        confidence = dateMatch ? "Medium" : "Low";
+        const promotedLearned = isLearnedClientAlias && (learnedClientMatch.tier === "confirmed" || learnedClientMatch.tier === "high") && (!learnedClientMatch.isUmbrellaCandidate || jobHintBonus > 0);
+        confidence = promotedLearned && dateMatch ? "High" : (dateMatch ? "Medium" : "Low");
         const amtDiffNote = Math.abs(targetSlot.amt) > 0.005 ? `, expected ${fmtGbp(targetSlot.amt)}` : "";
-        optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - client match, ${targetSlot.isManual ? "placeholder" : "blank placeholder"}${amtDiffNote}`;
-        optExplanation = `Client name matches ${docLabel}. Job has ${fmtGbp(job.uninvoicedRevenue)} uninvoiced revenue. Placing in first available entry.`;
+        optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - ${isLearnedClientAlias ? "learned billing contact" : "client match"}, ${targetSlot.isManual ? "placeholder" : "blank placeholder"}${amtDiffNote}`;
+        optExplanation = `${isLearnedClientAlias ? `${learnedClientMatch.reason}. ` : `Client name matches ${docLabel}. `}Job has ${fmtGbp(job.uninvoicedRevenue)} uninvoiced revenue. Placing in first available entry.`;
       } else {
         // Signal C
         confidence = "Low";
@@ -4319,7 +4246,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       }
 
       const tier2InvClient = String(effectiveInvClient || "").trim();
-      if (tier2InvClient && tier2InvClient.toLowerCase() !== String(job.client || "").trim().toLowerCase()) {
+      if (tier2InvClient && tier2InvClient.toLowerCase() !== String(job.client || "").trim().toLowerCase() && !isLearnedClientAlias) {
         const targetClientRows = (job.jobRows || [])
           .filter(jr => jr.isParent || String(jr.row?.[0] || "").trim() !== "")
           .map(jr => jr.sheetRow);
@@ -4522,6 +4449,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         }
       } catch (_) { }
 
+      const learnedVatDefault = learnedBundle?.enabled ? evaluateLearnedPartyVatDefault(learnedBundle, "inv_contact", effectiveInvClient) : null;
       const splitOption = buildTriageSplitInvoiceRecommendation_({
         invoiceRef,
         invoiceClient: effectiveInvClient,
@@ -4535,8 +4463,10 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         invoiceMethod,
         scoreClientMatchFn: scoreClientMatch_,
         normalizeTextFn: normalizeClientMatchText_,
+        learnedBundle,
       });
       if (splitOption) {
+        if (learnedVatDefault?.vatApplicable) (/** @type {any} */ (splitOption)).learnedVatDefault = learnedVatDefault.vatApplicable;
         options = [splitOption, ...options].map((o, idx) => ({ ...o, optionId: idx + 1 }));
       }
     }
@@ -4634,6 +4564,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       pipelineChecked: invPipelineChecked,
       previousIgnoreReason,
       ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
+      ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}),
     });
   } catch (err) {
     console.error("❌ Error generating options:", err);

@@ -211,7 +211,7 @@ const ALLOWED_TENANT_KEY_INFO_FIELDS = [
   "fy_count",
   "extended_fy_meta",
   "expected_payment_date_mode",
-  "ap_payment_run_config",
+  "ap_payment_run_config", "use_direct_contractor_costs", "use_direct_passthrough_costs", "job_costing_pct",
 ];
 
 // Strict parent-before-child topological order so FK constraints always succeed
@@ -1838,7 +1838,7 @@ export async function restoreClientSnapshot({
           }
         }
         let { error: kiErr } = await sb.from("tenant_key_info").upsert([cleanKi], { onConflict: "client_id" });
-        for (const optCol of ["expected_payment_date_mode", "ap_payment_run_config"]) {
+        for (const optCol of ["expected_payment_date_mode", "ap_payment_run_config", "use_direct_contractor_costs", "use_direct_passthrough_costs", "job_costing_pct"]) {
           if (
             kiErr &&
             Object.prototype.hasOwnProperty.call(cleanKi, optCol) &&

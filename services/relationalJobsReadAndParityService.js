@@ -15,6 +15,7 @@ import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
 import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateShiftHelpers.js";
+import { computeParentJobDatesAndMonths_, getLondonTodaySerial_, parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
 
@@ -1629,7 +1630,9 @@ export function parsePortalJobsFromFormattedRows({
     if (deletedSigsSet && deletedSigsSet.has(rowSig)) { i++; continue; }
 
     {
-      const projectRetainer = getValueByHeader(row, ["project / retainer", "proj / ret"]) || "Project";
+      const rawJobTypeCell = getValueByHeader(row, ["project / retainer", "proj / ret"]);
+      const hasExplicitJobType = Boolean(String(rawJobTypeCell || "").trim());
+      const projectRetainer = hasExplicitJobType ? rawJobTypeCell : "Project";
       const isRetainer = projectRetainer.toLowerCase().includes("retainer");
       const rawSplitAe = getValueByHeader(row, ["revunevensplit"]) || (row[30] !== undefined ? String(row[30]) : "");
       const varRetainerMeta = isRetainer ? parseVariableRetainerTag(rawSplitAe) : null;
@@ -1898,8 +1901,13 @@ export function parsePortalJobsFromFormattedRows({
 
       const startDate = formatDateVal(startDateRaw);
       const endDate = formatDateVal(endDateRaw);
-      const rawEqStart = row[146] !== undefined && String(row[146]).trim() !== "" ? row[146] : (getValueByHeader(row, ["start month"]) || startDateRaw);
-      const rawErEnd = row[147] !== undefined && String(row[147]).trim() !== "" ? row[147] : (getValueByHeader(row, ["end month"]) || endDateRaw);
+      let rawEqStart = row[146] !== undefined && String(row[146]).trim() !== "" ? row[146] : (getValueByHeader(row, ["start month"]) || startDateRaw);
+      let rawErEnd = row[147] !== undefined && String(row[147]).trim() !== "" ? row[147] : (getValueByHeader(row, ["end month"]) || endDateRaw);
+      if (!hasExplicitJobType && startDateRaw) {
+        const fbDates = computeParentJobDatesAndMonths_({ jobType: "Project", alSerial: parseDateToExcelSerial(startDateRaw), amSerial: parseDateToExcelSerial(endDateRaw), likelihoodPct: likelihoodNum, copiedToConfirmed: /^(yes|true|1)$/i.test(String(row[107] ?? relJob?.copied_to_confirmed ?? "").trim()), dateRules: effectiveDateRules, isPipeline: jobType === "Pipeline", todaySerial: getLondonTodaySerial_() });
+        if (fbDates.eqSerial !== null) rawEqStart = fbDates.eqSerial;
+        if (fbDates.erSerial !== null) rawErEnd = fbDates.erSerial;
+      }
 
       const addedMeta = extractJobAddedMeta(relJob);
 

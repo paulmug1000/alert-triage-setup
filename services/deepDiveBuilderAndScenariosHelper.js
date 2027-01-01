@@ -108,10 +108,10 @@ export function buildDeepDiveData({
 
     if (count > 1) {
       items = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-        DeepDiveEngine.getJobsForMonth(allJobs, d, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep)
+        DeepDiveEngine.getJobsForMonth(allJobs, d, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep, dualFlags)
       );
     } else {
-      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "confRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep, dualFlags);
     }
 
     const totalJobs = items.reduce((s, i) => s + i.amount, 0);
@@ -160,10 +160,10 @@ export function buildDeepDiveData({
 
     if (count > 1) {
       items = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-        DeepDiveEngine.getJobsForMonth(allJobs, d, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep)
+        DeepDiveEngine.getJobsForMonth(allJobs, d, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep, dualFlags)
       );
     } else {
-      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "pipeRev", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep, dualFlags);
     }
 
     const totalJobs = items.reduce((s, i) => s + i.amount, 0);
@@ -456,7 +456,7 @@ export function buildDeepDiveData({
     if ((isDel || includeBothStaff) && dualFlags.useContr) {
       const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
       const expandContractorDcForDate = (d) => {
-        const rawJobDc = DeepDiveEngine.getJobsForMonth(allJobs, d, "contractorCosts", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+        const rawJobDc = DeepDiveEngine.getJobsForMonth(allJobs, d, "contractorCosts", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep, dualFlags);
         const expanded = [];
         for (const jItem of rawJobDc) {
           const amt = Math.round((jItem.amount || 0) * 100) / 100;
@@ -766,7 +766,8 @@ export function buildDeepDiveData({
         scenariosConfig,
         effectiveSplitEnabled,
         effectiveSpreadMethod,
-        ccySep
+        ccySep,
+        dualFlags
       );
       const expanded = [];
       for (const jItem of rawJobs) {
@@ -825,7 +826,7 @@ export function buildDeepDiveData({
     }
 
     return {
-      title: directCostsMode === "Pass-through" ? "Pass-through costs" : "Direct costs",
+      title: dualFlags.isWave10 ? "Direct pass-through costs" : (isPassThroughMode ? "Pass-through costs" : "Direct costs"),
       period: periodLabel,
       total: resolvePopoverTotal_(cellValue, totalJobs, hasDriftAdj, items.length > 0),
       items,
@@ -1425,7 +1426,7 @@ export function buildDeepDiveData({
     if (includeAllExp && !effectiveIncomeMode && dualFlags.usePt) {
       const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
       const expandPtDcForDate = (d) =>
-        DeepDiveEngine.getJobsForMonth(allJobs, d, dualFlags.isWave10 ? "passthroughCosts" : "dirCosts", false, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep);
+        DeepDiveEngine.getJobsForMonth(allJobs, d, dualFlags.isWave10 ? "passthroughCosts" : "dirCosts", false, isScenarioView, scenariosConfig, effectiveSplitEnabled, effectiveSpreadMethod, ccySep, dualFlags);
       const ptList = count > 1 ? DeepDiveEngine.aggregatePeriods(effectiveDate, count, expandPtDcForDate) : expandPtDcForDate(effectiveDate);
       const ptTotal = Math.round((ptList.reduce((s, x) => s + (x.amount || 0), 0) + calcNbDirectCosts(effectiveDate, monthCount, dualFlags.isWave10 ? "passthrough" : "all")) * 100) / 100;
       if (Math.abs(ptTotal) >= 0.01) items.push({ name: "Pass-through costs", detail: "", amount: ptTotal });

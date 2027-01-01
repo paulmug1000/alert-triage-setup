@@ -482,6 +482,15 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
 
   // ── 6. AUTOMATIONS (ADMIN ONLY) ─────────────────────────────────────────────
   {
+    id: "setting-automation-postMonthEndAlertDays",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Alert timing",
+    label: "Days after end date / month-end before raising unbilled / unreceived alerts",
+    keywords: "post month end job end project milestone alert grace delay days unbilled unreceived",
+    adminOnly: true,
+  },
+  {
     id: "setting-automation-inv-presets",
     section: "automation",
     sectionLabel: "Automations",
@@ -625,7 +634,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     sectionLabel: "Automations",
     group: "Expenses",
     label: "Expense automation preset",
-    keywords: "expense automation preset accounting led supervised costs what happens",
+    keywords: "expense automation preset accounting led supervised costs auto create auto-create unmatched look then create what happens",
     adminOnly: true,
   },
   {
@@ -664,7 +673,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     sectionLabel: "Automations",
     group: "Expenses",
     label: "Expenses: handling method",
-    keywords: "expenses handling method look for slot",
+    keywords: "expenses handling method look for slot look then create auto create",
     cellRef: "DataChgAlert!H111",
     adminOnly: true,
   },

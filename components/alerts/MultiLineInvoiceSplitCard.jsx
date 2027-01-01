@@ -50,6 +50,7 @@ export default function MultiLineInvoiceSplitCard({
   onApplySplit,
   onViewJob,
   onCollapse = null,
+  smartMatchingEnabled = true,
 }) {
   const isReadOnly = Boolean(effectiveUser?.isReadOnly);
   const effectiveDisabled = Boolean(isAccepting || isReadOnly);
@@ -239,6 +240,7 @@ export default function MultiLineInvoiceSplitCard({
   const [exploreState, setExploreState] = useState(null);
   const [placeModalState, setPlaceModalState] = useState(null);
   const [newJobModalState, setNewJobModalState] = useState(null);
+  const [rememberMapping, setRememberMapping] = useState(false);
 
   useEffect(() => {
     setLinesState(initialModel.lines);
@@ -252,6 +254,7 @@ export default function MultiLineInvoiceSplitCard({
     setPipelineJobsCache(null);
     setConfirmedJobsCache(null);
     setConfiguringLineIdx(null);
+    setRememberMapping(false);
   }, [alertKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stagedNewJobsList = useMemo(() => {
@@ -913,6 +916,7 @@ export default function MultiLineInvoiceSplitCard({
       splitAllocations: aggregatedSummary.splitAllocations,
       pipelinePromotions: aggregatedSummary.pipelinePromotions,
       newJobAllocations: aggregatedSummary.newJobAllocations,
+      ...(rememberMapping ? { rememberMapping: true } : {}),
     };
 
     const placedNowIndices = new Set();
@@ -1564,6 +1568,13 @@ export default function MultiLineInvoiceSplitCard({
           {Math.abs(alreadyPlacedTotal) > 0.005 ? ` (${formatSignedGbp(alreadyPlacedTotal, { useCommas: false })} already placed)` : ""}
           {aggregatedSummary.exceedsTotal ? ` (exceeds ${docLabel} total)` : ""}
         </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+        {smartMatchingEnabled !== false && !isReadOnly && (
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer" }}>
+            <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
+            Remember this mapping for future matches
+          </label>
+        )}
         <button
           type="button"
           className="triage-btn no-click-spinner"
@@ -1613,6 +1624,7 @@ export default function MultiLineInvoiceSplitCard({
             buttonLabel
           )}
         </button>
+        </div>
       </div>
 
       {/* Explore Confirmed / Pipeline Jobs + Staged New Jobs Modal */}

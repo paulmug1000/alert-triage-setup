@@ -173,6 +173,11 @@ const SERVER_ONLY_IMPORTS = [
   "directCostsV2SchemaStatus",
   "directCostsV2JobReadWriteHelpers",
   "crmDirectCostsV2Helper",
+  "matchingLearningSchemaStatus",
+  "matchingLearningService",
+  "matchingLearningFeedbackHooks",
+  "pureInvoiceAutomatorHelpers",
+  "pureExpenseMatchingHelpers",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

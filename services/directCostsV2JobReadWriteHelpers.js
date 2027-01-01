@@ -422,6 +422,60 @@ export function stepWave10BillJobBudgetPatch_({
 }
 
 /**
+ * Strips cleared formula keys from `field_formulas`, `semantic_formulas` (incl. `_computed`/`_exact`),
+ * `custom_formulas`, and `raw_scalars` when a supplier bill updates a job budget.
+ */
+export function applyClearedBillBudgetFormulas(job, prevPatch = {}, step = {}) {
+  const cloneObj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? { ...v } : {});
+  const nextFf = cloneObj(prevPatch.field_formulas || job?.field_formulas);
+  const nextSf = cloneObj(prevPatch.semantic_formulas || job?.semantic_formulas);
+  if (nextSf._computed && typeof nextSf._computed === "object" && !Array.isArray(nextSf._computed)) {
+    nextSf._computed = { ...nextSf._computed };
+  }
+  if (nextSf._exact && typeof nextSf._exact === "object" && !Array.isArray(nextSf._exact)) {
+    nextSf._exact = { ...nextSf._exact };
+  }
+  const nextCf = cloneObj(prevPatch.custom_formulas || job?.custom_formulas);
+  const hasRawScalars = Boolean(
+    (prevPatch.raw_scalars && typeof prevPatch.raw_scalars === "object" && !Array.isArray(prevPatch.raw_scalars)) ||
+    (job?.raw_scalars && typeof job.raw_scalars === "object" && !Array.isArray(job.raw_scalars))
+  );
+  const nextRs = hasRawScalars ? cloneObj(prevPatch.raw_scalars || job?.raw_scalars) : null;
+  for (const fk of step.clearFormulaKeys || []) {
+    delete nextFf[fk];
+    delete nextSf[fk];
+    if (nextSf._computed) delete nextSf._computed[fk];
+    if (nextSf._exact) delete nextSf._exact[fk];
+    if (fk === "jc_contractor_costs") {
+      delete nextCf["0:10"];
+      if (nextRs) {
+        if (step.nextContr === null || step.nextContr === undefined) delete nextRs["10"];
+        else nextRs["10"] = step.nextContr;
+      }
+    }
+    if (fk === "jc_external_costs") {
+      delete nextCf["0:16"];
+      if (nextRs) {
+        if (step.nextPt === null || step.nextPt === undefined) delete nextRs["16"];
+        else nextRs["16"] = step.nextPt;
+      }
+    }
+    if (fk === "direct_costs") {
+      delete nextCf["0:33"];
+      if (nextRs) nextRs["33"] = step.nextDc;
+    }
+  }
+  return {
+    ...prevPatch,
+    ...step.patch,
+    field_formulas: nextFf,
+    semantic_formulas: nextSf,
+    custom_formulas: nextCf,
+    ...(nextRs ? { raw_scalars: nextRs } : {}),
+  };
+}
+
+/**
  * Preserves Wave 10 `cost_category` & `field_notes._costCategory` (and `_costCategoryExplicit`)
  * on a mapped expense row during pure-entity job writes.
  */

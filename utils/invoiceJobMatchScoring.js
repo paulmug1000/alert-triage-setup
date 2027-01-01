@@ -15,6 +15,12 @@ import { parseMoney } from "../services/deepDiveHelper.js";
 import { isPlaceholderInvoice, isPlaceholderExpense } from "./helpers.js";
 import { toAssignmentMonthKey } from "./jobItemsHelpers.js";
 import { parseInvoiceDateToYmd, diffDaysBetweenYmd } from "./portalInvoicesHelpers.js";
+import {
+  hydrateLearnedMatchingBundle,
+  evaluateLearnedInvoiceClientMatch,
+  evaluateLearnedExpenseJobMatch,
+  evaluateLearnedSupplierContractorMatch,
+} from "./matchingLearningEngine.js";
 
 const CLIENT_LEGAL_SUFFIX_RE_ =
   /\b(ltd|limited|inc|incorporated|llp|llc|plc|gmbh|sarl|sas|bv|nv|ab|ag|pty|corp|corporation|company|holdings|holding|group|uk|usa|intl|international)\b/g;
@@ -422,8 +428,9 @@ function pickBestMatchingSlot_(candidates, invSendYmd) {
   return best;
 }
 
-export function scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparator = "," } = {}) {
+export function scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparator = ",", learnedBundle = null } = {}) {
   if (!item || !job) return 0;
+  const activeBundle = learnedBundle ? hydrateLearnedMatchingBundle(learnedBundle) : null;
 
   if (itemType === "invoice") {
     const slots = collectJobInvoiceSlots(job, thousandsSeparator);
@@ -444,8 +451,16 @@ export function scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparat
     // Step B: Combined hint text including line items
     const invRaw = buildInvoiceHintText_(item);
 
-    // Step C: Client name match (50 / 35 / 0)
-    const clientMatch = scoreClientNameMatch(item.client, job.client);
+    // Step C: Client name match (50 / 35 / 0) + learned contact→client alias boost
+    let clientMatch = scoreClientNameMatch(item.client, job.client);
+    if (!clientMatch.matched && activeBundle?.enabled) {
+      const learnedClient = evaluateLearnedInvoiceClientMatch(activeBundle, item.client, job.client);
+      if (learnedClient.matched) {
+        const boost =
+          learnedClient.modalPts || (learnedClient.tier === "confirmed" ? 50 : learnedClient.tier === "high" ? 45 : 40);
+        clientMatch = { pts: boost, isExact: false, matched: true };
+      }
+    }
 
     // Step D: Job hint match (22 / 18 / 14 / 0)
     const hintMatch = computeJobHintScore(invRaw, job.jobName || job.displayJobName, job.projectCode);
@@ -771,7 +786,21 @@ export function scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparat
     }
   }
 
-  return Math.min(100, placeholderPts + codePts + jobNamePts + clientPts + amountPts + datePts);
+  let learnedJobPts = 0;
+  if (activeBundle?.enabled) {
+    const learnedExp = evaluateLearnedExpenseJobMatch(
+      activeBundle,
+      { supplierName: supplierText, description: descText, reference: item.reference || "" },
+      job
+    );
+    if (learnedExp.matched) {
+      if (learnedExp.tier === "confirmed") learnedJobPts = Math.max(learnedJobPts, learnedExp.matchedVia === "supplier_phrase" ? 65 : 58);
+      else if (learnedExp.tier === "high") learnedJobPts = Math.max(learnedJobPts, 50);
+      else learnedJobPts = Math.max(learnedJobPts, 38);
+    }
+  }
+
+  return Math.min(100, placeholderPts + codePts + jobNamePts + clientPts + amountPts + datePts + learnedJobPts);
 }
 
 function scoreContractorAgainstHint_(cRaw, sRaw) {
@@ -807,19 +836,39 @@ function scoreContractorAgainstHint_(cRaw, sRaw) {
   return 0;
 }
 
-export function scoreMonthlyContractorMatch(contractorName = "", supplierName = "", extraDescription = "") {
+export function scoreMonthlyContractorMatch(contractorName = "", supplierName = "", extraDescription = "", { learnedBundle = null, outgoingItemUuid = "" } = {}) {
   const primary = scoreContractorAgainstHint_(contractorName, supplierName);
-  if (primary >= 75 || !extraDescription) return primary;
-  const descScore = scoreContractorAgainstHint_(contractorName, extraDescription);
-  return Math.max(primary, descScore >= 75 ? Math.min(78, descScore) : 0);
+  let best = primary;
+  if (best < 75 && extraDescription) {
+    const descScore = scoreContractorAgainstHint_(contractorName, extraDescription);
+    best = Math.max(best, descScore >= 75 ? Math.min(78, descScore) : 0);
+  }
+  if (best < 80 && learnedBundle) {
+    const activeBundle = hydrateLearnedMatchingBundle(learnedBundle);
+    if (activeBundle?.enabled) {
+      const learned = evaluateLearnedSupplierContractorMatch(
+        activeBundle,
+        { supplierName, description: extraDescription },
+        { outgoingItemUuid, name: contractorName }
+      );
+      if (learned.matched) {
+        const lScore = learned.tier === "confirmed" ? 96 : learned.tier === "high" ? 90 : 82;
+        if (lScore > best) best = lScore;
+      }
+    }
+  }
+  return best;
 }
 
-export function findTopMonthlyContractorMatch(monthlyContractors = [], supplierName = "", extraDescription = "") {
+export function findTopMonthlyContractorMatch(monthlyContractors = [], supplierName = "", extraDescription = "", { learnedBundle = null } = {}) {
   let best = null;
   let bestScore = 0;
   for (const c of Array.isArray(monthlyContractors) ? monthlyContractors : []) {
     if (!c || c.isCategoryHeader || c.rowType === "header" || !c.name || !c.outgoingItemUuid) continue;
-    const sc = scoreMonthlyContractorMatch(c.name, supplierName, extraDescription);
+    const sc = scoreMonthlyContractorMatch(c.name, supplierName, extraDescription, {
+      learnedBundle,
+      outgoingItemUuid: c.outgoingItemUuid,
+    });
     if (sc > bestScore) {
       bestScore = sc;
       best = c;
@@ -832,7 +881,7 @@ export function getPotentialMatchBadgeThreshold(topScore) {
   return topScore >= 60 ? Math.max(60, topScore - 12) : 60;
 }
 
-export function findTopOptionAJobMatch(itemType, item, jobsById = {}, { thousandsSeparator = "," } = {}) {
+export function findTopOptionAJobMatch(itemType, item, jobsById = {}, { thousandsSeparator = ",", learnedBundle = null } = {}) {
   const isInvoice = itemType === "invoice";
   const invAmt = Number(item?.netAmount ?? item?.amount) || 0;
   const jobs = Object.values(jobsById || {}).filter((j) => {
@@ -856,7 +905,7 @@ export function findTopOptionAJobMatch(itemType, item, jobsById = {}, { thousand
   let bestName = "";
 
   for (const job of jobs) {
-    const score = scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparator });
+    const score = scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparator, learnedBundle });
     if (score < 60) continue;
 
     let budgetFits = false;

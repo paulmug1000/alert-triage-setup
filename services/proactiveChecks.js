@@ -2122,9 +2122,11 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
   try {
     const data = sharedData?.confirmedDataWide || sharedData?.confirmedData || [];
     if (data.length < 2) return alerts;
-    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date(); today.setHours(0, 0, 0, 0);
     const oneMonthAgo = new Date(today);
     oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
+    const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
+    const postEndGraceMs = graceDays * 24 * 60 * 60 * 1000;
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const fmtDate = (d) => `${d.getDate()}-${months[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
 
@@ -2152,8 +2154,7 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
         continue;
       }
       const endDate = endVal ? parseConfirmedDate_(endVal) : null;
-      const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
-      const isCompletedPastGrace = !isRetainer && endDate && (today.getTime() - endDate.getTime()) > TWO_WEEKS_MS;
+      const isCompletedPastGrace = !isRetainer && endDate && (today.getTime() - endDate.getTime()) > postEndGraceMs;
       if (isCompletedPastGrace) {
         r += collectJobRows_(data, r).length;
         continue;
@@ -2230,7 +2231,6 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date(); today.setHours(0, 0, 0, 0);
     const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
     const postMonthEndMs = graceDays * 24 * 60 * 60 * 1000;
-    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
     const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
     const cnAllocIndex = buildCreditNoteAllocationIndex_(sharedData);
@@ -2490,8 +2490,9 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
       const uninvoicedRecharged = Math.max(0, r2(rechargedAmt - totalRealRecharged));
 
       let triggerKind = "";
+      let earliestOverdueMilestoneDate = null;
       const displayEndDate = endDateFinite ? fmtDate(endDate) : "No end date";
-      if (endDateFinite && (today.getTime() - endDate.getTime()) > TWO_WEEKS_MS) {
+      if (endDateFinite && (today.getTime() - endDate.getTime()) > postMonthEndMs) {
         triggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) { r += jobRows.length; continue; }
@@ -2521,8 +2522,11 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
             if (!isExplicitDraft && !isExplicitManual) continue;
             const sd = parseConfirmedDate_(jRow[s.send]);
             const amt = parseMoney_(jRow[s.amt]);
-            if (sd && (today.getTime() - sd.getTime()) > TWO_WEEKS_MS && amt > 0.005) {
+            if (sd && (today.getTime() - sd.getTime()) > postMonthEndMs && amt > 0.005) {
               overdueMilestoneAmt = r2(overdueMilestoneAmt + amt);
+              if (!earliestOverdueMilestoneDate || sd < earliestOverdueMilestoneDate) {
+                earliestOverdueMilestoneDate = sd;
+              }
             }
           }
         }
@@ -2534,6 +2538,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
       }
 
       if (uninvoiced > TOLERANCE) {
+        const overdueMilestoneDateStr = earliestOverdueMilestoneDate ? fmtDate(earliestOverdueMilestoneDate) : "";
         const draftNote = draftCount > 0 ? ` Note: ${draftCount} invoice(s) totalling £${draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.` : "";
         const billableBreakdown = rechargedAmt > 0 ? `billable = £${billableAmt.toFixed(2)} (£${revenueAmt.toFixed(2)} fee + £${rechargedAmt.toFixed(2)} recharged)` : `revenue = £${revenueAmt.toFixed(2)}`;
         const heading = triggerKind === "open_ended"
@@ -2544,7 +2549,9 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
         const statusPhrase = triggerKind === "open_ended"
           ? "open-ended job has had no invoicing activity for over 60 days"
           : triggerKind === "overdue_milestone"
-            ? `milestone invoice date is over 14 days overdue (job ends ${displayEndDate})`
+            ? graceDays === 0
+              ? `milestone invoice date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is overdue (job ends ${displayEndDate})`
+              : `milestone invoice date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is over ${graceDays} ${graceDays === 1 ? "day" : "days"} overdue (job ends ${displayEndDate})`
             : `job ended ${displayEndDate}`;
         alerts.push({
           alertType: "uninvoiced_revenue",
@@ -2557,6 +2564,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
           recognisedRevenue: revenueAmt.toFixed(2),
           ...(triggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
           ...(triggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+          ...(triggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
           heading,
           detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: ${statusPhrase}, ${billableBreakdown}, real sent/paid invoiced (excl. placeholders and drafts) = £${totalRealInvoiced.toFixed(2)} - £${uninvoiced.toFixed(2)} uninvoiced.${draftNote}`,
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
@@ -2574,6 +2582,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
             recognisedRevenue: revenueAmt.toFixed(2),
             ...(triggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
             ...(triggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+            ...(triggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
             revenue: billableAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: rechargedAmt.toFixed(2), billableBudget: billableAmt.toFixed(2),
             totalInvoiced: String(totalRealInvoiced.toFixed(2)), feeInvoiced: String(totalRealFee.toFixed(2)), rechargedInvoiced: String(totalRealRecharged.toFixed(2)),
             uninvoicedFee: String(uninvoicedFee.toFixed(2)), uninvoicedRecharged: String(uninvoicedRecharged.toFixed(2)),
@@ -3322,8 +3331,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
     if (data.length < 2) return alerts;
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date(); today.setHours(0, 0, 0, 0);
     const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
-    const FIVE_DAYS_MS = graceDays * 24 * 60 * 60 * 1000;
-    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+    const postEndGraceMs = graceDays * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
     const TOLERANCE = 1.00;
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -3358,7 +3366,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
         const stableKey = buildStableJobKey_(jobClient, jobName, projectCode, startVal, endVal);
 
         if (childRows.length === 0) {
-          if (jobEndFinite && (today.getTime() - jobEndDate.getTime()) > FIVE_DAYS_MS) {
+          if (jobEndFinite && (today.getTime() - jobEndDate.getTime()) > postEndGraceMs) {
             let totalRealReceived = 0, placeholderCount = 0, placeholderTotal = 0;
             for (let s = 0; s < expSlots.length; s++) {
               const amtRaw = row[expSlots[s].amt];
@@ -3408,7 +3416,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
             const monthEndDate = new Date(endYr, endMo0 + 1, 0);
             monthEndDate.setHours(0, 0, 0, 0);
             const periodEndDate = (ci === childRows.length - 1 && jobEndFinite && jobEndDate > monthEndDate) ? jobEndDate : monthEndDate;
-            if ((today.getTime() - periodEndDate.getTime()) <= FIVE_DAYS_MS) continue;
+            if ((today.getTime() - periodEndDate.getTime()) <= postEndGraceMs) continue;
 
             const periodYm = `${startYr}-${String(startMo0 + 1).padStart(2, "0")}`;
             const periodLabel = mult > 1 ? `${months[startMo0]} ${startYr}–${months[endMo0]} ${endYr}` : `${months[startMo0]} ${startYr}`;
@@ -3464,11 +3472,12 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
       const startDate = parseConfirmedDate_(startVal);
 
       let expTriggerKind = "";
+      let earliestOverdueMilestoneDate = null;
       const displayEndDate = endDateFinite ? fmtDate(endDate) : "No end date";
       if (isVarRet) {
-        if (!endDateFinite || (today.getTime() - endDate.getTime()) <= FIVE_DAYS_MS) { r += jobRows.length; continue; }
+        if (!endDateFinite || (today.getTime() - endDate.getTime()) <= postEndGraceMs) { r += jobRows.length; continue; }
         expTriggerKind = "var_retainer";
-      } else if (endDateFinite && (today.getTime() - endDate.getTime()) > TWO_WEEKS_MS) {
+      } else if (endDateFinite && (today.getTime() - endDate.getTime()) > postEndGraceMs) {
         expTriggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) { r += jobRows.length; continue; }
@@ -3500,7 +3509,12 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
             if (!idStr && !descStr && !stStr) continue;
             if (!isPlaceholderExpense(idStr, descStr, stStr) && !isDraftExpense(idStr, stStr)) continue;
             const rd = parseConfirmedDate_(jRow[expSlots[s].rec]);
-            if (rd && (today.getTime() - rd.getTime()) > TWO_WEEKS_MS) overdueMilestoneAmt += amtNum;
+            if (rd && (today.getTime() - rd.getTime()) > postEndGraceMs) {
+              overdueMilestoneAmt += amtNum;
+              if (!earliestOverdueMilestoneDate || rd < earliestOverdueMilestoneDate) {
+                earliestOverdueMilestoneDate = rd;
+              }
+            }
           }
         }
         if (overdueMilestoneAmt > TOLERANCE) {
@@ -3528,6 +3542,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
 
       const unreceived = Math.round((directCostsAmt - totalRealReceived) * 100) / 100;
       if (unreceived > TOLERANCE) {
+        const overdueMilestoneDateStr = earliestOverdueMilestoneDate ? fmtDate(earliestOverdueMilestoneDate) : "";
         const placeholderNote = placeholderCount > 0 ? ` Note: ${placeholderCount} expense(s) totalling £${placeholderTotal.toFixed(2)} are placeholders - these are not counted as received.` : "";
         const stableKey = buildStableJobKey_(jobClient, jobName, projectCode, startVal, endVal);
         const heading = expTriggerKind === "var_retainer"
@@ -3542,7 +3557,9 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
           : expTriggerKind === "open_ended"
             ? "open-ended job has had no direct cost activity for over 60 days"
             : expTriggerKind === "overdue_milestone"
-              ? `expected direct cost date is over 14 days overdue (job ends ${displayEndDate})`
+              ? graceDays === 0
+                ? `expected direct cost date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is overdue (job ends ${displayEndDate})`
+                : `expected direct cost date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is over ${graceDays} ${graceDays === 1 ? "day" : "days"} overdue (job ends ${displayEndDate})`
               : `job ended ${displayEndDate}`;
         alerts.push({
           alertType: "unreceived_expenses",
@@ -3556,6 +3573,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
           ...(isVarRet ? { isVariableRetainer: true } : {}),
           ...(expTriggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
           ...(expTriggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+          ...(expTriggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
           heading,
           detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: ${statusPhrase}, direct cost budget = £${directCostsAmt.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: directCostsAmt.toFixed(2), endDate: displayEndDate, unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)),
@@ -3568,6 +3586,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
             ...(isVarRet ? { isVariableRetainer: true } : {}),
             ...(expTriggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
             ...(expTriggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+            ...(expTriggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
             directCosts: directCostsAmt.toFixed(2), endDate: displayEndDate, unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: stableKey
           },
         });

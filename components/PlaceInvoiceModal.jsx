@@ -56,6 +56,8 @@ export default function PlaceInvoiceModal({
   currencySymbol = "£",
   thousandsSeparator = ",",
   zIndex = 10065,
+  smartMatchingEnabled = true,
+  initialRememberMapping = false,
 }) {
   const locale = thousandsSeparator === "." ? "de-DE" : "en-GB";
   const parseMoneyLocal = (v) => parseMoney(v, thousandsSeparator);
@@ -311,6 +313,11 @@ export default function PlaceInvoiceModal({
       updateJobName: Boolean(updJob),
       newJobName: String(jobNm || ""),
     });
+
+  const [rememberMapping, setRememberMapping] = useState(Boolean(initialRememberMapping));
+  useEffect(() => {
+    if (isOpen) setRememberMapping(Boolean(initialRememberMapping));
+  }, [isOpen, initialRememberMapping]);
 
   const invoiceInitKey = useMemo(
     () => invoiceList.map((inv, idx) => `${inv?.invoiceNo || ""}:${inv?.amount || ""}:${idx}`).join("|"),
@@ -793,6 +800,7 @@ export default function PlaceInvoiceModal({
             crmOverrideNote: String(crmOverrideNote || "").trim(),
           }
         : {}),
+      rememberMapping: Boolean(rememberMapping),
     });
   };
 
@@ -1792,7 +1800,14 @@ export default function PlaceInvoiceModal({
         </div>
 
         {/* Footer actions */}
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", padding: mobileViewport ? "12px 16px" : "14px 24px 20px", borderTop: "1px solid #f1f5f9", background: "#fff", flexShrink: 0 }}>
+        <div style={{ display: "flex", justifyContent: !stageOnly && smartMatchingEnabled !== false ? "space-between" : "flex-end", alignItems: "center", flexWrap: "wrap", gap: "10px", padding: mobileViewport ? "12px 16px" : "14px 24px 20px", borderTop: "1px solid #f1f5f9", background: "#fff", flexShrink: 0 }}>
+          {!stageOnly && smartMatchingEnabled !== false && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer" }}>
+              <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
+              Remember this mapping for future matches
+            </label>
+          )}
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginLeft: "auto" }}>
           <button
             type="button"
             onClick={onClose}
@@ -1857,6 +1872,7 @@ export default function PlaceInvoiceModal({
               "Confirm and place"
             )}
           </button>
+          </div>
         </div>
       </div>
     </div>

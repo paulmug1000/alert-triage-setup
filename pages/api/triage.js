@@ -56,6 +56,7 @@ import {
   batchAssignOrUnassignJobItems,
   moveAccountingItemToJob,
 } from "../../services/accountingCatalogService";
+import { recordManualTriageSlotFeedback } from "../../services/matchingLearningFeedbackHooks";
 import {
   handleGetRetainerJobs, handleRenameRetainerJob, handleChangeRetainerStartDate, handleChangeRetainerEndDate,
   handleChangeRetainerMonthlyAmount, handleChangeRetainerSendDates, handleCreateRetainerJob, handleTidyUpRetainers,
@@ -1238,13 +1239,12 @@ export default async function handler(req, res) {
       return await handleUpdateJobField(req, res, sheets);
     } else if (action === "update_job_fields") {
       return await handleUpdateJobFields(req, res, sheets);
-    } else if (action === "assign_expense_to_job") {
-      return await handleAssignExpenseToJob(req, res, sheets);
-    } else if (action === "update_expense_slot") {
-      return await handleUpdateExpenseSlot(req, res, sheets);
-    } else if (action === "assign_invoice_to_job") {
-      return await handleAssignInvoiceToJob(req, res, sheets);
-    } else if (action === "update_invoice_slot") {
+    } else if (action === "assign_expense_to_job" || action === "update_expense_slot" || action === "assign_invoice_to_job" || action === "update_invoice_slot") {
+      const _origJ = res.json.bind(res);
+      res.json = (p) => { if (p?.success) { try { waitUntil(recordManualTriageSlotFeedback({ action, body: req.body, userEmail: sessionUser?.email || "" })); } catch (_) {} } return _origJ(p); };
+      if (action === "assign_expense_to_job") return await handleAssignExpenseToJob(req, res, sheets);
+      if (action === "update_expense_slot") return await handleUpdateExpenseSlot(req, res, sheets);
+      if (action === "assign_invoice_to_job") return await handleAssignInvoiceToJob(req, res, sheets);
       return await handleUpdateInvoiceSlot(req, res, sheets);
     } else if (action === "move_invoice_to_job") {
       return await handleMoveInvoiceToJob(req, res, sheets);
@@ -1348,6 +1348,7 @@ export default async function handler(req, res) {
             automationCommanderSheetId,
             sessionId: b.sessionId || null,
             isSysAdmin,
+            rememberMapping: Boolean(b.rememberMapping),
           });
           return res.status(200).json(result);
         }
@@ -1383,6 +1384,7 @@ export default async function handler(req, res) {
           automationCommanderSheetId,
           sessionId: b.sessionId || null,
           isSysAdmin,
+          rememberMapping: Boolean(b.rememberMapping),
         });
         return res.status(200).json(result);
       } catch (err) {
@@ -1590,6 +1592,8 @@ export default async function handler(req, res) {
       return await handleConvertJobToVariableRetainer(req, res, sheets);
 
     } else if (action === "update_outgoing_note") {
+      const _origJn = res.json.bind(res);
+      res.json = (p) => { if (p?.success) { try { waitUntil(recordManualTriageSlotFeedback({ action, body: req.body, userEmail: sessionUser?.email || "" })); } catch (_) {} } return _origJn(p); };
       return await handleUpdateOutgoingNote(req, res, sheets);
     } else if (action === "update_outgoing_notes_batch") {
       return await handleUpdateOutgoingNotesBatch(req, res, sheets);

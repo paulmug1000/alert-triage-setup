@@ -46,6 +46,8 @@ import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { preloadClientRelationalMasterBundle, synthesizeAccountingInvoiceRow } from "./relationalMasterService.js";
 import { evaluateRelationalDomainPayload } from "./relationalComparisonEngine.js";
 import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadClientMatchingLearningBundle } from "./matchingLearningService.js";
+import { isSmartMatchingEnabled, serializeLearnedMatchingBundleForClient } from "../utils/matchingLearningEngine.js";
 import { extractExpenseCostCategoryForRead, extractWave10JobModalFieldsFromRelJob } from "./directCostsV2JobReadWriteHelpers.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { extractJobBookingsMeta } from "../utils/bookingAdjustmentsEngine.js";
@@ -2528,10 +2530,12 @@ export async function loadAccountingCatalogDirect({
   if (!sbCtx?.clientId) throw new Error("Missing resolved Supabase client context.");
   const cleanLookback = ALLOWED_LOOKBACK_MONTHS.has(Number(lookbackMonths)) ? Number(lookbackMonths) : 3;
 
-  const [relBundle, tki] = await Promise.all([
+  const [relBundle, tki, lmRes] = await Promise.all([
     preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }),
     loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+    loadClientMatchingLearningBundle(null, { clientId: sbCtx.clientId }).catch(() => null),
   ]);
+  const learnedBundle = isSmartMatchingEnabled(tki) ? lmRes : null;
 
   const accountingTool =
     normalizeStr_(tki?.accounting_tool) ||
@@ -2902,7 +2906,7 @@ export async function loadAccountingCatalogDirect({
         continue;
       }
       if (item.dateTs && item.dateTs < cutoffMs) continue;
-      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, scoringTargetJob, "invoice");
+      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, scoringTargetJob, "invoice", { learnedBundle });
       if (otherPlacements.length > 0) {
         const groupedOthers = groupOtherPlacementsByJob(otherPlacements, parseMoneySimple_);
         for (const og of groupedOthers) {
@@ -3248,7 +3252,7 @@ export async function loadAccountingCatalogDirect({
         continue;
       }
       if (item.dateTs && item.dateTs < cutoffMs) continue;
-      const { score, isLikelyMatch } = scoreAccountingItemMatch(item, resolvedTargetJob, "directCost");
+      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, resolvedTargetJob, "directCost", { learnedBundle });
       if (otherJobPlacements.length > 0) {
         const groupedOthers = groupOtherPlacementsByJob(otherJobPlacements, parseMoneySimple_);
         for (const og of groupedOthers) {
@@ -3259,6 +3263,7 @@ export async function loadAccountingCatalogDirect({
             amountOnJob: og.amountOnJob || item.amount,
             matchScore: score,
             isLikelyMatch,
+            ...(matchReason ? { matchReason } : {}),
             sourceType: "job",
             trancheCount: og.placements.length,
             isPartPaidSplit: og.placements.length > 1,
@@ -3388,6 +3393,8 @@ export async function loadAccountingCatalogDirect({
     unassigned,
     assignedToCurrentJob,
     assignedToOtherJobs,
+    smartMatchingEnabled: isSmartMatchingEnabled(tki),
+    learnedMatchingBundle: serializeLearnedMatchingBundleForClient(learnedBundle),
   };
 }
 

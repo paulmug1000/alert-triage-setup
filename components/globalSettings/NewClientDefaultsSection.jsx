@@ -648,9 +648,9 @@ export default function NewClientDefaultsSection({
             {renderNumberField(
               "main.jobCostingPct",
               "Job costing %",
-              Math.round((Number(pMain.jobCostingPct) || 0) * 10000) / 100,
-              (n) => updateMainField("jobCostingPct", Math.max(0, Math.min(100, n)) / 100),
-              { min: 0, max: 100, step: 0.01, helperText: "0% disables automatic contractor cost calculation." }
+              Math.round((Number(pMain.jobCostingPct) || 0) * 1e8) / 1e6,
+              (n) => updateMainField("jobCostingPct", Math.round((Math.max(0, Math.min(1000, n)) / 100) * 1e8) / 1e8),
+              { min: 0, max: 1000, step: "any", helperText: "0% disables automatic contractor cost calculation (0%–1000%)." }
             )}
             {renderSelect(
               "Recharged expenses delivery %",

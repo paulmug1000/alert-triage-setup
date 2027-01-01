@@ -17,7 +17,7 @@ import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import { projectRelationalTabsForBridge, compareBridgeProjectedEditableCells } from "./sheetBridge/sheetBridgeProjector.js";
 import { commitInboundBridgeMergesDirect } from "./sheetBridge/sheetBridgeInboundCommitter.js";
 import { buildOutboundSlotFormattingRequests, buildJobRowGroupSyncRequests, buildCanonicalInsertedRowFormulaRequests_, extractCanonicalJobTabFormulaTemplates_ } from "./sheetBridge/sheetBridgeFormattingSync.js";
-import { JOB_TAB_TO_CALC_TAB, findLastPopulatedRow0, isFixedPoolJobTab, normalizeJobTabStructuralOpForPool } from "./sheetBridge/sheetBridgeStructuralRowPool.js";
+import { JOB_TAB_TO_CALC_TAB, buildFixedPoolTailExpansionRequests, findLastPopulatedRow0, isFixedPoolJobTab, normalizeJobTabStructuralOpForPool } from "./sheetBridge/sheetBridgeStructuralRowPool.js";
 import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, BRIDGE_SPREADSHEET_ERROR_RE, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, acquireRedisBridgeIoLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeLockHeldInContext, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, releaseRedisBridgeIoLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_, withClientSheetBridgeLock } from "./clientSheetBridgeService.js";
 
 if (typeof window !== "undefined") {
@@ -1703,21 +1703,23 @@ export async function checkAndSyncClientSheetBridge(
           const postRows = effectiveRowCountByTab[tName] || Math.max(1, Number(props.rowCount || 0));
           const reqMaxRow = maxTargetRowByTab[tName] || 0;
           if (reqMaxRow > postRows) {
-            const added = reqMaxRow + 15 - postRows;
-            const insAt = isFixedPoolJobTab(tName) ? Math.max(1, postRows - 1) : postRows;
-            postShiftExpandBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: props.sheetId, dimension: "ROWS", startIndex: insAt, endIndex: insAt + added }, inheritFromBefore: true } });
-            const calcProps = isFixedPoolJobTab(tName) ? sheetBundle?.sheetPropsByTitle?.[JOB_TAB_TO_CALC_TAB[tName]] : null;
-            if (calcProps && (effectiveRowCountByTab[JOB_TAB_TO_CALC_TAB[tName]] || calcProps.rowCount || 0) < reqMaxRow + 35) {
-              const cRows = Math.max(1, effectiveRowCountByTab[JOB_TAB_TO_CALC_TAB[tName]] || calcProps.rowCount || 0);
-              postShiftExpandBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: calcProps.sheetId, dimension: "ROWS", startIndex: Math.max(1, cRows - 1), endIndex: Math.max(1, cRows - 1) + (reqMaxRow + 35 - cRows) }, inheritFromBefore: true } });
-              effectiveRowCountByTab[JOB_TAB_TO_CALC_TAB[tName]] = reqMaxRow + 35;
+            const targetRows = reqMaxRow + 15;
+            if (isFixedPoolJobTab(tName)) {
+              const calcTabName = JOB_TAB_TO_CALC_TAB[tName];
+              const calcProps = sheetBundle?.sheetPropsByTitle?.[calcTabName] || null;
+              const lastPop0 = findLastPopulatedRow0(sheetBundle?.resultByTab?.[tName]?.values || []);
+              const exp = buildFixedPoolTailExpansionRequests({ realGid: props.sheetId, curRows: postRows, neededRows: targetRows, calcTabMeta: calcProps ? { sheetId: calcProps.sheetId, rowCount: effectiveRowCountByTab[calcTabName] || calcProps.rowCount || 0 } : null, isLastRowOccupied: lastPop0 >= postRows - 1, calcMaxColCount: Math.max(280, Number(calcProps?.columnCount) || 280) });
+              postShiftExpandBatch.push(...exp.requests);
+              if (calcProps && exp.nextCalcRowCount !== null) effectiveRowCountByTab[calcTabName] = exp.nextCalcRowCount;
+              if ((tName === "Confirmed" || tName === "Pipeline") && exp.formulaSeedRange) {
+                const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
+                const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
+                postShiftExpandBatch.push(...buildCanonicalInsertedRowFormulaRequests_({ tabName: tName, sheetId: props.sheetId, startIndex: exp.formulaSeedRange.startIndex, endIndex: exp.formulaSeedRange.endIndex, isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), commissionsEnabled: bridgeCommissionsEnabled, canonicalBwTemplate: tmpl.canonicalBwTemplate, canonicalDcTemplate: tmpl.canonicalDcTemplate }));
+              }
+            } else {
+              postShiftExpandBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: props.sheetId, dimension: "ROWS", startIndex: postRows, endIndex: targetRows }, inheritFromBefore: true } });
             }
-            if (tName === "Confirmed" || tName === "Pipeline") {
-              const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
-              const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
-              postShiftExpandBatch.push(...buildCanonicalInsertedRowFormulaRequests_({ tabName: tName, sheetId: props.sheetId, startIndex: insAt, endIndex: insAt + added, isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), commissionsEnabled: bridgeCommissionsEnabled, canonicalBwTemplate: tmpl.canonicalBwTemplate, canonicalDcTemplate: tmpl.canonicalDcTemplate }));
-            }
-            effectiveRowCountByTab[tName] = reqMaxRow + 15;
+            effectiveRowCountByTab[tName] = targetRows;
           }
           const curCols = Math.max(1, Number(props.columnCount || 0));
           const reqMaxCol = maxTargetColByTab[tName] || 0;
@@ -2954,18 +2956,19 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
       if (PROTOTYPE_KEYS.has(tName)) continue;
       const reqMaxRow = maxTargetRowByTab[tName] || 0;
       if (props && reqMaxRow > props.rowCount) {
-        const added = reqMaxRow + 15 - props.rowCount;
-        const insAt = isFixedPoolJobTab(tName) ? Math.max(1, props.rowCount - 1) : props.rowCount;
-        structuralBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: props.sheetId, dimension: "ROWS", startIndex: insAt, endIndex: insAt + added }, inheritFromBefore: true } });
-        const calcProps = isFixedPoolJobTab(tName) ? sheetBundle?.sheetPropsByTitle?.[JOB_TAB_TO_CALC_TAB[tName]] : null;
-        if (calcProps && (calcProps.rowCount || 0) < reqMaxRow + 35) {
-          const cRows = Math.max(1, Number(calcProps.rowCount || 0));
-          structuralBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: calcProps.sheetId, dimension: "ROWS", startIndex: Math.max(1, cRows - 1), endIndex: Math.max(1, cRows - 1) + (reqMaxRow + 35 - cRows) }, inheritFromBefore: true } });
-        }
-        if (tName === "Confirmed" || tName === "Pipeline") {
-          const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
-          const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
-          structuralBatch.push(...buildCanonicalInsertedRowFormulaRequests_({ tabName: tName, sheetId: props.sheetId, startIndex: insAt, endIndex: insAt + added, isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), commissionsEnabled: pushCommissionsEnabled, canonicalBwTemplate: tmpl.canonicalBwTemplate, canonicalDcTemplate: tmpl.canonicalDcTemplate }));
+        const targetRows = reqMaxRow + 15;
+        if (isFixedPoolJobTab(tName)) {
+          const calcProps = sheetBundle?.sheetPropsByTitle?.[JOB_TAB_TO_CALC_TAB[tName]] || null;
+          const lastPop0 = findLastPopulatedRow0(sheetBundle?.resultByTab?.[tName]?.values || []);
+          const exp = buildFixedPoolTailExpansionRequests({ realGid: props.sheetId, curRows: props.rowCount, neededRows: targetRows, calcTabMeta: calcProps ? { sheetId: calcProps.sheetId, rowCount: calcProps.rowCount || 0 } : null, isLastRowOccupied: lastPop0 >= props.rowCount - 1, calcMaxColCount: Math.max(280, Number(calcProps?.columnCount) || 280) });
+          structuralBatch.push(...exp.requests);
+          if ((tName === "Confirmed" || tName === "Pipeline") && exp.formulaSeedRange) {
+            const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
+            const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
+            structuralBatch.push(...buildCanonicalInsertedRowFormulaRequests_({ tabName: tName, sheetId: props.sheetId, startIndex: exp.formulaSeedRange.startIndex, endIndex: exp.formulaSeedRange.endIndex, isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), isWave10DirectCosts: isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []), commissionsEnabled: pushCommissionsEnabled, canonicalBwTemplate: tmpl.canonicalBwTemplate, canonicalDcTemplate: tmpl.canonicalDcTemplate }));
+          }
+        } else {
+          structuralBatch.push({ insertDimension: { /* tail-capacity-append-only */ range: { sheetId: props.sheetId, dimension: "ROWS", startIndex: props.rowCount, endIndex: targetRows }, inheritFromBefore: true } });
         }
       }
       const reqMaxCol = maxTargetColByTab[tName] || 0;

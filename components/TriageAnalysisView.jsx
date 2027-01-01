@@ -28,6 +28,8 @@ import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import { AlertActionStatusBadge, getAlertExitCardStyle } from "./alerts/AnimatedAlertExitWrapper";
 import MultiLineInvoiceSplitCard from "./alerts/MultiLineInvoiceSplitCard";
 import UnmappedCrmValueMappingCard from "./alerts/UnmappedCrmValueMappingCard";
+import TriageIgnoreAlertModal from "./alerts/TriageIgnoreAlertModal";
+import LearnedMappingsDrawer from "./matching/LearnedMappingsDrawer";
 import { formatCrmAlertDisplayTitle, renderHighlightedFieldDiffPair } from "./triage/TriageFieldDiff";
 import { toast } from "../utils/toastManager";
 import {
@@ -118,6 +120,10 @@ export default function TriageAnalysisView({
   const [viewingInvoiceDetails, setViewingInvoiceDetails] = useState(null);
   const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
   const [isSavingPlacement, setIsSavingPlacement] = useState(false);
+  const [rememberIgnoreRule, setRememberIgnoreRule] = useState(false);
+  const [rememberMapping, setRememberMapping] = useState(false);
+  const [showLearnedDrawer, setShowLearnedDrawer] = useState(false);
+  const canManageLearnedMappings = Boolean(!isReadOnly && (effectiveUser?.isAdmin || effectiveUser?.role === "Admin" || effectiveUser?.role === "ClientManager" || effectiveUser?.role === "Client Manager"));
   const [outgoingsOptionPrompt, setOutgoingsOptionPrompt] = useState(null);
   const [revenueMatchPromptModal, setRevenueMatchPromptModal] = useState(null);
   const hasAnyInlineModalOpen = Boolean(
@@ -142,19 +148,6 @@ export default function TriageAnalysisView({
       setActiveOptionIdx(null);
     }
   }, [isAccepting, isCheckingCell, outgoingsOptionPrompt, revenueMatchPromptModal, currentClientAlertIndex]);
-
-  useModalEscape(
-    Boolean(showIgnoreModal),
-    () => {
-      setShowIgnoreModal(false);
-      setIgnoreReason("");
-      setIgnoreReviewAfterDate("");
-    },
-    {
-      isSaving: Boolean(isIgnoring),
-      hasUnsavedChanges: Boolean(String(ignoreReason || "").trim() || ignoreReviewAfterDate),
-    }
-  );
 
   useModalEscape(Boolean(outgoingsOptionPrompt), () => setOutgoingsOptionPrompt(null), {
     isSaving: Boolean(isAccepting),
@@ -291,6 +284,7 @@ export default function TriageAnalysisView({
       setAlsoIgnoreInInbox(Boolean(isCurrentAlertMissingInboxItem && !isCurrentAlertDraft));
     } else {
       setAlsoIgnoreInInbox(false);
+      setRememberIgnoreRule(false);
     }
   }, [showIgnoreModal, isCurrentAlertMissingInboxItem, isCurrentAlertDraft]);
 
@@ -810,6 +804,9 @@ export default function TriageAnalysisView({
             createNewRow: Boolean(placementPrompt.createNewRow),
             jobClient: effectiveJobClient,
             jobName: placementPrompt.jobName,
+            invoiceClient: placementPrompt.invoiceClient || alert?.summary?.client || alert?.data?.accounting?.[0] || "",
+            lineItems: alert?.summary?.lineItems || alert?.invoiceLineItems || [],
+            rememberMapping: Boolean(confirmObj.rememberMapping ?? rememberMapping),
             updateClientName: shouldSyncClient,
             newClientName: confirmObj.newClientName || placementPrompt.invoiceClient || "",
             updateJobRevenue: Boolean(confirmObj.updateJobRevenue),
@@ -883,6 +880,8 @@ export default function TriageAnalysisView({
             createNewRow: Boolean(placementPrompt.createNewRow),
             jobClient: placementPrompt.jobClient,
             jobName: placementPrompt.jobName,
+            supplierName: alert?.summary?.supplier || alert?.data?.accounting?.[0] || "",
+            rememberMapping: Boolean(placementPrompt.rememberMapping ?? rememberMapping),
             ...(placementPrompt.retainerDcEval
               ? placementPrompt.retainerBudgetChoice === "update"
                 ? placementPrompt.retainerDcEval.retainerKind === "fixed"
@@ -954,6 +953,7 @@ export default function TriageAnalysisView({
             sheetRow: placementPrompt.sheetRow,
             colLetter: placementPrompt.colLetter,
             blocks: updatedBlocks,
+            rememberMapping: Boolean(placementPrompt.rememberMapping ?? rememberMapping),
           })
         });
         const data = await res.json();
@@ -1079,9 +1079,30 @@ export default function TriageAnalysisView({
 
   return (
     <div className="pma-page-container" style={styles.container}>
-      <div style={styles.header}>
-        <h1 style={styles.title}>Alerts</h1>
-        <p style={styles.subtitle}>{selectedClient?.clientName} - Alert {progress} of {clientAlerts.length}</p>
+      <div style={{ ...styles.header, display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
+        <div>
+          <h1 style={styles.title}>Alerts</h1>
+          <p style={styles.subtitle}>{selectedClient?.clientName} - Alert {progress} of {clientAlerts.length}</p>
+        </div>
+        {(!isReadOnly || canManageLearnedMappings) && (
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            {!isReadOnly && (
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer" }}>
+                <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
+                Remember this mapping
+              </label>
+            )}
+            {canManageLearnedMappings && (
+              <button
+                type="button"
+                onClick={() => setShowLearnedDrawer(true)}
+                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 10px" }}
+              >
+                Learned mappings
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div
@@ -2482,7 +2503,7 @@ export default function TriageAnalysisView({
                               isAccepting={isAccepting || isCheckingCell}
                               onApplySplit={async (payloadOption) => {
                                 setActiveOptionIdx("split-0");
-                                const res = await acceptOption(payloadOption);
+                                const res = await acceptOption({ ...payloadOption, rememberMapping: Boolean(payloadOption?.rememberMapping || rememberMapping) });
                                 if (res?.partialSplit && res?.message) {
                                   toast.fromMessage(res.message, {
                                     id: "triage-analysis-feedback",
@@ -2510,7 +2531,7 @@ export default function TriageAnalysisView({
                                 onCollapse={() => setManualSplitExpandedByAlert((prev) => ({ ...prev, [splitAlertKey]: false }))}
                                 onApplySplit={async (payloadOption) => {
                                   setActiveOptionIdx("split-manual");
-                                  const res = await acceptOption(payloadOption);
+                                  const res = await acceptOption({ ...payloadOption, rememberMapping: Boolean(payloadOption?.rememberMapping || rememberMapping) });
                                   if (res?.partialSplit && res?.message) {
                                     toast.fromMessage(res.message, {
                                       id: "triage-analysis-feedback",
@@ -3036,7 +3057,7 @@ export default function TriageAnalysisView({
                                       } else if (hasRevenueDelta) {
                                         setRevenueMatchPromptModal({ option, idx, prompt: rmp });
                                       } else {
-                                        acceptOption(option);
+                                        acceptOption({ ...option, rememberMapping });
                                       }
                                     }
                                   }}
@@ -3552,111 +3573,54 @@ export default function TriageAnalysisView({
       </div>
 
       {/* Ignore reason modal */}
-      {showIgnoreModal && (
-          <div
-            style={{
-              ...styles.modalOverlay,
-              ...(mobileViewport
-                ? {
-                    top: `${mobileViewport.offsetTop}px`,
-                    height: `${mobileViewport.height}px`,
-                    bottom: "auto",
-                    padding: getSafeAreaOverlayPadding(mobileViewport, 12),
-                    alignItems: "stretch",
-                    overflowY: "auto",
-                  }
-                : { alignItems: "center" }),
-            }}
-            onClick={(e) => { if (e.target === e.currentTarget) setShowIgnoreModal(false); }}
-          >
-            <div
-              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
-              style={{
-                ...styles.modalCard,
-                ...(mobileViewport
-                  ? {
-                      maxHeight: `${Math.max(240, mobileViewport.height - 24)}px`,
-                      overflowY: "auto",
-                      margin: "auto 0",
-                      width: "100%",
-                      boxSizing: "border-box",
-                    }
-                  : {}),
-              }}
-            >
-              <h3 style={styles.modalTitle}>Ignore alert</h3>
-              <p style={styles.modalSubtitle}>
-                This alert will be hidden from all future triage runs unless its underlying data changes.
-                Optionally add a reason or a review-after reminder date.
-              </p>
-              <textarea
-                value={ignoreReason}
-                onChange={(e) => setIgnoreReason(e.target.value)}
-                placeholder="Reason for ignoring (optional)..."
-                style={styles.modalTextarea}
-                autoFocus
-              />
-              <div style={{ marginTop: "10px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <label style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#475569" }}>Review after (optional):</label>
-                <DateInput
-                  outputFormat="iso"
-                  value={ignoreReviewAfterDate}
-                  min={new Date().toISOString().split("T")[0]}
-                  onChange={(e) => setIgnoreReviewAfterDate(e.target.value)}
-                  style={{ width: "auto", fontSize: "var(--pma-text-sm, 12.5px)", padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
-                />
-                {ignoreReviewAfterDate && (
-                  <button
-                    type="button"
-                    onClick={() => setIgnoreReviewAfterDate("")}
-                    style={{ fontSize: "var(--pma-text-sm, 12px)", background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              {isCurrentAlertMissingInboxItem && (
-                <label style={{ marginTop: "10px", display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                  <input
-                    type="checkbox"
-                    checked={alsoIgnoreInInbox}
-                    onChange={(e) => setAlsoIgnoreInInbox(e.target.checked)}
-                    style={{ marginTop: "2px", cursor: "pointer" }}
-                  />
-                  <span>
-                    <strong>Also permanently hide from the unassigned inbox</strong>
-                    <span style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
-                      {isCurrentAlertDraft
-                        ? "This item is a Draft — leave unticked if you still expect to assign it once issued."
-                        : "Removes this item from the unassigned inbox and KPI counts until restored."}
-                    </span>
-                  </span>
-                </label>
-              )}
-              <div style={styles.modalButtons}>
-                <button className="triage-btn"
-                  onClick={() => { setShowIgnoreModal(false); setIgnoreReason(""); setIgnoreReviewAfterDate(""); setAlsoIgnoreInInbox(false); }}
-                  style={styles.buttonSecondary}
-                >
-                  Cancel
-                </button>
-                <button className="triage-btn"
-                  onClick={async () => {
-                    if (isReadOnly) return;
-                    await ignoreAlert({ alsoIgnoreInInbox: Boolean(isCurrentAlertMissingInboxItem && alsoIgnoreInInbox) });
-                    if (isCurrentAlertMissingInboxItem && alsoIgnoreInInbox && (targetClientId || targetClientName)) {
-                      invalidateCachedClientData?.(targetClientId || targetClientName);
-                    }
-                  }}
-                  disabled={isIgnoring || isReadOnly}
-                  style={{ ...styles.ignoreButton, opacity: (isIgnoring || isReadOnly) ? 0.5 : 1 }}
-                >
-                  {isIgnoring ? <><Spinner />Ignoring...</> : "Confirm ignore"}
-                </button>
-              </div>
-            </div>
-          </div>
+      <TriageIgnoreAlertModal
+        isOpen={Boolean(showIgnoreModal)}
+        mobileViewport={mobileViewport}
+        styles={styles}
+        ignoreReason={ignoreReason}
+        setIgnoreReason={setIgnoreReason}
+        ignoreReviewAfterDate={ignoreReviewAfterDate}
+        setIgnoreReviewAfterDate={setIgnoreReviewAfterDate}
+        alsoIgnoreInInbox={alsoIgnoreInInbox}
+        setAlsoIgnoreInInbox={setAlsoIgnoreInInbox}
+        rememberIgnoreRule={rememberIgnoreRule}
+        setRememberIgnoreRule={setRememberIgnoreRule}
+        canRememberIgnoreRule={Boolean(
+          alert &&
+          (String(alert.alertType || alert.flagType || "").startsWith("crm") || isCurrentAlertDraft)
         )}
+        isCurrentAlertMissingInboxItem={isCurrentAlertMissingInboxItem}
+        isCurrentAlertDraft={isCurrentAlertDraft}
+        isIgnoring={isIgnoring}
+        isReadOnly={isReadOnly}
+        onCancel={() => {
+          setShowIgnoreModal(false);
+          setIgnoreReason("");
+          setIgnoreReviewAfterDate("");
+          setAlsoIgnoreInInbox(false);
+          setRememberIgnoreRule(false);
+        }}
+        onConfirm={async () => {
+          if (isReadOnly) return;
+          await ignoreAlert({
+            alsoIgnoreInInbox: Boolean(isCurrentAlertMissingInboxItem && alsoIgnoreInInbox),
+            rememberIgnoreRule: Boolean(rememberIgnoreRule),
+          });
+          if (isCurrentAlertMissingInboxItem && alsoIgnoreInInbox && (targetClientId || targetClientName)) {
+            invalidateCachedClientData?.(targetClientId || targetClientName);
+          }
+        }}
+      />
+      {canManageLearnedMappings && (
+        <LearnedMappingsDrawer
+          isOpen={showLearnedDrawer}
+          clientId={targetClientId}
+          clientName={targetClientName || selectedClient?.clientName || ""}
+          isSysAdmin={isSysAdmin}
+          isReadOnly={isReadOnly}
+          onClose={() => setShowLearnedDrawer(false)}
+        />
+      )}
 
         {/* Explore all Confirmed jobs modal */}
         {exploreJobsOpen && (
@@ -3999,6 +3963,7 @@ export default function TriageAnalysisView({
             createNewRow={placementPrompt.createNewRow}
             isAdmin={isAdmin}
             allowJobNameEdit={false}
+            initialRememberMapping={rememberMapping}
           />
         )}
         {placementPrompt && placementPrompt.type !== "invoice" && (
@@ -4305,6 +4270,17 @@ export default function TriageAnalysisView({
                 )}
               </div>
 
+              {!isReadOnly && (placementPrompt.type === "expense_job" || placementPrompt.type === "expense_contractor") && (
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginBottom: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(placementPrompt.rememberMapping ?? rememberMapping)}
+                    onChange={(e) => setPlacementPrompt((prev) => (prev ? { ...prev, rememberMapping: e.target.checked } : prev))}
+                  />
+                  Remember this mapping for future matches
+                </label>
+              )}
+
               {acceptError && (
                 <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {isAdmin ? acceptError : sanitizeSpreadsheetTerms(acceptError)}
@@ -4450,6 +4426,17 @@ export default function TriageAnalysisView({
                   </div>
                 </div>
               </div>
+
+              {!isReadOnly && (placementPrompt.type === "expense_job" || placementPrompt.type === "expense_contractor") && (
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginBottom: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(placementPrompt.rememberMapping ?? rememberMapping)}
+                    onChange={(e) => setPlacementPrompt((prev) => (prev ? { ...prev, rememberMapping: e.target.checked } : prev))}
+                  />
+                  Remember this mapping for future matches
+                </label>
+              )}
 
               {acceptError && (
                 <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "var(--pma-text-sm, 12px)" }}>

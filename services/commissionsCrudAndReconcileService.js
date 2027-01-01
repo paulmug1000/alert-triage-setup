@@ -19,7 +19,7 @@ import { resolveSupabaseSheetContext } from "./masterEngineCore.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { isPlaceholderExpense, sanitizeFormulaInput, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateShiftHelpers.js";
-import { VALID_CALC_BASES, VALID_PAYEE_TYPES, VALID_PAYMENT_TRIGGERS, VALID_RETAINER_DURATION_MODES, VALID_SPREAD_ANCHORS, VALID_TIMING_OVERRIDE_MODES, addMonthsToYm, computeCommissionAgreementTotal, computeJobFeeAndMarginForCommission, extractCrmCommissionPayeeName, extractCrmCommissionPayeeNames, extractDirectCostSupplierPayees, generateCommissionInstalments, getMonthEndYmd, getTodayLondonYmd, isCopiedToConfirmedFlag, isPrototypeSafeKey, isRetainerJobRow, normalizeClientCommissionsConfig, normalizeLikelihoodPct, normalizePayeeAliasKey, normalizePercentRate, parseCrmCommissionRateOrAmount, parseCrmCommissionTerms, round2, splitCommissionRateEvenly, toIsoYmdFromAny, toNum } from "./commissionsScheduleEngine.js";
+import { VALID_CALC_BASES, VALID_PAYEE_TYPES, VALID_PAYMENT_TRIGGERS, VALID_RETAINER_DURATION_MODES, VALID_SPREAD_ANCHORS, VALID_TIMING_OVERRIDE_MODES, addMonthsToYm, computeCommissionAgreementTotal, computeJobFeeAndMarginForCommission, extractCrmCommissionPayeeName, extractCrmCommissionPayeeNames, extractDirectCostSupplierPayees, generateCommissionInstalments, getMonthEndYmd, getTodayLondonYmd, isCopiedToConfirmedFlag, isPrototypeSafeKey, isRetainerJobRow, normalizeClientCommissionsConfig, normalizeLikelihoodPct, normalizePayeeAliasKey, normalizePercentRate, parseCrmCommissionRateOrAmount, parseCrmCommissionTerms, resolveRetainerCommissionPassthroughCosts, round2, splitCommissionRateEvenly, toIsoYmdFromAny, toNum } from "./commissionsScheduleEngine.js";
 import { COMMISSION_NOTE_MARKER, ISO_YM_RE, SALARIES_SUBCOL_KEYS, SYSTEM_COMM_ROW_DELIVERY_NAME, SYSTEM_COMM_ROW_NONDELIVERY_NAME, UUID_RE, allocateFreeRowNumForSupabase_, appendAutoCommissionSalaryNote, buildPlaceCommAppId, ensureCommissionExpenseRow_, getSystemCommissionBucket, isAnySystemCommissionExpenseRow_, isEmployeeForecastOverrideMap, isSystemCommissionEmployeeRow, normText, readCommissionActualByYmMap, readPayrollSplitByYmMap, registerExternalPayeeInConfig_, resolveEmployeeMonthlyBaseSalaryForecast, runChunkedParallel_, sanitizeJsonStringField } from "./commissionsSharedHelpers.js";
 import { syncClientCommissionsBeforeRecalc } from "./commissionsService.js";
 
@@ -568,8 +568,8 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     const lastSJob = seriesJobs[seriesJobs.length - 1] || null;
     const feeCtx = computeJobFeeAndMarginForCommission(job, undefined, tenantKeyInfo);
     const agrIsJobCosting = Boolean((job ? job.is_job_costing : isJobCosting) || isWave10DirectCostsV2Active(tenantKeyInfo));
-    const serExtCosts = agrIsJobCosting && firstSJob ? round2(Math.max(0, toNum(firstSJob.jc_external_costs, 0))) : 0;
-    const serDeductibleCosts = agrIsJobCosting ? serExtCosts : toNum(series?.base_direct_costs, 0);
+    const serExtCosts = series ? resolveRetainerCommissionPassthroughCosts({ job, fallbackJob: firstSJob, allDirectCosts: toNum(series?.base_direct_costs, 0), tenantKeyInfo }) : 0;
+    const serDeductibleCosts = series ? serExtCosts : toNum(series?.base_direct_costs, 0);
     const calculatedTotal = series
       ? activeAgrInstSum > 0
         ? activeAgrInstSum
@@ -618,7 +618,7 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     const jobNoEndDate = series ? Boolean(series.no_end_date) : Boolean(job?.no_end_date);
     const jobEndDate = jobNoEndDate ? "No end date" : rawJobEndDate;
     const resolvedJobId = agr.job_id || firstSJob?.id || null;
-    const agrPushedFields = normText(agr.tab_type) === "pipeline" ? buildPushedDateFields({ jobType: isRetainer ? "Retainer" : "Project", startDate: jobStartDate, endDate: rawJobEndDate, noEndDate: jobNoEndDate, likelihoodPct: series ? (firstSJob?.likelihood_pct ?? 0.5) : (job?.likelihood_pct ?? 0.5), copiedToConfirmed: Boolean(job && isCopiedToConfirmedFlag(job.copied_to_confirmed)), dateRules: commDateRules, isPipeline: true, todayYmd: commTodayYmd }) : {};
+    const agrPushedFields = normText(agr.tab_type) === "pipeline" ? buildPushedDateFields({ jobType: isRetainer ? "Retainer" : "Project", startDate: jobStartDate, endDate: rawJobEndDate, noEndDate: jobNoEndDate, likelihoodPct: series ? (firstSJob?.likelihood_pct ?? 0.5) : (job?.likelihood_pct ?? 0.5), copiedToConfirmed: Boolean((job && isCopiedToConfirmedFlag(job.copied_to_confirmed)) || (firstSJob && isCopiedToConfirmedFlag(firstSJob.copied_to_confirmed))), dateRules: commDateRules, isPipeline: true, todayYmd: commTodayYmd }) : {};
 
     return {
       id: agr.id,
@@ -732,12 +732,13 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
     const feeRev = round2(toNum(s.base_revenue, 0));
     const directCosts = round2(toNum(s.base_direct_costs, 0));
     const seriesJobs = seriesJobsBySeriesId.get(s.id) || [];
+    if (serTab === "pipeline" && seriesJobs.length > 0 && seriesJobs.every((sj) => isCopiedToConfirmedFlag(sj.copied_to_confirmed))) continue;
     const firstSeriesJob = seriesJobs[0] || null;
     const lastSeriesJob = seriesJobs[seriesJobs.length - 1] || null;
     const serNoEnd = Boolean(s.no_end_date);
     const serStart = String(s.start_date || firstSeriesJob?.start_date || "").trim();
     const serEnd = serNoEnd ? "No end date" : String(s.end_date || lastSeriesJob?.end_date || "").trim();
-    const serExtCosts = isJobCosting && firstSeriesJob ? round2(Math.max(0, toNum(firstSeriesJob.jc_external_costs, 0))) : 0;
+    const serExtCosts = resolveRetainerCommissionPassthroughCosts({ job: firstSeriesJob, allDirectCosts: directCosts, tenantKeyInfo });
     const serLikelihood = serTab === "pipeline" ? normalizeLikelihoodPct(firstSeriesJob?.likelihood_pct ?? 0.5, "pipeline") : 1;
     const serPushedFields = serTab === "pipeline" ? buildPushedDateFields({ jobType: "Retainer", startDate: serStart, endDate: serNoEnd ? "" : String(s.end_date || lastSeriesJob?.end_date || "").trim(), noEndDate: serNoEnd, likelihoodPct: serLikelihood, copiedToConfirmed: false, dateRules: commDateRules, isPipeline: true, todayYmd: commTodayYmd }) : {};
     deals.push({

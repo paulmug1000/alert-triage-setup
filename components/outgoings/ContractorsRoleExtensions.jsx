@@ -229,6 +229,7 @@ export async function executeMonthlyContractorBillPlacement({
   triageCtx = null,
   isSysAdmin = false,
   showLoadingToast = true,
+  rememberMapping = false,
 }) {
   if ((!clientId && !clientName) || !contractor?.outgoingItemUuid || !periodYm || !Array.isArray(bills) || bills.length === 0) {
     const errMsg = "Missing contractor placement details. Please close and re-open the assignment modal.";
@@ -298,6 +299,7 @@ export async function executeMonthlyContractorBillPlacement({
         outgoingItemUuid: contractor.outgoingItemUuid,
         periodYm,
         blocks: finalBlocks,
+        ...(rememberMapping ? { rememberMapping: true } : {}),
       }),
     });
     const json = await res.json().catch(() => ({}));

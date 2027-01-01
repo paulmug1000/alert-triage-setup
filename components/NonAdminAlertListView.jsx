@@ -1229,15 +1229,35 @@ export default function NonAdminAlertListView({
                           );
                         })()}
 
-                        {alert.alertType === "uninvoiced_revenue" && (
+                        {alert.alertType === "uninvoiced_revenue" && (() => {
+                          const isFixedRetPeriod = Boolean(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod);
+                          const isOverdueMilestone = Boolean(m.isOverdueProjectMilestone || alert.isOverdueProjectMilestone);
+                          const isOpenEnded = Boolean(m.isOpenEndedProject || alert.isOpenEndedProject);
+                          const overdueMilestoneDate = String(m.overdueMilestoneDate || alert.overdueMilestoneDate || "").trim();
+                          const rawEnd = m.endDate || alert.endDate;
+                          const isNoEnd = isOpenEnded || isNoEndDateSentinel(rawEnd) || /^no end date$/i.test(String(rawEnd || "").trim());
+                          const parsedEnd = rawEnd && !isNoEnd ? parseSheetDate(rawEnd) : null;
+                          const todayMid = new Date();
+                          todayMid.setHours(0, 0, 0, 0);
+                          const endDateLabel = isFixedRetPeriod
+                            ? "Period ended:"
+                            : isNoEnd
+                              ? "Job end date:"
+                              : parsedEnd && parsedEnd >= todayMid
+                                ? "Job ends:"
+                                : "Job ended:";
+                          return (
                           <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                             {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
                             <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
-                            {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
+                            {isFixedRetPeriod && (m.periodLabel || alert.periodLabel) && (
                               <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                             )}
-                            {m.endDate && <div><strong>{(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) ? "Period ended:" : "Job ended:"}</strong> {formatJobEndDateDisplay(m.endDate, m.endDate)}</div>}
+                            {rawEnd && <div><strong>{endDateLabel}</strong> {formatJobEndDateDisplay(rawEnd, rawEnd)}</div>}
+                            {isOverdueMilestone && overdueMilestoneDate && (
+                              <div><strong>Overdue milestone date:</strong> {formatJobEndDateDisplay(overdueMilestoneDate, overdueMilestoneDate)}</div>
+                            )}
                             {(() => {
                               const feeRevNum = parseFloat(m.feeRevenue ?? alert.feeRevenue ?? 0);
                               const rechExpNum = parseFloat(m.rechargedExpenses ?? alert.rechargedExpenses ?? 0);
@@ -1292,7 +1312,8 @@ export default function NonAdminAlertListView({
                               );
                             })()}
                           </div>
-                        )}
+                          );
+                        })()}
 
                         {alert.alertType === "unreceived_expenses" && (() => {
                           const parsed = (!m.directCosts && !alert.directCosts) ? parseUnreceivedExpensesDetail(alert.detail) : {};
@@ -1304,16 +1325,34 @@ export default function NonAdminAlertListView({
                           const unrecAmt = m.unreceivedAmount || alert.unreceivedAmount || parsed.unreceivedAmount;
                           const pCount = parseInt(m.placeholderCount || alert.placeholderCount || parsed.placeholderCount || "0", 10);
                           const pTotal = parseFloat(m.placeholderTotal || alert.placeholderTotal || parsed.placeholderTotal || "0");
+                          const isFixedRetPeriod = Boolean(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod);
+                          const isOverdueMilestone = Boolean(m.isOverdueProjectMilestone || alert.isOverdueProjectMilestone);
+                          const isOpenEnded = Boolean(m.isOpenEndedProject || alert.isOpenEndedProject);
+                          const overdueMilestoneDate = String(m.overdueMilestoneDate || alert.overdueMilestoneDate || "").trim();
+                          const isNoEnd = isOpenEnded || isNoEndDateSentinel(eDate) || /^no end date$/i.test(String(eDate || "").trim());
+                          const parsedEnd = eDate && !isNoEnd ? parseSheetDate(eDate) : null;
+                          const todayMid = new Date();
+                          todayMid.setHours(0, 0, 0, 0);
+                          const endDateLabel = isFixedRetPeriod
+                            ? "Period ended:"
+                            : isNoEnd
+                              ? "Job end date:"
+                              : parsedEnd && parsedEnd >= todayMid
+                                ? "Job ends:"
+                                : "Job ended:";
 
                           return (
                             <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                               <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
-                              {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
+                              {isFixedRetPeriod && (m.periodLabel || alert.periodLabel) && (
                                 <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                               )}
-                              {eDate && <div><strong>{(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) ? "Period ended:" : "Job ended:"}</strong> {formatJobEndDateDisplay(eDate, eDate)}</div>}
+                              {eDate && <div><strong>{endDateLabel}</strong> {formatJobEndDateDisplay(eDate, eDate)}</div>}
+                              {isOverdueMilestone && overdueMilestoneDate && (
+                                <div><strong>Overdue expected direct cost date:</strong> {formatJobEndDateDisplay(overdueMilestoneDate, overdueMilestoneDate)}</div>
+                              )}
                               {(() => {
                                 const budgetNum = parseFloat(dCosts || 0);
                                 const unrecNum = parseFloat(unrecAmt || 0);

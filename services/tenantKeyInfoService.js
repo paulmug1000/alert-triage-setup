@@ -42,6 +42,7 @@ import {
   projectTenantKeyInfoDirectCostsV2,
 } from "./directCostsV2SchemaStatus.js";
 import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
+import { isSmartMatchingEnabled } from "../utils/matchingLearningEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/tenantKeyInfoService.js must never run in browser code.");
@@ -966,6 +967,7 @@ export function extractTypedKeyInfoFromGrids({
     automationConfig = {
       ...automationConfig,
       postMonthEndAlertDays: String(parsePostMonthEndAlertDays(automationConfig.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS)),
+      smartMatchingEnabled: isSmartMatchingEnabled(automationConfig),
       frequencies: {
         invoices: dca(2, "Y"),
         crm: dca(3, "Y"),

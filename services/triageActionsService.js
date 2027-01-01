@@ -4,6 +4,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { saveClientSettings } from "./clientSettingsService.js";
+import { recordTriageOptionAcceptedFeedback } from "./matchingLearningFeedbackHooks.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import {
   extractSheetIdFromUrl,
@@ -637,6 +638,16 @@ export function resolveVerifiedDeleteParentRowIdx_(tabRows, {
 
 export async function handleAcceptOption(req, res, sheetsArg = null, sessionUserArg = null) {
   const { alert, option, automationCommanderSheetId } = req.body;
+  const rememberMapping = Boolean(req.body?.rememberMapping);
+  const origJson_ = typeof res?.json === "function" ? res.json.bind(res) : null;
+  if (origJson_ && alert && option && option.matchType !== "ignore") {
+    res.json = (payload) => {
+      if (payload?.success) {
+        try { waitUntil(recordTriageOptionAcceptedFeedback({ clientName: alert.clientName || "", alert, option, pinExplicit: rememberMapping, userEmail: (req?._liveSessionUser || sessionUserArg || getSessionUser(req))?.email || "" })); } catch (_) { }
+      }
+      return origJson_(payload);
+    };
+  }
   const updateJobRevenue = Boolean(req.body?.updateJobRevenue ?? option?.updateJobRevenue);
   const keepJobRevenue = Boolean(req.body?.keepJobRevenue ?? option?.keepJobRevenue);
   const acceptCallerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);

@@ -6,6 +6,14 @@ import { NON_UNIQUE_CRM_EXT_ID_RE } from "./relationalAlertsIdentityService.js";
 import { isAutoInvoicePlaceholderRef_, isAutoExpensePlaceholderId_ } from "./workspaces.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getSystemHealthSummary } from "./systemHealthWatchdog.js";
+import { getCompilerJobColToFieldMap } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
+import { colLetterToNum } from "./sheetUtils.js";
+import {
+  evaluateLearnedSupplierContractorMatch,
+  evaluateLearnedExpenseJobMatch,
+  evaluateLearnedExpenseDestination,
+  evaluateLearnedPartyVatDefault,
+} from "../utils/matchingLearningEngine.js";
 import {
   TRIAGE_SESSION_TTL_SECONDS,
   PRECOMPUTED_KEY,
@@ -1860,4 +1868,150 @@ export function findPipelineExpenseInfoMatches_({
       },
     };
   });
+}
+
+/**
+ * Attaches typed semantic action specs (`option.semanticAction`) to generated
+ * triage options while preserving legacy `cellUpdates` / `recommendedActions`.
+ */
+export async function attachSemanticActionsToOptions_(options, { defaultTabName = "Confirmed", isJobCosting = false, relLoader = null } = {}) {
+  if (!Array.isArray(options) || options.length === 0) return options;
+  const colToField = getCompilerJobColToFieldMap(Boolean(isJobCosting));
+  const getFieldForCol_ = (colIdx0) =>
+    colToField instanceof Map ? colToField.get(colIdx0) : colToField?.[colIdx0];
+  const invColMap = {
+    41: "amount", 42: "invoice_ref", 43: "send_date", 44: "days_to_pay", 45: "status", 46: "of_which_recharged", 47: "cost_month",
+    48: "amount", 49: "invoice_ref", 50: "send_date", 51: "days_to_pay", 52: "status", 53: "of_which_recharged", 54: "cost_month",
+    55: "amount", 56: "invoice_ref", 57: "send_date", 58: "days_to_pay", 59: "status", 60: "of_which_recharged", 61: "cost_month",
+  };
+  const expColMap = {
+    75: "description", 76: "amount", 77: "vat_applicable", 78: "received_date", 79: "days_to_pay", 80: "status", 81: "external_app_id",
+    82: "description", 83: "amount", 84: "vat_applicable", 85: "received_date", 86: "days_to_pay", 87: "status", 88: "external_app_id",
+    89: "description", 90: "amount", 91: "vat_applicable", 92: "received_date", 93: "days_to_pay", 94: "status", 95: "external_app_id",
+  };
+
+  for (const opt of options) {
+    if (!opt || typeof opt !== "object" || opt.semanticAction) continue;
+    if (opt.matchType === "ignore" || opt.matchType === "info" || opt.matchType === "pipeline_info") continue;
+    const tabName = opt.tabName || defaultTabName;
+    if (opt.isCreateNew || opt.matchType === "create_new") {
+      opt.semanticAction = {
+        kind: "create_job",
+        tabName,
+        newJobData: opt.newJobData || null,
+        cellUpdates: Array.isArray(opt.cellUpdates) ? opt.cellUpdates : [],
+      };
+      continue;
+    }
+    if (opt.outgoingsData) {
+      opt.semanticAction = {
+        kind: opt.isNewVendor ? "create_outgoing_vendor_and_assign" : "assign_outgoing_expense",
+        outgoingItemId: opt.outgoingsData.outgoingItemId || opt.outgoingItemUuid || null,
+        categoryName: opt.outgoingsData.categoryName || opt.newVendorName || opt.jobName || "",
+        periodYm: opt.outgoingsData.expenseMonth || "",
+      };
+      continue;
+    }
+    if (tabName === "Outgoings" && (opt.outgoingItemUuid || opt.vatUpdate || opt.cellUpdates?.length)) {
+      const fields = {};
+      if (opt.vatUpdate?.newValue !== undefined) fields.vatApplicable = opt.vatUpdate.newValue;
+      for (const u of opt.cellUpdates || []) {
+        const m = String(u?.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
+        if (m && m[1] === "B") fields.vatApplicable = u.value;
+      }
+      opt.semanticAction = {
+        kind: "update_outgoing_item",
+        outgoingItemId: opt.outgoingItemUuid || null,
+        vendorName: opt.jobName || "",
+        fields,
+      };
+      continue;
+    }
+    if (Array.isArray(opt.cellUpdates) && opt.cellUpdates.length > 0) {
+      const jobFields = {};
+      const childUpdates = [];
+      for (const u of opt.cellUpdates) {
+        const m = String(u?.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
+        if (!m) continue;
+        const colIdx0 = colLetterToNum(m[1]) - 1;
+        const rowNum = parseInt(m[2], 10);
+        if (invColMap[colIdx0]) {
+          const slotIndex = colIdx0 < 48 ? 0 : colIdx0 < 55 ? 1 : 2;
+          childUpdates.push({ kind: "invoice", field: invColMap[colIdx0], slotIndex, rowNum, value: u.value });
+        } else if (expColMap[colIdx0]) {
+          const slotIndex = colIdx0 < 82 ? 0 : colIdx0 < 89 ? 1 : 2;
+          childUpdates.push({ kind: "expense", field: expColMap[colIdx0], slotIndex, rowNum, value: u.value });
+        } else {
+          const fieldName = getFieldForCol_(colIdx0);
+          if (fieldName) jobFields[fieldName] = u.value;
+        }
+      }
+      const resolvedJobId =
+        opt.jobUuid ||
+        (relLoader && opt.jobRow ? await relLoader.getJobUuidForRow(tabName, opt.jobRow).catch(() => null) : null);
+      if (resolvedJobId && !opt.jobUuid) opt.jobUuid = resolvedJobId;
+      opt.semanticAction = {
+        kind: "update_job_and_child",
+        tabName,
+        jobId: resolvedJobId || null,
+        targetSlotType: opt.targetSlotType || null,
+        targetSlotNum: opt.targetSlotNum || null,
+        jobFields,
+        childUpdates,
+      };
+    }
+  }
+  return options;
+}
+
+export function resolveExpenseLearnedSignals_(learnedBundle, alert, expenseDescription, expenseRef, fallbackVat) {
+  const learnedBillObj = {
+    supplierName: alert?.summary?.supplier || alert?.data?.accounting?.[0] || "",
+    description: expenseDescription || "",
+    reference: expenseRef || "",
+  };
+  const learnedExpVat = learnedBundle?.enabled
+    ? evaluateLearnedPartyVatDefault(learnedBundle, "exp_supplier", learnedBillObj.supplierName || expenseDescription)
+    : null;
+  const learnedExpDest = learnedBundle?.enabled
+    ? evaluateLearnedExpenseDestination(learnedBundle, learnedBillObj)
+    : null;
+  return {
+    learnedBillObj,
+    effectiveExpVatDefault: learnedExpVat?.vatApplicable || fallbackVat,
+    learnedExpDest,
+  };
+}
+
+export function matchExpenseLearnedVendor_(learnedBundle, learnedBillObj, outgoingItemUuid, vendorName) {
+  if (!learnedBundle?.enabled) return null;
+  const res = evaluateLearnedSupplierContractorMatch(learnedBundle, learnedBillObj, {
+    outgoingItemUuid: outgoingItemUuid || null,
+    name: vendorName,
+  });
+  return res.matched ? res : null;
+}
+
+export function matchExpenseLearnedJob_(learnedBundle, learnedBillObj, job) {
+  if (!learnedBundle?.enabled || !job) return null;
+  const j = /** @type {any} */ (job);
+  const res = evaluateLearnedExpenseJobMatch(learnedBundle, learnedBillObj, {
+    id: j.jobUuid || null,
+    client: j.parentClient,
+    jobName: j.parentJob,
+    projectCode: j.projectCode,
+    retainerSeriesId: j.retainerSeriesId || null,
+  });
+  return res.matched ? res : null;
+}
+
+export function parseRankDateExp_(d) {
+  if (!d) return null;
+  const MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
+  if (!m) return null;
+  const mIdx = MONTHS_MAP[m[2].toLowerCase()];
+  if (mIdx === undefined) return null;
+  const yr = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
+  return new Date(yr, mIdx, parseInt(m[1], 10)).getTime();
 }

@@ -593,8 +593,7 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
       sharedData?.postMonthEndAlertDays ?? sharedData?.relationalBundle?.masterMeta?.postMonthEndAlertDays,
       DEFAULT_POST_MONTH_END_ALERT_DAYS
     );
-    const FIVE_DAYS_MS = graceDays * 24 * 60 * 60 * 1000;
-    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+    const postEndGraceMs = graceDays * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
     const TOLERANCE = 1.00;
 
@@ -621,7 +620,7 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
         const revenueAmt = parseMoney_(job.revenueRaw);
 
         if (job.childBuckets.length === 0) {
-          if (!jobEndFinite || today.getTime() - jobEndDate.getTime() <= FIVE_DAYS_MS) continue;
+          if (!jobEndFinite || today.getTime() - jobEndDate.getTime() <= postEndGraceMs) continue;
           const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
             baseMonthlyDirectCosts: directCostsAmt,
             rowInterval: 1,
@@ -731,7 +730,7 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
               ? jobEndDate
               : monthEndDate;
 
-          if (today.getTime() - periodEndDate.getTime() <= FIVE_DAYS_MS) continue;
+          if (today.getTime() - periodEndDate.getTime() <= postEndGraceMs) continue;
 
           const hasActiveInv = cb.invoices.some((i) => i.amountNum > 0);
           const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
@@ -839,11 +838,12 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
       const startDate = parseConfirmedDate_(job.startRaw);
 
       let expTriggerKind = "";
+      let earliestOverdueMilestoneDate = null;
       let displayEndDate = endDateFinite ? fmtDateShort_(endDate) : "No end date";
       if (isVarRet) {
-        if (!endDateFinite || today.getTime() - endDate.getTime() <= FIVE_DAYS_MS) continue;
+        if (!endDateFinite || today.getTime() - endDate.getTime() <= postEndGraceMs) continue;
         expTriggerKind = "var_retainer";
-      } else if (endDateFinite && today.getTime() - endDate.getTime() > TWO_WEEKS_MS) {
+      } else if (endDateFinite && today.getTime() - endDate.getTime() > postEndGraceMs) {
         expTriggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) continue;
@@ -869,8 +869,11 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
           if (!hasExplicitMarker) continue;
           if (!isPlaceholderExpense(idStr, descStr, stStr) && !isDraftExpense(idStr, stStr)) continue;
           const rd = parseConfirmedDate_(exp.receivedDateRaw);
-          if (rd && today.getTime() - rd.getTime() > TWO_WEEKS_MS) {
+          if (rd && today.getTime() - rd.getTime() > postEndGraceMs) {
             overdueMilestoneAmt += exp.amountNum;
+            if (!earliestOverdueMilestoneDate || rd < earliestOverdueMilestoneDate) {
+              earliestOverdueMilestoneDate = rd;
+            }
           }
         }
         if (overdueMilestoneAmt > TOLERANCE) {
@@ -895,6 +898,9 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
 
       const unreceived = Math.round((directCostsAmt - totalRealReceived) * 100) / 100;
       if (unreceived > TOLERANCE) {
+        const overdueMilestoneDateStr = earliestOverdueMilestoneDate
+          ? fmtDateShort_(earliestOverdueMilestoneDate)
+          : "";
         const placeholderNote =
           placeholderCount > 0
             ? ` Note: ${placeholderCount} expense(s) totalling £${placeholderTotal.toFixed(2)} are placeholders - these are not counted as received.`
@@ -913,7 +919,9 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
             : expTriggerKind === "open_ended"
               ? "open-ended job has had no direct cost activity for over 60 days"
               : expTriggerKind === "overdue_milestone"
-                ? `expected direct cost date is over 14 days overdue (job ends ${displayEndDate})`
+                ? graceDays === 0
+                  ? `expected direct cost date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is overdue (job ends ${displayEndDate})`
+                  : `expected direct cost date${overdueMilestoneDateStr ? ` (${overdueMilestoneDateStr})` : ""} is over ${graceDays} ${graceDays === 1 ? "day" : "days"} overdue (job ends ${displayEndDate})`
                 : `job ended ${displayEndDate}`;
         alerts.push({
           alertType: "unreceived_expenses",
@@ -929,6 +937,7 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
           ...(isVarRet ? { isVariableRetainer: true } : {}),
           ...(expTriggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
           ...(expTriggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+          ...(expTriggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
           heading,
           detail: `${job.customerName} | ${job.jobName}${job.projectCode ? ` [${job.projectCode}]` : ""}: ${statusPhrase}, direct cost budget = £${directCostsAmt.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
           jobName: job.jobName,
@@ -955,6 +964,7 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
             ...(isVarRet ? { isVariableRetainer: true } : {}),
             ...(expTriggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
             ...(expTriggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
+            ...(expTriggerKind === "overdue_milestone" && overdueMilestoneDateStr ? { overdueMilestoneDate: overdueMilestoneDateStr } : {}),
             directCosts: directCostsAmt.toFixed(2),
             endDate: displayEndDate,
             unreceivedAmount: String(unreceived.toFixed(2)),

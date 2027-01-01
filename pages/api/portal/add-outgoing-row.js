@@ -10,6 +10,7 @@ import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/he
 import { ISO_FY_YM_RE, PROTOTYPE_KEYS as FY_VIS_PROTOTYPE_KEYS } from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
+import { recordVatResolutionFeedback } from "../../../services/matchingLearningFeedbackHooks.js";
 import {
   createOutgoingsVendorDirect,
   createOutgoingExpenseCategoryDirect,
@@ -264,6 +265,17 @@ export default async function handler(req, res) {
       directRes?.vendor?.fyVisibility ||
       directRes?.fyVisibility ||
       (validFyStartYm ? { [validFyStartYm]: "pinned" } : {});
+
+    if (isContractor && !directRes?.alreadyExisted) {
+      await recordVatResolutionFeedback({
+        clientId: auth?.clientId || "",
+        clientName: verifiedClientName || "",
+        partyScope: "exp_supplier",
+        partyName: effectiveName,
+        vatApplicable: effectiveVat,
+        userEmail: sessionUser?.email || "",
+      }).catch(() => {});
+    }
 
     return res.status(200).json({
       success: true,

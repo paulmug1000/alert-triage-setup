@@ -1435,6 +1435,38 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           const allocRows = ensureTable("pulse_direct_cost_allocations");
           const jobsRows = ensureTable("pulse_jobs");
           const outgRows = ensureTable("pulse_outgoing_items");
+          const retPeriodsRows = ensureTable("pulse_retainer_periods");
+          // Mirror all 6 cross-tenant FK ownership checks from Migration 0098/0100
+          for (const elem of Array.isArray(p.p_job_expenses) ? p.p_job_expenses : []) {
+            const jId = parseNullableUuid(elem?.job_id, "p_job_expenses.job_id");
+            if (jId && !jobsRows.some((j) => j.id === jId && j.client_id === clientId)) {
+              return { data: null, error: { message: `Cross-tenant or missing job_id in p_job_expenses for client ${clientId}`, code: "P0001" } };
+            }
+            const rpId = parseNullableUuid(elem?.retainer_period_id, "p_job_expenses.retainer_period_id");
+            if (rpId && !retPeriodsRows.some((rp) => rp.id === rpId && rp.client_id === clientId)) {
+              return { data: null, error: { message: `Cross-tenant or missing retainer_period_id in p_job_expenses for client ${clientId}`, code: "P0001" } };
+            }
+          }
+          for (const elem of Array.isArray(p.p_contractor_entries) ? p.p_contractor_entries : []) {
+            const oiId = parseNullableUuid(elem?.outgoing_item_id, "p_contractor_entries.outgoing_item_id");
+            if (oiId && !outgRows.some((oi) => oi.id === oiId && oi.client_id === clientId)) {
+              return { data: null, error: { message: `Cross-tenant or missing outgoing_item_id in p_contractor_entries for client ${clientId}`, code: "P0001" } };
+            }
+          }
+          for (const elem of Array.isArray(p.p_allocations) ? p.p_allocations : []) {
+            const oiId = parseNullableUuid(elem?.outgoing_item_id, "p_allocations.outgoing_item_id");
+            if (oiId && !outgRows.some((oi) => oi.id === oiId && oi.client_id === clientId)) {
+              return { data: null, error: { message: `Cross-tenant or missing outgoing_item_id in p_allocations for client ${clientId}`, code: "P0001" } };
+            }
+            const jeId = parseNullableUuid(elem?.job_expense_id, "p_allocations.job_expense_id");
+            if (jeId && jobExpRows.some((je) => je.id === jeId && je.client_id !== clientId)) {
+              return { data: null, error: { message: `Cross-tenant job_expense_id in p_allocations for client ${clientId}`, code: "P0001" } };
+            }
+            const ceId = parseNullableUuid(elem?.contractor_entry_id, "p_allocations.contractor_entry_id");
+            if (ceId && contrRows.some((ce) => ce.id === ceId && ce.client_id !== clientId)) {
+              return { data: null, error: { message: `Cross-tenant contractor_entry_id in p_allocations for client ${clientId}`, code: "P0001" } };
+            }
+          }
           const delExpIds = new Set(Array.isArray(p.p_del_job_exp_ids) ? p.p_del_job_exp_ids : []);
           const delContrIds = new Set(Array.isArray(p.p_del_contr_ids) ? p.p_del_contr_ids : []);
           if (delExpIds.size > 0) {
@@ -1454,13 +1486,13 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           if (p.p_max_abs_net_gbp !== null && p.p_max_abs_net_gbp !== undefined && Number(p.p_max_abs_net_gbp) >= 0) {
             const existSum = curAllocRows
               .filter((r) => r.client_id === clientId && r.accounting_direct_cost_id === billId)
-              .reduce((acc, r) => acc + Math.abs(Number(r.net_amount) || 0), 0);
+              .reduce((acc, r) => acc + (Number(r.net_amount) || 0), 0);
             const newSum = incomingAllocs.reduce(
-              (acc, elem) => acc + Math.abs(parseNullableNum(elem?.net_amount, "net_amount") ?? 0),
+              (acc, elem) => acc + (parseNullableNum(elem?.net_amount, "net_amount") ?? 0),
               0
             );
-            if (existSum + newSum > Number(p.p_max_abs_net_gbp) + 0.05) {
-              return { data: null, error: { message: `Total supplier bill allocation (${existSum + newSum}) exceeds bill net GBP (${p.p_max_abs_net_gbp})`, code: "P0001" } };
+            if (Math.abs(existSum + newSum) > Number(p.p_max_abs_net_gbp) + 0.05) {
+              return { data: null, error: { message: `Total supplier bill allocation (${Math.abs(existSum + newSum)}) exceeds bill net GBP (${p.p_max_abs_net_gbp})`, code: "P0001" } };
             }
           }
           const nowIso = new Date().toISOString();
@@ -1546,6 +1578,16 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             }
             if (Object.prototype.hasOwnProperty.call(vElem, "jc_external_costs")) {
               job.jc_external_costs = parseNullableNum(vElem.jc_external_costs, "jc_external_costs");
+            }
+            for (const jsonCol of ["field_formulas", "semantic_formulas", "custom_formulas", "raw_scalars"]) {
+              if (
+                Object.prototype.hasOwnProperty.call(vElem, jsonCol) &&
+                vElem[jsonCol] &&
+                typeof vElem[jsonCol] === "object" &&
+                !Array.isArray(vElem[jsonCol])
+              ) {
+                job[jsonCol] = clone(vElem[jsonCol]);
+              }
             }
             job.updated_at = nowIso;
           }

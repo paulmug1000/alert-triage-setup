@@ -823,6 +823,10 @@ export default function PortalJobEditModal({ ctx }) {
                       jcRevLockedTitle={editingJob?.externalSheetLinks?.revenue?.linked ? "Synced with linked source" : getFieldLockTitle("revenue")}
                       dcDisabled={Boolean(isEditFieldLocked("directCosts") || editingJob?.externalSheetLinks?.directCosts?.linked)}
                       dcLockedTitle={editingJob?.externalSheetLinks?.directCosts?.linked ? "Synced with linked source" : getFieldLockTitle("directCosts")}
+                      contrDisabled={Boolean(isEditFieldLocked("directContractorCosts") || isEditFieldLocked("contractorCosts") || isEditFieldLocked("directCosts") || editingJob?.externalSheetLinks?.directContractorCosts?.linked)}
+                      contrLockedTitle={editingJob?.externalSheetLinks?.directContractorCosts?.linked ? "Synced with linked source" : (getFieldLockTitle("directContractorCosts") || getFieldLockTitle("contractorCosts") || getFieldLockTitle("directCosts"))}
+                      ptDisabled={Boolean(isEditFieldLocked("directPassthroughCosts") || isEditFieldLocked("externalCosts") || isEditFieldLocked("directCosts") || editingJob?.externalSheetLinks?.directPassthroughCosts?.linked)}
+                      ptLockedTitle={editingJob?.externalSheetLinks?.directPassthroughCosts?.linked ? "Synced with linked source" : (getFieldLockTitle("directPassthroughCosts") || getFieldLockTitle("externalCosts") || getFieldLockTitle("directCosts"))}
                       isPersistedEditingJob={isPersistedEditingJob}
                       canManageAdvanced={canManageAdvanced}
                       externalSheetLinkingEnabled={externalSheetLinkingEnabled}
@@ -1562,6 +1566,9 @@ export default function PortalJobEditModal({ ctx }) {
                           {editingJob.noEndDate || !editingJob.pushedEndDate
                             ? `Displayed across Pulse from ${toSheetDateFormat(editingJob.pushedStartDate).replace(/-/g, " ")} based on pipeline past-date settings`
                             : `Displayed across Pulse as ${toSheetDateFormat(editingJob.pushedStartDate).replace(/-/g, " ")} – ${toSheetDateFormat(editingJob.pushedEndDate).replace(/-/g, " ")} based on pipeline past-date settings`}
+                          {(Boolean(editingJob.hasSplit) || /^\[split\]/i.test(String(editingJob.splitStr || editingJob.unevenSplit || "").trim()))
+                            ? " — custom monthly split amounts remain pinned to their named months"
+                            : ""}
                         </span>
                       </div>
                     )}

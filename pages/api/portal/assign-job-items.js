@@ -333,6 +333,7 @@ export default async function handler(req, res) {
       userEmail: sessionUser.email || "Portal User",
       automationCommanderSheetId,
       isSysAdmin,
+      rememberMapping: Boolean(req.body?.rememberMapping),
     });
     return res.status(200).json(result);
   } catch (err) {

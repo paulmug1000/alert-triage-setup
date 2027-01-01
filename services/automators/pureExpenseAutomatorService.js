@@ -23,6 +23,11 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
+import {
+  findConfirmedMatchOnRepo_,
+  findOutgoingsMatchOnRepo_,
+  prefersOutgoingsDestinationConfirmed_,
+} from "./pureExpenseMatchingHelpers.js";
 import { compileAccountingPaymentsToTranches } from "../../utils/paymentTranchesEngine.js";
 import { isSystemManagedCommissionExpenseLabel } from "../../utils/outgoingFyVisibilityHelpers.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
@@ -3502,162 +3507,6 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
   return newItem;
 }
 
-function findConfirmedMatchOnRepo_(repo, appData, toleranceMonths) {
-  const appAmt = Math.round(appData.amt * 100);
-  const appDate = parseDateAnyLocal_(appData.date);
-  const appDesc = String(appData.desc || "");
-  const appIdStr = String(appData.id || "").trim();
-  const EXP_TOLERANCE_PENCE = 500;
-
-  const contractors = getContractorItems_(repo);
-  const matchesOutgoingsContractor = contractors.some((c) => c.name && isFuzzyMatch_(appDesc, String(c.name).trim().toLowerCase()));
-  const bracketHints = (appDesc.match(/\(([^)]+)\)/g) || []).map((b) => b.replace(/[()]/g, "").trim()).filter(Boolean);
-
-  const checkJobWindow = (dTarget, jobStartRaw, jobEndRaw) => {
-    if (!dTarget) return false;
-    const sDate = parseDateAnyLocal_(jobStartRaw);
-    const eDate = parseDateAnyLocal_(jobEndRaw);
-    if (!sDate && !eDate) return false;
-    const targetM = dTarget.getFullYear() * 12 + dTarget.getMonth();
-    const startM = sDate ? sDate.getFullYear() * 12 + sDate.getMonth() - (toleranceMonths || 0) : targetM;
-    const endM = eDate ? eDate.getFullYear() * 12 + eDate.getMonth() + (toleranceMonths || 0) : targetM;
-    return targetM >= Math.min(startM, endM) && targetM <= Math.max(startM, endM);
-  };
-
-  const namedManual = [];
-  const bufferOrNameless = [];
-
-  for (const job of repo.confirmedJobs) {
-    const exps = repo.getExpensesForJob(job.id);
-    for (const exp of exps) {
-      const existingId = String(exp.external_app_id || "").trim();
-      if (appIdStr && existingId === appIdStr) return { job, exp };
-
-      const sheetAmt = Math.round(parseMoneyLocal_(exp.amount) * 100);
-      if (sheetAmt === 0) continue;
-      if ((sheetAmt > 0 && appAmt < 0) || (sheetAmt < 0 && appAmt > 0)) continue;
-      const amtDiff = Math.abs(sheetAmt - appAmt);
-      if (amtDiff > EXP_TOLERANCE_PENCE) continue;
-
-      const isAutoPlaceholder = isPlaceholderExpenseId_(existingId);
-      const isManualPlaceholder = existingId === "";
-      if (existingId !== "" && !isAutoPlaceholder && existingId !== appIdStr) continue;
-
-      const sheetDesc = String(exp.description || "").trim();
-      const sheetDate = parseDateAnyLocal_(exp.received_date) || new Date(NaN);
-      const isPlaceholderDesc = !sheetDesc || /^placeholder/i.test(sheetDesc);
-      const recNote = getExpRecDateNote_(exp);
-      const origRecYmd = extractJobExpenseOriginalReceivedDate(exp);
-
-      if (isManualPlaceholder && !isPlaceholderDesc) {
-        if (!appDate || (!checkDateTolerance_(appDate, sheetDate, toleranceMonths) && !checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths, origRecYmd))) {
-          continue;
-        }
-        if (!isFuzzyMatch_(appDesc, sheetDesc)) continue;
-        const hasBracket = bracketHints.some((h) => (job.customer_name && isFuzzyMatch_(h, job.customer_name)) || (job.job_name && isFuzzyMatch_(h, job.job_name)));
-        namedManual.push({ job, exp, groupId: job.id, amtDiff, hasBracket });
-      } else if (isAutoPlaceholder || (isManualPlaceholder && isPlaceholderDesc)) {
-        const dateOk =
-          (appDate && checkDateTolerance_(appDate, sheetDate, toleranceMonths)) ||
-          (appDate && checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths, origRecYmd)) ||
-          checkJobWindow(appDate, job.start_date, job.end_date);
-        if (!dateOk) continue;
-        if (matchesOutgoingsContractor) continue;
-        const clientOk = job.customer_name && (isFuzzyMatch_(appDesc, job.customer_name) || bracketHints.some((h) => isFuzzyMatch_(h, job.customer_name)));
-        if (!clientOk) continue;
-        const jobMatchesDesc = Boolean(job.job_name && (isFuzzyMatch_(appDesc, job.job_name) || bracketHints.some((h) => isFuzzyMatch_(h, job.job_name))));
-        bufferOrNameless.push({ job, exp, groupId: job.id, amtDiff, isAutoPlaceholder, jobMatchesDesc });
-      }
-    }
-  }
-
-  if (namedManual.length === 1) return { job: namedManual[0].job, exp: namedManual[0].exp };
-  if (namedManual.length > 1) {
-    const bracketFiltered = namedManual.filter((m) => m.hasBracket);
-    if (bracketFiltered.length === 1) return { job: bracketFiltered[0].job, exp: bracketFiltered[0].exp };
-    const uniq = new Set(namedManual.map((m) => m.groupId));
-    if (uniq.size === 1) {
-      namedManual.sort((a, b) => a.amtDiff - b.amtDiff || (a.exp.slot_order || 0) - (b.exp.slot_order || 0));
-      return { job: namedManual[0].job, exp: namedManual[0].exp };
-    }
-    return null;
-  }
-
-  if (bufferOrNameless.length > 0) {
-    const uniq = new Set(bufferOrNameless.map((m) => m.groupId));
-    let pool = bufferOrNameless;
-    if (uniq.size > 1) {
-      const jf = bufferOrNameless.filter((m) => m.jobMatchesDesc);
-      if (new Set(jf.map((m) => m.groupId)).size === 1) pool = jf;
-      else return null;
-    }
-    pool.sort((a, b) => (a.isAutoPlaceholder !== b.isAutoPlaceholder ? (a.isAutoPlaceholder ? -1 : 1) : a.amtDiff - b.amtDiff || (a.exp.slot_order || 0) - (b.exp.slot_order || 0)));
-    return { job: pool[0].job, exp: pool[0].exp };
-  }
-
-  return null;
-}
-
-function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
-  const appAmt = Math.round(appData.amt * 100);
-  const appDate = parseDateAnyLocal_(appData.date);
-  if (!appDate) return null;
-  const contractors = getContractorItems_(repo);
-  const headerByCol = getOutgoingsMonthHeaders_(repo);
-  const monthCols = [...headerByCol.keys()].sort((a, b) => a - b);
-  if (monthCols.length === 0) return null;
-  const earliestMonthDate = headerByCol.get(monthCols[0]);
-
-  for (const item of contractors) {
-    const rowDesc = String(item.name || "").trim().toLowerCase();
-    if (!rowDesc || !isFuzzyMatch_(appData.desc, rowDesc)) continue;
-    const recTiming = String(item.invoice_timing || "Curr").toLowerCase();
-    const targetOffset = recTiming.includes("next") ? -1 : 0;
-    let pDate = new Date(appDate.getFullYear(), appDate.getMonth() + targetOffset, 1);
-    if (earliestMonthDate && pDate.getTime() < earliestMonthDate.getTime()) pDate = earliestMonthDate;
-
-    let exactSlot = null;
-    let primarySlot = null;
-    for (const c of monthCols) {
-      const hDate = headerByCol.get(c);
-      if (!hDate) continue;
-      const isPrimary = hDate.getFullYear() === pDate.getFullYear() && hDate.getMonth() === pDate.getMonth();
-      if (isPrimary) primarySlot = { item, colIdx: c, headerDate: hDate };
-      if (!checkDateTolerance_(pDate, hDate, toleranceMonths)) continue;
-
-      const note = readOutgoingNote_(repo, item, c);
-      if (note.includes(`{App ID: ${appData.id}}`)) continue;
-
-      let candDiff = null;
-      const manMatches = note.match(/\{App ID: (?:PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs);
-      if (manMatches) {
-        for (const blk of manMatches) {
-          const m = blk.match(/\{Amt:\s*(.*?)\}/);
-          if (m?.[1]) {
-            const diff = Math.abs(Math.round(parseFloat(m[1]) * 100) - appAmt);
-            if (diff <= 500 && (candDiff === null || diff < candDiff)) candDiff = diff;
-          }
-        }
-      }
-      const rawVal = readOutgoingAmount_(repo, item, c);
-      const parsedVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? parseMoneyLocal_(rawVal) : 0;
-      const sheetAmtCent = Number.isFinite(parsedVal) ? Math.round(parsedVal * 100) : 0;
-      const hasRealApps = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/.test(note);
-      const rawDiff = Math.abs(sheetAmtCent - appAmt);
-      if (!hasRealApps && sheetAmtCent !== 0 && rawDiff <= 500 && (candDiff === null || rawDiff < candDiff)) candDiff = rawDiff;
-
-      if (candDiff !== null) {
-        const mDiff = Math.abs(hDate.getFullYear() * 12 + hDate.getMonth() - (pDate.getFullYear() * 12 + pDate.getMonth()));
-        const score = (isPrimary ? 0 : 100000) + mDiff * 1000 + candDiff;
-        if (!exactSlot || score < exactSlot.score) exactSlot = { item, colIdx: c, headerDate: hDate, score };
-      }
-    }
-    if (exactSlot) return exactSlot;
-    if (primarySlot && String(modeStr || "").toLowerCase().includes("create")) return primarySlot;
-  }
-  return null;
-}
-
 function applyLockedContractorCostsOnRepoJob_(repo, job) {
   if (!repo || !job || job.tab_type === "pipeline" || job.extra_fields?._matchContractorToBills !== true) {
     return false;
@@ -3896,20 +3745,37 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid = undefined, keyInfoGri
       }
 
       let matched = false;
-      const confMatch = findConfirmedMatchOnRepo_(repo, appData, monthTolerance);
-      if (confMatch) {
+      const expMatchDeps = {
+        parseDateAnyLocal_,
+        parseMoneyLocal_,
+        getContractorItems_,
+        getOutgoingsMonthHeaders_,
+        isFuzzyMatch_,
+        isPlaceholderExpenseId_,
+        getExpRecDateNote_,
+        extractJobExpenseOriginalReceivedDate,
+        checkDateTolerance_,
+        checkExpenseStaleNoteDateGrace_,
+        readOutgoingNote_,
+        readOutgoingAmount_,
+      };
+      const preferOut = prefersOutgoingsDestinationConfirmed_(repo, appData);
+      const tryOutgoings = () => {
+        const outMatch = findOutgoingsMatchOnRepo_(repo, appData, monthTolerance, missingCostMode, expMatchDeps);
+        if (!outMatch) return false;
+        updateOutgoingsNoteCellForExpense_(repo, outMatch.item, outMatch.colIdx, outMatch.headerDate, appData, { updateValue: true, nowDate, absorbedCommMatches });
+        touchedItemIds.add(outMatch.item.id);
+        logs.push(`[Outgoings] Matched ${outMatch.item.name}: ${appData.desc} (£${appData.amt})`);
+        return true;
+      };
+      const tryConfirmed = () => {
+        const confMatch = findConfirmedMatchOnRepo_(repo, appData, monthTolerance, expMatchDeps);
+        if (!confMatch) return false;
         updateConfirmedExpenseOnRepo_(repo, confMatch.job, confMatch.exp, appData);
-        matched = true;
         logs.push(`[Confirmed] Matched ${confMatch.job.customer_name} | ${confMatch.job.job_name}: ${appData.desc} (£${appData.amt})`);
-      } else {
-        const outMatch = findOutgoingsMatchOnRepo_(repo, appData, monthTolerance, missingCostMode);
-        if (outMatch) {
-          updateOutgoingsNoteCellForExpense_(repo, outMatch.item, outMatch.colIdx, outMatch.headerDate, appData, { updateValue: true, nowDate, absorbedCommMatches });
-          touchedItemIds.add(outMatch.item.id);
-          matched = true;
-          logs.push(`[Outgoings] Matched ${outMatch.item.name}: ${appData.desc} (£${appData.amt})`);
-        }
-      }
+        return true;
+      };
+      matched = preferOut ? (tryOutgoings() || tryConfirmed()) : (tryConfirmed() || tryOutgoings());
 
       if (!matched) {
         if (missingCostMode.toLowerCase().includes("create")) {

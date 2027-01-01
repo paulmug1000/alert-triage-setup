@@ -40,7 +40,7 @@ import {
 import { normalizePaymentDateYmd, diffDaysYmd } from "../utils/expensePaymentDateEngine.js";
 import { classifyExpenseCostCategoryFromCoa, normalizeExpenseCostCategory } from "../utils/directCostCategoryHelper.js";
 import { attachExpenseCostCategoryPayload, checkDirectCostsV2SchemaStatus, readExpenseCostCategory } from "./directCostsV2SchemaStatus.js";
-import { resolveDefaultExpenseCategoryForTenant, stepWave10BillJobBudgetPatch_ } from "./directCostsV2JobReadWriteHelpers.js";
+import { applyClearedBillBudgetFormulas, resolveDefaultExpenseCategoryForTenant, stepWave10BillJobBudgetPatch_ } from "./directCostsV2JobReadWriteHelpers.js";
 import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "./nativeMasterComparisonService.js";
@@ -384,6 +384,9 @@ export async function allocateSupplierBillAcrossTargets({
     });
     legNetSum = ROUND2(legNetSum + netAmt);
   }
+  if (Math.abs(billTotals.netGbp) > 0.01 && Math.abs(legNetSum) > 0.01 && Math.sign(legNetSum) !== Math.sign(billTotals.netGbp)) {
+    throw new Error("Net total of allocation legs must match the bill direction.");
+  }
 
   // Check existing placements if NOT replacing them (include unlinked placeholders matching external_app_id)
   const quotedExtId = canonicalExtId
@@ -457,7 +460,7 @@ export async function allocateSupplierBillAcrossTargets({
       if (!targetJobsById.has(leg.jobUuid)) {
         const { data: job, error: jobErr } = await supabase
           .from("pulse_jobs")
-          .select("id, customer_name, job_name, direct_costs, jc_contractor_costs, jc_external_costs, tab_type, field_formulas, semantic_formulas, custom_formulas")
+          .select("id, customer_name, job_name, direct_costs, jc_contractor_costs, jc_external_costs, tab_type, field_formulas, semantic_formulas, custom_formulas, raw_scalars")
           .eq("client_id", cid)
           .eq("id", leg.jobUuid)
           .eq("tab_type", "confirmed")
@@ -513,6 +516,7 @@ export async function allocateSupplierBillAcrossTargets({
       field_formulas: jRow.field_formulas && typeof jRow.field_formulas === "object" ? { ...jRow.field_formulas } : {},
       semantic_formulas: jRow.semantic_formulas && typeof jRow.semantic_formulas === "object" ? { ...jRow.semantic_formulas } : {},
       custom_formulas: jRow.custom_formulas && typeof jRow.custom_formulas === "object" ? { ...jRow.custom_formulas } : {},
+      raw_scalars: jRow.raw_scalars && typeof jRow.raw_scalars === "object" ? { ...jRow.raw_scalars } : {},
     });
   }
   const origOutgYmById = new Map();
@@ -593,14 +597,7 @@ export async function allocateSupplierBillAcrossTargets({
       for (const jId of mutatedJobDcIds) {
         if (origJobDcById.has(jId)) {
           const orig = origJobDcById.get(jId);
-          const rbPatch = isWave10Tenant
-            ? orig
-            : {
-                direct_costs: orig.direct_costs,
-                field_formulas: orig.field_formulas,
-                semantic_formulas: orig.semantic_formulas,
-                custom_formulas: orig.custom_formulas,
-              };
+          const rbPatch = isWave10Tenant ? orig : { direct_costs: orig.direct_costs, field_formulas: orig.field_formulas, semantic_formulas: orig.semantic_formulas, custom_formulas: orig.custom_formulas, raw_scalars: orig.raw_scalars };
           const { error: e } = await supabase.from("pulse_jobs").update(rbPatch).eq("client_id", cid).eq("id", jId);
           if (e) console.warn("[billLineAllocationService] Rollback job direct_costs warning:", e.message);
         }
@@ -796,17 +793,7 @@ export async function allocateSupplierBillAcrossTargets({
           rpcJobContrWorking.set(job.id, step.nextContr);
           rpcJobPtWorking.set(job.id, step.nextPt);
           const prevJobPatch = rpcJobBudgetPatches.get(job.id) || {};
-          const nextFf = { ...(prevJobPatch.field_formulas || (job.field_formulas && typeof job.field_formulas === "object" ? job.field_formulas : {})) };
-          const nextSf = { ...(prevJobPatch.semantic_formulas || (job.semantic_formulas && typeof job.semantic_formulas === "object" ? job.semantic_formulas : {})) };
-          const nextCf = { ...(prevJobPatch.custom_formulas || (job.custom_formulas && typeof job.custom_formulas === "object" ? job.custom_formulas : {})) };
-          for (const fk of step.clearFormulaKeys || []) {
-            delete nextFf[fk];
-            delete nextSf[fk];
-            if (fk === "jc_contractor_costs") delete nextCf["0:10"];
-            if (fk === "jc_external_costs") delete nextCf["0:16"];
-            if (fk === "direct_costs") delete nextCf["0:33"];
-          }
-          rpcJobBudgetPatches.set(job.id, { ...prevJobPatch, ...step.patch, field_formulas: nextFf, semantic_formulas: nextSf, custom_formulas: nextCf });
+          rpcJobBudgetPatches.set(job.id, applyClearedBillBudgetFormulas(job, prevJobPatch, step));
         }
         rpcAllocs.push({
           id: crypto.randomUUID(),
@@ -1104,28 +1091,15 @@ export async function allocateSupplierBillAcrossTargets({
             isWave10: isWave10Tenant,
           });
           subtractedJobBudgets.add(job.id);
-          const nextFf = { ...(job.field_formulas && typeof job.field_formulas === "object" ? job.field_formulas : {}) };
-          const nextSf = { ...(job.semantic_formulas && typeof job.semantic_formulas === "object" ? job.semantic_formulas : {}) };
-          const nextCf = { ...(job.custom_formulas && typeof job.custom_formulas === "object" ? job.custom_formulas : {}) };
-          for (const fk of step.clearFormulaKeys || []) {
-            delete nextFf[fk];
-            delete nextSf[fk];
-            if (fk === "jc_contractor_costs") delete nextCf["0:10"];
-            if (fk === "jc_external_costs") delete nextCf["0:16"];
-            if (fk === "direct_costs") delete nextCf["0:33"];
-          }
-          const { id: _ignoredId, ...budUpdate } = step.patch;
-          const fullBudUpdate = { ...budUpdate, field_formulas: nextFf, semantic_formulas: nextSf, custom_formulas: nextCf };
-          const { error: budErr } = await supabase
-            .from("pulse_jobs")
-            .update(fullBudUpdate)
-            .eq("client_id", cid)
-            .eq("id", job.id);
+          const nextPatch = applyClearedBillBudgetFormulas(job, {}, step);
+          const { id: _ignoredId, ...fullBudUpdate } = nextPatch;
+          const { error: budErr } = await supabase.from("pulse_jobs").update(fullBudUpdate).eq("client_id", cid).eq("id", job.id);
           if (budErr) throw new Error(`Failed updating job direct cost budget: ${budErr.message}`);
           job.direct_costs = step.nextDc;
-          job.field_formulas = nextFf;
-          job.semantic_formulas = nextSf;
-          job.custom_formulas = nextCf;
+          job.field_formulas = nextPatch.field_formulas;
+          job.semantic_formulas = nextPatch.semantic_formulas;
+          job.custom_formulas = nextPatch.custom_formulas;
+          if (nextPatch.raw_scalars) job.raw_scalars = nextPatch.raw_scalars;
           if (isWave10Tenant) {
             job.jc_contractor_costs = step.nextContr;
             job.jc_external_costs = step.nextPt;

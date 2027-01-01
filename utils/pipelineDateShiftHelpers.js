@@ -134,7 +134,8 @@ export function parseAnyJobDateToSerial(val) {
     const y = Number(m[1]);
     const mo = Number(m[2]);
     const d = Number(m[3]);
-    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial_(y, mo, d);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= daysInUtcMonth_(y, mo)) return utcYmdToSerial_(y, mo, d);
+    return null;
   }
 
   // UK DD/MM/YYYY or DD/MM/YY or DD-MM-YYYY
@@ -144,7 +145,8 @@ export function parseAnyJobDateToSerial(val) {
     const mo = Number(m[2]);
     let y = Number(m[3]);
     if (y < 100) y += y >= 70 ? 1900 : 2000;
-    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial_(y, mo, d);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= daysInUtcMonth_(y, mo)) return utcYmdToSerial_(y, mo, d);
+    return null;
   }
 
   // D-MMM-YY / D-MMM-YYYY / D MMM YYYY
@@ -154,7 +156,8 @@ export function parseAnyJobDateToSerial(val) {
     const mo = MONTH_INDEX_BY_ABBR.get(m[2].slice(0, 3).toLowerCase());
     let y = Number(m[3]);
     if (y < 100) y += y >= 70 ? 1900 : 2000;
-    if (mo && d >= 1 && d <= 31) return utcYmdToSerial_(y, mo, d);
+    if (mo && d >= 1 && d <= daysInUtcMonth_(y, mo)) return utcYmdToSerial_(y, mo, d);
+    return null;
   }
 
   // MMM-YY / MMM YY / MMM YYYY
@@ -174,18 +177,34 @@ export function parseAnyJobDateToSerial(val) {
     if (mo >= 1 && mo <= 12) return utcYmdToSerial_(y, mo, 1);
   }
 
-  // Timezone-safe UTC parse for non-ISO month-name date-only strings like "May 15, 2026"
-  if (!/(?:[Zz]|[+\-]\d{2}:?\d{2}|GMT|UTC|\d{1,2}:\d{2})$/i.test(s)) {
-    const parsedUtc = Date.parse(`${s} UTC`);
-    if (Number.isFinite(parsedUtc)) {
-      const dt = new Date(parsedUtc);
-      return utcYmdToSerial_(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
-    }
+  // Strict anchored fallback for US/RFC English month-name dates only (rejects "TBC 2025", "Q2 2025", etc.)
+  const EN_MO = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?";
+  const EN_WD = "(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)";
+  const TIME_TAIL = "(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:AM|PM|Z|GMT|UTC|[+-]\\d{2}:?\\d{2}))?)?";
+  const strictRe1 = new RegExp(`^(${EN_MO})\\s+(\\d{1,2}),?\\s+(\\d{4}|\\d{2})${TIME_TAIL}$`, "i");
+  const strictRe2 = new RegExp(`^${EN_WD},?\\s+(\\d{1,2})\\s+(${EN_MO})\\s+(\\d{4})${TIME_TAIL}$`, "i");
+  const strictRe3 = new RegExp(`^${EN_WD}\\s+(${EN_MO})\\s+(\\d{1,2})\\s+(\\d{4})${TIME_TAIL}$`, "i");
+  let sm = s.match(strictRe1);
+  if (sm) {
+    const mo = MONTH_INDEX_BY_ABBR.get(sm[1].slice(0, 3).toLowerCase());
+    const d = Number(sm[2]);
+    let y = Number(sm[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    return mo && d >= 1 && d <= daysInUtcMonth_(y, mo) ? utcYmdToSerial_(y, mo, d) : null;
   }
-  const parsed = Date.parse(s);
-  if (Number.isFinite(parsed)) {
-    const dt = new Date(parsed);
-    return utcYmdToSerial_(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  sm = s.match(strictRe2);
+  if (sm) {
+    const d = Number(sm[1]);
+    const mo = MONTH_INDEX_BY_ABBR.get(sm[2].slice(0, 3).toLowerCase());
+    const y = Number(sm[3]);
+    return mo && d >= 1 && d <= daysInUtcMonth_(y, mo) ? utcYmdToSerial_(y, mo, d) : null;
+  }
+  sm = s.match(strictRe3);
+  if (sm) {
+    const mo = MONTH_INDEX_BY_ABBR.get(sm[1].slice(0, 3).toLowerCase());
+    const d = Number(sm[2]);
+    const y = Number(sm[3]);
+    return mo && d >= 1 && d <= daysInUtcMonth_(y, mo) ? utcYmdToSerial_(y, mo, d) : null;
   }
   return null;
 }
@@ -409,8 +428,14 @@ export function resolveJobDisplayDates(job, { dateRules = null, todayYmd = "" } 
     const resolvedNoEnd = Boolean(
       baseNoEnd || isNoEndDateSentinel(rawEndDate) || isNoEndDateSentinel(baseEnd)
     );
+    const hasExplicitPushedEnd = typeof job.pushedEndDate === "string" && Boolean(job.pushedEndDate.trim());
+    const isAttachedSummaryShape = job.pushedEndDate === undefined && job.rawEndDate !== undefined;
     const isEndDatePushed = Boolean(
-      !resolvedNoEnd && rawEndDate && (job.pushedEndDate || job.rawEndDate !== undefined)
+      !resolvedNoEnd &&
+        rawEndDate &&
+        !isNoEndDateSentinel(rawEndDate) &&
+        (hasExplicitPushedEnd ||
+          (isAttachedSummaryShape && parseAnyJobDateToSerial(rawEndDate) !== null && rawEndDate !== baseEnd))
     );
     const displayEndDate = isEndDatePushed ? (job.pushedEndDate || baseEnd) : baseEnd;
 

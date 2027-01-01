@@ -9,6 +9,8 @@ import {
 import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isVariableRetainerRow, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood, formatJobEndDateDisplay, evaluateInvoicePlacementDateMismatch, resolveEffectiveAlertRechargedAmount } from "../utils/helpers";
 import { resolveJobMatchCardPlacementTarget, shouldExcludeInvoiceSlotFromProjectedTotal } from "../utils/jobItemsHelpers";
 import { formatMoney, parseMoney } from "../utils/formatMoney";
+import { JobPushedDateText } from "./PushedDateIndicator";
+import { copyPushedDateFields } from "../utils/pipelineDateShiftHelpers";
 
 /**
  * Normalizes either raw rows from fetchJobRowsForDisplay (which have isParent: true on row 0)
@@ -138,6 +140,7 @@ export function buildJobsFromRows(input, fallbackDetails = null) {
         projectRetainer,
         startDate,
         endDate,
+        ...copyPushedDateFields(j),
         tabName,
         ...(likelihood !== undefined ? { likelihood } : {}),
         projectCode: j.projectCode || p?.projectCode || fbProjectCode
@@ -717,12 +720,16 @@ export default function JobMatchCard({
 
         <div>
           <span style={{ color: "#64748b", fontWeight: "500" }}>Start date: </span>
-          <strong style={{ color: "#111827" }}>{startDateVal || "(blank)"}</strong>
+          <strong style={{ color: "#111827" }}>
+            {!isConfirmed ? <JobPushedDateText job={normalizedJob} field="start" iconSize={10} formatDate={(v) => v || "(blank)"} /> : (startDateVal || "(blank)")}
+          </strong>
         </div>
 
         <div>
           <span style={{ color: "#64748b", fontWeight: "500" }}>End date: </span>
-          <strong style={{ color: "#111827" }}>{formatJobEndDateDisplay(endDateVal, "(blank)")}</strong>
+          <strong style={{ color: "#111827" }}>
+            {!isConfirmed ? <JobPushedDateText job={normalizedJob} field="end" iconSize={10} formatDate={(v) => formatJobEndDateDisplay(v, "(blank)")} /> : formatJobEndDateDisplay(endDateVal, "(blank)")}
+          </strong>
         </div>
 
         {!isConfirmed && likelihoodVal !== null && likelihoodVal !== undefined && String(likelihoodVal).trim() !== "" && (

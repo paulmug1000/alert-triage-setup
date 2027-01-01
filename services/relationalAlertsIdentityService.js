@@ -21,6 +21,7 @@
  */
 
 import { createHash } from "crypto";
+import { evaluateLearnedRecurringIgnore } from "../utils/matchingLearningEngine.js";
 import {
   ACTIONABLE_ALERT_TYPE_ORDER,
   INFO_ALERT_TYPE_ORDER,
@@ -1324,4 +1325,66 @@ export function filterSupersededNewJobSweepItems(sweepItems, supersededKeys, der
     });
     return filtered.length === (it.alerts || []).length ? it : { ...it, alerts: filtered };
   });
+}
+
+export function mapLegacyStatusToPulseAlertStatus(legacyStatus) {
+  const s = String(legacyStatus || "").trim().toLowerCase();
+  if (s === "cached" || s === "active") return "active";
+  if (s === "task" || s === "snoozed") return "snoozed";
+  if (s === "task_resolved" || s === "snoozed_resolved") return "snoozed_resolved";
+  if (s === "pending_automation") return "pending_automation";
+  if (s === "ignored") return "ignored";
+  if (s === "accepted") return "accepted";
+  if (s === "auto_resolved" || s === "superseded") return "auto_resolved";
+  return "active";
+}
+
+export function mapPulseAlertStatusToLegacyStatus(pulseStatus) {
+  const s = String(pulseStatus || "").trim().toLowerCase();
+  if (s === "active") return "cached";
+  if (s === "snoozed") return "task";
+  if (s === "snoozed_resolved") return "task_resolved";
+  if (s === "pending_automation") return "pending_automation";
+  if (s === "ignored") return "ignored";
+  if (s === "accepted") return "accepted";
+  if (s === "auto_resolved") return "auto_resolved";
+  return "cached";
+}
+
+export function getClientAlertsExecMode(clientRowOrCtx) {
+  const raw = String(
+    clientRowOrCtx?.alerts_exec_mode ||
+    clientRowOrCtx?.alertsExecMode ||
+    clientRowOrCtx?.metadata?.alerts_exec_mode ||
+    "legacy"
+  ).trim().toLowerCase();
+  return VALID_ALERTS_EXEC_MODES.includes(raw) ? raw : "legacy";
+}
+
+export function resolveLearnedAutoIgnoreForNewAlert(learnedBundle, derived, snapshotClean, initialStatus, nowIso) {
+  if (
+    learnedBundle?.enabled &&
+    (initialStatus === "active" || initialStatus === "pending_automation") &&
+    (derived?.alertType === "crmPipeAppDiscr" ||
+      derived?.alertType === "crmConfAppDiscr" ||
+      derived?.alertType === "invoiceDashboardDiscr")
+  ) {
+    const ignRes = evaluateLearnedRecurringIgnore(learnedBundle, {
+      ...snapshotClean,
+      alertType: derived.alertType,
+    });
+    if (ignRes.matched && ignRes.shouldAutoIgnore) {
+      const autoIgnoreReason = `[Auto-ignored by learned rule] ${ignRes.ignoreReason || "Recurring ignore rule"}`;
+      return {
+        initialStatus: "ignored",
+        ignoreReason: autoIgnoreReason,
+        historyEntry: { at: nowIso, event: "auto_ignored_learned_rule", status: "ignored", reason: autoIgnoreReason },
+      };
+    }
+  }
+  return {
+    initialStatus,
+    ignoreReason: "",
+    historyEntry: { at: nowIso, event: "created", status: initialStatus },
+  };
 }

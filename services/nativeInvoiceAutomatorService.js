@@ -835,6 +835,7 @@ function checkCapacity_(row, headerMap, newAmount, slotIndex, jobRevenue, groupR
   return newTotal <= Math.round(jobRevenue) + capacityBuffer;
 }
 
+import { evaluateLearnedInvoiceClientMatch } from "../utils/matchingLearningEngine.js";
 export function findSlotWithTolerance_(
   invoiceData,
   confirmedData,
@@ -851,7 +852,9 @@ export function findSlotWithTolerance_(
     knownCodesMap = null,
     consolidatedClientsMap = null,
     diagnostics = null,
+    learnedBundle = null,
   } = options || {};
+  const mClient_ = (r) => { const bm = scoreClientMatch_(sourceClient, r[clientIndex]); if (bm.score > 0 || !learnedBundle?.enabled) return bm; const lc = evaluateLearnedInvoiceClientMatch(learnedBundle, sourceClient, r[clientIndex]); return lc.matched && lc.tier === "confirmed" && (!lc.isUmbrellaCandidate || computeJobHintBonus_(invoiceData, r, headerMap, { allowLineDescriptions: true }) >= 15) ? { score: 85, isExact: false, isLearnedAlias: true } : bm; };
 
   const clientIndex = headerMap["Client"];
   const sourceClient = invoiceData.client ? invoiceData.client.toString().trim().toLowerCase() : "";
@@ -1153,7 +1156,7 @@ export function findSlotWithTolerance_(
   const pass1Candidates = [];
   for (let i = 1; i < confirmedData.length; i++) {
     const row = confirmedData[i];
-    const clientMatch = scoreClientMatch_(sourceClient, row[clientIndex]);
+    const clientMatch = mClient_(row);
     if (clientMatch.score <= 0) continue;
     const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
     const ctx = resolveJobGroupContext_(i);
@@ -1262,6 +1265,7 @@ export function findSlotWithTolerance_(
                 matchType: "Full",
                 clientScore: clientMatch.score,
                 isExactClient: clientMatch.isExact,
+              isLearnedClientAlias: Boolean(clientMatch.isLearnedAlias),
                 clientNormKey,
                 jobHintBonus,
                 slotPriority: isAutoPlaceholder ? 2 : 3,
@@ -1303,6 +1307,7 @@ export function findSlotWithTolerance_(
               matchType: "Full",
               clientScore: clientMatch.score,
               isExactClient: clientMatch.isExact,
+              isLearnedClientAlias: Boolean(clientMatch.isLearnedAlias),
               clientNormKey,
               jobHintBonus,
               slotPriority: 1,
@@ -1383,7 +1388,7 @@ export function findSlotWithTolerance_(
 
     for (let i = 1; i < confirmedData.length; i++) {
       const row = confirmedData[i];
-      const clientMatch = scoreClientMatch_(sourceClient, row[clientIndex]);
+      const clientMatch = mClient_(row);
       if (clientMatch.score <= 0) continue;
       const ctx = resolveJobGroupContext_(i);
       if (ctx.parentIdx !== i) continue;
@@ -1448,7 +1453,7 @@ export function findSlotWithTolerance_(
     const pass2Candidates = [];
     for (let i = 1; i < confirmedData.length; i++) {
       const row = confirmedData[i];
-      const clientMatch = scoreClientMatch_(sourceClient, row[clientIndex]);
+      const clientMatch = mClient_(row);
       if (clientMatch.score <= 0) continue;
       const ctx = resolveJobGroupContext_(i);
       if (ctx.isRetainer) continue;

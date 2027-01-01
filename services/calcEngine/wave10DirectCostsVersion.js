@@ -38,14 +38,14 @@ export function normalizeJobCostingPct(rawVal, fallback = 0) {
   if (rawVal === undefined || rawVal === null || rawVal === "") return fallback;
   if (typeof rawVal === "number") {
     if (!Number.isFinite(rawVal) || rawVal < 0) return fallback;
-    const ratio = rawVal > 1 ? rawVal / 100 : rawVal;
+    const ratio = rawVal > 10 ? rawVal / 100 : rawVal;
     return Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
   }
   const str = String(rawVal).trim();
   if (!str) return fallback;
   const parsed = parseAccountingFloat(str, { stripPercent: true, strict: true });
   if (parsed === null || !Number.isFinite(parsed) || parsed < 0) return fallback;
-  const ratio = !str.endsWith("%") && parsed > 1 ? parsed / 100 : parsed;
+  const ratio = !str.endsWith("%") && parsed > 10 ? parsed / 100 : parsed;
   return Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
 }
 
@@ -68,20 +68,9 @@ export function parseJobCostingPctInput(rawVal, fallback = 0) {
 }
 
 export function formatJobCostingPctDisplay(rawRatio) {
-  if (rawRatio === undefined || rawRatio === null || rawRatio === "") return "0%";
-  let ratio;
-  if (typeof rawRatio === "number") {
-    if (!Number.isFinite(rawRatio) || rawRatio < 0) return "0%";
-    ratio = rawRatio;
-  } else {
-    const str = String(rawRatio).trim();
-    if (!str) return "0%";
-    const parsed = parseAccountingFloat(str, { stripPercent: true, strict: true });
-    if (parsed === null || !Number.isFinite(parsed) || parsed < 0) return "0%";
-    ratio = parsed;
-  }
-  const clamped = Math.max(0, Math.min(10, Math.round(ratio * 1e8) / 1e8));
-  const pct = Math.round(clamped * 1e8) / 1e6;
+  const normalized = normalizeJobCostingPct(rawRatio, null);
+  if (normalized === null || !Number.isFinite(normalized) || normalized < 0) return "0%";
+  const pct = Math.round(normalized * 1e8) / 1e6;
   return `${pct}%`;
 }
 

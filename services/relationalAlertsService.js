@@ -36,7 +36,12 @@ import {
   consolidateSingletonAlertCandidates, createProactiveSweepSubjectMatcher,
   deriveAlertSubjectAndCondition,
   normalizeCanonicalAlertCategory,
+  mapLegacyStatusToPulseAlertStatus,
+  mapPulseAlertStatusToLegacyStatus,
+  getClientAlertsExecMode,
+  resolveLearnedAutoIgnoreForNewAlert,
 } from "./relationalAlertsIdentityService.js";
+export { mapLegacyStatusToPulseAlertStatus, mapPulseAlertStatusToLegacyStatus, getClientAlertsExecMode };
 import {
   buildAlertFingerprintLegacy,
   buildCrmLegacyCompatFingerprints,
@@ -95,40 +100,6 @@ function toIsoOrNull_(val) {
   if (!s) return null;
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
-
-export function mapLegacyStatusToPulseAlertStatus(legacyStatus) {
-  const s = String(legacyStatus || "").trim().toLowerCase();
-  if (s === "cached" || s === "active") return "active";
-  if (s === "task" || s === "snoozed") return "snoozed";
-  if (s === "task_resolved" || s === "snoozed_resolved") return "snoozed_resolved";
-  if (s === "pending_automation") return "pending_automation";
-  if (s === "ignored") return "ignored";
-  if (s === "accepted") return "accepted";
-  if (s === "auto_resolved" || s === "superseded") return "auto_resolved";
-  return "active";
-}
-
-export function mapPulseAlertStatusToLegacyStatus(pulseStatus) {
-  const s = String(pulseStatus || "").trim().toLowerCase();
-  if (s === "active") return "cached";
-  if (s === "snoozed") return "task";
-  if (s === "snoozed_resolved") return "task_resolved";
-  if (s === "pending_automation") return "pending_automation";
-  if (s === "ignored") return "ignored";
-  if (s === "accepted") return "accepted";
-  if (s === "auto_resolved") return "auto_resolved";
-  return "cached";
-}
-
-export function getClientAlertsExecMode(clientRowOrCtx) {
-  const raw = String(
-    clientRowOrCtx?.alerts_exec_mode ||
-    clientRowOrCtx?.alertsExecMode ||
-    clientRowOrCtx?.metadata?.alerts_exec_mode ||
-    "legacy"
-  ).trim().toLowerCase();
-  return VALID_ALERTS_EXEC_MODES.includes(raw) ? raw : "legacy";
 }
 
 const ALERTS_MODE_MAP_TTL_MS = 30_000;
@@ -1706,7 +1677,7 @@ export async function reconcileClientPulseAlerts(
       ? preloadedBundle.employees
       : null;
 
-  const [lookups, existingRes, uncappedExtras] = await Promise.all([
+  const [lookups, existingRes, uncappedExtras, learnedBundle] = await Promise.all([
     loadClientAlertEntityLookups(sb, clientId, { preloadedBundle }),
     fetchAllPagedRows(() =>
       sb
@@ -1722,6 +1693,9 @@ export async function reconcileClientPulseAlerts(
         preloadedEmployees: preloadedEmps,
       })
       : Promise.resolve([]),
+    import("./matchingLearningService.js")
+      .then(({ loadClientMatchingLearningBundle }) => loadClientMatchingLearningBundle(sb, { clientId }))
+      .catch(() => null),
   ]);
 
   const existingRows = existingRes?.data || [];
@@ -2064,15 +2038,18 @@ export async function reconcileClientPulseAlerts(
         } else if (initialStatus === "active" && isLegacyPendingInitial && !isLegacyCachedInitial) {
           initialStatus = "pending_automation";
         }
+        const ignMeta = resolveLearnedAutoIgnoreForNewAlert(learnedBundle, derived, snapshotClean, initialStatus, nowIso);
+        initialStatus = ignMeta.initialStatus;
         const newRow = buildRowFromDerived_(derived, {
           status: initialStatus,
+          ...(ignMeta.ignoreReason ? { ignore_reason: ignMeta.ignoreReason } : {}),
           alert_summary: summary,
           beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap),
           payload: snapshotClean,
           first_seen_at: nowIso,
           last_seen_at: nowIso,
           last_rechecked_at: nowIso,
-          history: [{ at: nowIso, event: "created", status: initialStatus }],
+          history: [ignMeta.historyEntry],
         });
         applyCachedOptionsToPulseRow_(newRow, "", Boolean(schema.cachedOptionsReady));
         byTypeSubject.set(compositeKey, newRow);

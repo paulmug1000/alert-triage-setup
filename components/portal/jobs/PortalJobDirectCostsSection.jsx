@@ -28,6 +28,10 @@ export default function PortalJobModalDirectCostsSection({
   jcRevLockedTitle = "",
   dcDisabled = false,
   dcLockedTitle = "",
+  contrDisabled = undefined,
+  contrLockedTitle = undefined,
+  ptDisabled = undefined,
+  ptLockedTitle = undefined,
   isPersistedEditingJob = false,
   canManageAdvanced = false,
   externalSheetLinkingEnabled = false,
@@ -39,8 +43,13 @@ export default function PortalJobModalDirectCostsSection({
 }) {
   const effectiveDcDisabled = Boolean(isReadOnly || dcDisabled);
   const effectiveDcTitle = dcLockedTitle || undefined;
+  const effectiveContrDisabled = Boolean(isReadOnly || (contrDisabled !== undefined ? contrDisabled : dcDisabled));
+  const effectiveContrTitle = (contrLockedTitle !== undefined ? contrLockedTitle : dcLockedTitle) || undefined;
+  const effectivePtDisabled = Boolean(isReadOnly || (ptDisabled !== undefined ? ptDisabled : dcDisabled));
+  const effectivePtTitle = (ptLockedTitle !== undefined ? ptLockedTitle : dcLockedTitle) || undefined;
   const revExtLink = editingJob?.externalSheetLinks?.revenue || null;
-  const dcExtLink = editingJob?.externalSheetLinks?.directCosts || null;
+  const contrExtLink = editingJob?.externalSheetLinks?.directContractorCosts || null;
+  const ptExtLink = editingJob?.externalSheetLinks?.directPassthroughCosts || null;
   const useContr = Boolean(editingJob?.useDirectContractorCosts);
   const usePt = Boolean(editingJob?.useDirectPassthroughCosts);
   const jcPct = Number(editingJob?.jobCostingPct) || 0;
@@ -165,14 +174,14 @@ export default function PortalJobModalDirectCostsSection({
       {(showContr || showPt) && (
         <div className="modal-form-row modal-form-row-jc" style={{ display: "grid", gridTemplateColumns: gridCols, gap: "0.75rem" }}>
           {showContr && (
-            <div title={effectiveDcTitle}>
+            <div title={effectiveContrTitle}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "2px" }}>
                 <label style={formLabelStyle}>
                   Contractor costs
                   {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col K</span> : null}
                 </label>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                  {jcPct > 0 && !effectiveDcDisabled && (
+                  {jcPct > 0 && !effectiveContrDisabled && (
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
                       <input
                         type="checkbox"
@@ -182,47 +191,47 @@ export default function PortalJobModalDirectCostsSection({
                       Apply {(jcPct * 100).toFixed(2).replace(/\.00$/, "")}%
                     </label>
                   )}
-                  {!showPt && isPersistedEditingJob && !isRetainerRow3 && !isVarRetainerRow3 && typeof onOpenExternalFieldLink === "function" && (
+                  {isPersistedEditingJob && !isRetainerRow3 && !isVarRetainerRow3 && typeof onOpenExternalFieldLink === "function" && (
                     <ExternalSheetFieldTrigger
                       canManageAdvanced={canManageAdvanced}
                       externalSheetLinkingEnabled={externalSheetLinkingEnabled}
                       isSysAdmin={isSysAdmin}
-                      fieldLabel="direct costs"
-                      link={dcExtLink}
+                      fieldLabel="contractor costs"
+                      link={contrExtLink}
                       compact
-                      onClick={() => onOpenExternalFieldLink("directCosts", dcExtLink)}
+                      onClick={() => onOpenExternalFieldLink("directContractorCosts", contrExtLink)}
                     />
                   )}
                 </div>
               </div>
               <input
                 type="text"
-                disabled={effectiveDcDisabled}
-                readOnly={effectiveDcDisabled}
-                title={effectiveDcTitle}
+                disabled={effectiveContrDisabled}
+                readOnly={effectiveContrDisabled}
+                title={effectiveContrTitle}
                 value={editingJob.contractorCosts ?? ""}
                 placeholder={jcPct > 0 && !optOut ? `Auto: ${fmt(autoPreview)}` : `${currencySymbol}0`}
                 onChange={(e) => {
-                  if (effectiveDcDisabled) return;
+                  if (effectiveContrDisabled) return;
                   updateJobCostingField({ contractorCosts: e.target.value });
                 }}
                 style={{
                   ...formInputStyle,
-                  ...(effectiveDcDisabled ? { background: "#f1f5f9", color: "#64748b", cursor: "not-allowed" } : {}),
+                  ...(effectiveContrDisabled ? { background: "#f1f5f9", color: "#64748b", cursor: "not-allowed" } : {}),
                 }}
               />
               {editingJobCostMatchInfo?.isConfirmed && !isRetainerRow3 && !isVarRetainerRow3 && (
                 <div style={{ marginTop: "4px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11px", fontWeight: 600, color: effectiveDcDisabled ? "#94a3b8" : "#334155", cursor: effectiveDcDisabled ? "not-allowed" : "pointer" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11px", fontWeight: 600, color: effectiveContrDisabled ? "#94a3b8" : "#334155", cursor: effectiveContrDisabled ? "not-allowed" : "pointer" }}>
                     <input
                       type="checkbox"
-                      disabled={effectiveDcDisabled}
+                      disabled={effectiveContrDisabled}
                       checked={Boolean(editingJob.matchContractorToBills)}
                       onChange={(e) => updateJobCostingField({ matchContractorToBills: e.target.checked })}
                     />
                     Auto-match attached bills
                   </label>
-                  {!effectiveDcDisabled && !editingJob.matchContractorToBills && editingJobCostMatchInfo.contractorMatchTarget && (
+                  {!effectiveContrDisabled && !editingJob.matchContractorToBills && editingJobCostMatchInfo.contractorMatchTarget && (
                     <button
                       type="button"
                       onClick={() => updateJobCostingField({ contractorCosts: fmt(editingJobCostMatchInfo.contractorMatchTarget.targetContractorCosts), matchContractorToBills: false })}
@@ -237,41 +246,41 @@ export default function PortalJobModalDirectCostsSection({
           )}
 
           {showPt && (
-            <div title={effectiveDcTitle}>
+            <div title={effectivePtTitle}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "2px" }}>
                 <label style={formLabelStyle}>
                   Pass-through costs
                   {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col Q</span> : null}
                 </label>
-                {!showBoth && isPersistedEditingJob && !isRetainerRow3 && !isVarRetainerRow3 && typeof onOpenExternalFieldLink === "function" && (
+                {isPersistedEditingJob && !isRetainerRow3 && !isVarRetainerRow3 && typeof onOpenExternalFieldLink === "function" && (
                   <ExternalSheetFieldTrigger
                     canManageAdvanced={canManageAdvanced}
                     externalSheetLinkingEnabled={externalSheetLinkingEnabled}
                     isSysAdmin={isSysAdmin}
-                    fieldLabel="direct costs"
-                    link={dcExtLink}
+                    fieldLabel="pass-through costs"
+                    link={ptExtLink}
                     compact
-                    onClick={() => onOpenExternalFieldLink("directCosts", dcExtLink)}
+                    onClick={() => onOpenExternalFieldLink("directPassthroughCosts", ptExtLink)}
                   />
                 )}
               </div>
               <input
                 type="text"
-                disabled={effectiveDcDisabled}
-                readOnly={effectiveDcDisabled}
-                title={effectiveDcTitle}
+                disabled={effectivePtDisabled}
+                readOnly={effectivePtDisabled}
+                title={effectivePtTitle}
                 value={editingJob.externalCosts ?? ""}
                 placeholder={`${currencySymbol}0`}
                 onChange={(e) => {
-                  if (effectiveDcDisabled) return;
+                  if (effectivePtDisabled) return;
                   updateJobCostingField({ externalCosts: e.target.value });
                 }}
                 style={{
                   ...formInputStyle,
-                  ...(effectiveDcDisabled ? { background: "#f1f5f9", color: "#64748b", cursor: "not-allowed" } : {}),
+                  ...(effectivePtDisabled ? { background: "#f1f5f9", color: "#64748b", cursor: "not-allowed" } : {}),
                 }}
               />
-              {!showBoth && editingJobCostMatchInfo?.isConfirmed && !isRetainerRow3 && !isVarRetainerRow3 && !effectiveDcDisabled && editingJobCostMatchInfo.directCostsMatchTarget && (
+              {!showBoth && editingJobCostMatchInfo?.isConfirmed && !isRetainerRow3 && !isVarRetainerRow3 && !effectivePtDisabled && editingJobCostMatchInfo.directCostsMatchTarget && (
                 <button
                   type="button"
                   onClick={() => updateJobCostingField({ externalCosts: fmt(editingJobCostMatchInfo.directCostsMatchTarget.targetDirectCosts) })}
@@ -289,17 +298,6 @@ export default function PortalJobModalDirectCostsSection({
                 <label style={formLabelStyle}>
                   {isRetainerRow3 ? "Total monthly direct costs (excl. VAT)" : "Total direct costs (excl. VAT)"}
                 </label>
-                {isPersistedEditingJob && !isRetainerRow3 && !isVarRetainerRow3 && typeof onOpenExternalFieldLink === "function" && (
-                  <ExternalSheetFieldTrigger
-                    canManageAdvanced={canManageAdvanced}
-                    externalSheetLinkingEnabled={externalSheetLinkingEnabled}
-                    isSysAdmin={isSysAdmin}
-                    fieldLabel="direct costs"
-                    link={dcExtLink}
-                    compact
-                    onClick={() => onOpenExternalFieldLink("directCosts", dcExtLink)}
-                  />
-                )}
               </div>
               <input
                 type="text"

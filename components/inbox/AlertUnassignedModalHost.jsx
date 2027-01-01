@@ -215,6 +215,8 @@ export default function AlertUnassignedModalHost({
         isLoading={loading}
         isSysAdmin={isSysAdmin}
         isReadOnly={isReadOnly}
+        learnedMatchingBundle={payload?.learnedMatchingBundle || null}
+        smartMatchingEnabled={payload?.smartMatchingEnabled !== false}
         onClose={onClose}
         onOpenItemDetails={(it) => setDetailRef({ id: it.id })}
         onCreateNewJob={mode === "invoices" ? (inv) => setNewJobModalInv(inv) : null}

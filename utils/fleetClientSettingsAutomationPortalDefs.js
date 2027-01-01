@@ -140,7 +140,7 @@ export const FLEET_AUTOMATION_PORTAL_SETTING_DEFS = Object.freeze([
     id: "automation.postMonthEndAlertDays",
     section: "automation",
     group: "Schedules and timing",
-    label: "Days after month-end for alerts",
+    label: "Days delay for unbilled / unreceived alerts",
     cellRef: "",
     kind: "number",
     tier: 1,
@@ -151,7 +151,7 @@ export const FLEET_AUTOMATION_PORTAL_SETTING_DEFS = Object.freeze([
     defaultValue: "5",
     jumpSection: "automation",
     jumpSettingId: "setting-automation-postMonthEndAlertDays",
-    keywords: "post month end alert grace days unbilled unreceived",
+    keywords: "post month end job end project milestone alert grace days unbilled unreceived",
   },
   // Invoices automation
   {

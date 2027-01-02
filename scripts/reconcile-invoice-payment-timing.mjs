@@ -18,17 +18,6 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { getSupabaseAdmin, fetchAllPagedRows } from "../services/supabaseClient.js";
-import { loadTenantKeyInfo } from "../services/tenantKeyInfoService.js";
-import { loadClientCustomerPaymentStats } from "../services/customerPaymentStatsService.js";
-import {
-  checkInvoiceTimingSchemaStatus,
-  extractAccountingInvoiceOverrideMeta,
-  extractJobInvoiceTimingMeta,
-  getFallbackAccountingOverridesMap,
-} from "../services/invoiceTimingSchemaStatus.js";
-import { reconcileClientUnpaidInvoiceEffectiveDates } from "../services/invoicePaymentDateService.js";
-import { waitForPendingOutboundSheetBridge } from "../services/clientSheetBridgeService.js";
 import {
   isAutoPlaceholderInvoiceSlot,
   lookupCustomerPaymentStatPure,
@@ -42,7 +31,7 @@ import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js
 const INACTIVE_STATUSES = new Set(["archived", "inactive", "suspended"]);
 
 function loadEnvLocalIfNeeded() {
-  if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) return;
+  if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY && process.env.REDIS_URL) return;
   const candidates = [
     path.join(process.cwd(), ".env.local"),
     path.join(process.cwd(), "pulse-management-system", ".env.local"),
@@ -99,7 +88,15 @@ function isCreditNoteAcctRow(acct) {
   return t === "ACCRECCREDIT" || t === "CREDITMEMO" || Number(acct.total || 0) < -0.005;
 }
 
-async function previewClientReconciliation(sb, clientRow, timingStatus, todayYmd, sampleLimit) {
+async function previewClientReconciliation(sb, clientRow, timingStatus, todayYmd, sampleLimit, deps) {
+  const {
+    fetchAllPagedRows,
+    loadTenantKeyInfo,
+    loadClientCustomerPaymentStats,
+    extractAccountingInvoiceOverrideMeta,
+    extractJobInvoiceTimingMeta,
+    getFallbackAccountingOverridesMap,
+  } = deps;
   const cid = clientRow.id;
   const [tki, statsByCustomer] = await Promise.all([
     loadTenantKeyInfo(cid, { supabase: sb }),
@@ -281,6 +278,34 @@ async function previewClientReconciliation(sb, clientRow, timingStatus, todayYmd
 
 async function main() {
   loadEnvLocalIfNeeded();
+  const [
+    { getSupabaseAdmin, fetchAllPagedRows },
+    { loadTenantKeyInfo },
+    { loadClientCustomerPaymentStats },
+    {
+      checkInvoiceTimingSchemaStatus,
+      extractAccountingInvoiceOverrideMeta,
+      extractJobInvoiceTimingMeta,
+      getFallbackAccountingOverridesMap,
+    },
+    { reconcileClientUnpaidInvoiceEffectiveDates },
+    { waitForPendingOutboundSheetBridge },
+  ] = await Promise.all([
+    import("../services/supabaseClient.js"),
+    import("../services/tenantKeyInfoService.js"),
+    import("../services/customerPaymentStatsService.js"),
+    import("../services/invoiceTimingSchemaStatus.js"),
+    import("../services/invoicePaymentDateService.js"),
+    import("../services/clientSheetBridgeService.js"),
+  ]);
+  const previewDeps = {
+    fetchAllPagedRows,
+    loadTenantKeyInfo,
+    loadClientCustomerPaymentStats,
+    extractAccountingInvoiceOverrideMeta,
+    extractJobInvoiceTimingMeta,
+    getFallbackAccountingOverridesMap,
+  };
   const opts = parseArgs(process.argv.slice(2));
   const sb = getSupabaseAdmin();
   if (!sb) {
@@ -340,7 +365,7 @@ async function main() {
       });
       console.log(JSON.stringify({ clientName: c.client_name, applied: true, ...res }));
     } else {
-      const preview = await previewClientReconciliation(sb, c, timingStatus, todayYmd, opts.sampleLimit);
+      const preview = await previewClientReconciliation(sb, c, timingStatus, todayYmd, opts.sampleLimit, previewDeps);
       console.log(JSON.stringify(preview, null, 2));
     }
   }

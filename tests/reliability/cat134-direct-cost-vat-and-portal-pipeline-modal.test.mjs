@@ -444,7 +444,8 @@ test("Cat134.7: PortalJobsView renders slim Pipeline sections ('Invoices' / 'Dir
   assert.match(src, /Monthly revenue \(excl\. VAT\) \*/);
   assert.match(src, /Monthly direct costs \(excl\. VAT\) \*/);
   assert.match(src, /productLineOptions\.length > 0/);
-  assert.match(src, /className="modal-form-row modal-form-row-5"/);
+  assert.match(src, /className="modal-form-row modal-form-row-4"/);
+  assert.match(src, /isLeadSourceRelevant/);
   assert.match(src, /hidePipelineDirectCostsSection/);
   assert.match(src, /hasRealOrManualInvoices/);
   assert.match(src, /hasRealOrManualExpenses/);

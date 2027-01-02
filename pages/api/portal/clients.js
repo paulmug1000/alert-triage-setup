@@ -7,6 +7,7 @@ import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../../service
 import { memoryCache } from "../../../services/cacheService.js";
 import { redisClient, ensureRedisConnected } from "../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { extractPortalMenuFlagsFromFeatureFlags } from "../../../utils/portalMenuFlags.js";
 
 function extractSheetIdFromUrl(url) {
   if (!url) return "";
@@ -46,11 +47,32 @@ export default async function handler(req, res) {
         try {
           const sb = getSupabaseAdmin();
           if (sb) {
-            const { data: dbClients, error: sbErr } = await sb
-              .from("clients")
-              .select("id, client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url")
-              .order("client_name", { ascending: true });
+            const [{ data: dbClients, error: sbErr }, kiRows] = await Promise.all([
+              sb
+                .from("clients")
+                .select("id, client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url")
+                .order("client_name", { ascending: true }),
+              (async () => {
+                try {
+                  const { data, error } = await sb
+                    .from("tenant_key_info")
+                    .select("client_id, client_name, normalized_key, portal_feature_flags");
+                  if (error) return [];
+                  return Array.isArray(data) ? data : [];
+                } catch {
+                  return [];
+                }
+              })(),
+            ]);
             if (!sbErr && Array.isArray(dbClients) && dbClients.length > 0) {
+              const kiById = new Map();
+              const kiByNorm = new Map();
+              const kiByName = new Map();
+              for (const k of kiRows) {
+                if (k.client_id) kiById.set(String(k.client_id), k);
+                if (k.normalized_key) kiByNorm.set(String(k.normalized_key).trim().toLowerCase(), k);
+                if (k.client_name) kiByName.set(String(k.client_name).trim().toLowerCase(), k);
+              }
               fresh = [];
               for (const c of dbClients) {
                 const effectiveStatus = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
@@ -72,6 +94,14 @@ export default async function handler(req, res) {
                 const metaSetupMode = Boolean(c?.metadata?.setupMode);
                 const metaPulseLive = !metaSetupMode || Boolean(c?.metadata?.pulseLive);
                 const metaSelfServe = c?.metadata?.selfServeEdition === true;
+                const ki =
+                  kiById.get(String(c.id)) ||
+                  kiByNorm.get(normKey.toLowerCase()) ||
+                  kiByName.get(clientName.toLowerCase()) ||
+                  null;
+                const menuFlags = extractPortalMenuFlagsFromFeatureFlags(ki?.portal_feature_flags, {
+                  selfServeEdition: metaSelfServe,
+                });
                 fresh.push({
                   clientId: c.id,
                   clientName,
@@ -80,6 +110,10 @@ export default async function handler(req, res) {
                   _metaSetupMode: metaSetupMode,
                   _metaPulseLive: metaPulseLive,
                   _metaSelfServe: metaSelfServe,
+                  hasCash: menuFlags.hasCash,
+                  hasBudget: menuFlags.hasBudget,
+                  hasTaxes: menuFlags.hasTaxes,
+                  hasLeadSourceAnalysis: menuFlags.hasLeadSourceAnalysis,
                 });
               }
             }
@@ -134,7 +168,8 @@ export default async function handler(req, res) {
       list.every(
         (c) =>
           Boolean(c?.clientId) &&
-          (typeof c?._metaSelfServe === "boolean" || typeof c?.selfServeEdition === "boolean")
+          (typeof c?._metaSelfServe === "boolean" || typeof c?.selfServeEdition === "boolean") &&
+          typeof c?.hasCash === "boolean"
       );
     let usedCache = false;
     let allClients = !bypassCache ? memoryCache.get(cacheKey) : null;
@@ -276,12 +311,19 @@ export default async function handler(req, res) {
           (staffCanAccessPma ||
             (selfServeEdition && selfServeMembershipByClientId.has(String(cleanClient.clientId || ""))))
       );
+      const menuFlagFields = {
+        ...(typeof cleanClient.hasCash === "boolean" ? { hasCash: cleanClient.hasCash } : {}),
+        ...(typeof cleanClient.hasBudget === "boolean" ? { hasBudget: cleanClient.hasBudget } : {}),
+        ...(typeof cleanClient.hasTaxes === "boolean" ? { hasTaxes: cleanClient.hasTaxes } : {}),
+        ...(typeof cleanClient.hasLeadSourceAnalysis === "boolean" ? { hasLeadSourceAnalysis: cleanClient.hasLeadSourceAnalysis } : {}),
+      };
       return hideSheetIds
         ? {
             clientId: cleanClient.clientId,
             clientName: cleanClient.clientName,
             setupMode,
             pulseLive,
+            ...menuFlagFields,
             ...(selfServeEdition ? { selfServeEdition: true, canSelfManageAccounting } : {}),
             ...(setupStatus ? { setupStatus } : {}),
           }
@@ -289,6 +331,7 @@ export default async function handler(req, res) {
             ...cleanClient,
             setupMode,
             pulseLive,
+            ...menuFlagFields,
             ...(selfServeEdition ? { selfServeEdition: true, canSelfManageAccounting } : {}),
             ...(setupStatus ? { setupStatus } : {}),
           };

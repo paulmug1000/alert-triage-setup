@@ -1959,7 +1959,7 @@ export async function invalidateClientSettingsCaches_({
   const crmPreviewKey = getCrmPreviewRedisKey(clientName);
   const shouldInvalidateCrmPreview = Boolean(settings?.crm || settings?.crmStatusMapping || settings?.jobs);
   const shouldRefreshDirectory = Boolean(
-    settings?.customisation || settings?.crm || settings?.accounting || settings?.main
+    settings?.customisation || settings?.crm || settings?.accounting || settings?.main || settings?.pulse
   );
   const shouldInvalidateIntegrations = Boolean(
     settings?.accounting || settings?.crm || settings?.main
@@ -2043,6 +2043,8 @@ export async function invalidateClientSettingsCaches_({
           console.warn("⚠️ Failed to invalidate Redis settings cache after save:", err.message);
         }
       })());
+    } else {
+      invalidationOps.push(invalidateAllClientsRedisKeys().catch(() => { }));
     }
   }
   if (invalidationOps.length > 0) {
@@ -4878,10 +4880,13 @@ export async function setPortalPageVisibility({
   const resolvedName = existingTki?.client_name || sbCtx?.clientName || cleanClientName;
   const resolvedClientSheet = cleanClientSheetId || sbCtx?.clientSheetId || `sb-client-${targetClientId}`;
   clearClientSettingsMemoryCache_(resolvedName);
+  clearAllClientsMemoryCache();
+  clearSsrClientsMemoryCache();
   clearPortalFeatureFlagsMemoryCache(resolvedClientSheet);
   if (cleanClientSheetId && cleanClientSheetId !== resolvedClientSheet) clearPortalFeatureFlagsMemoryCache(cleanClientSheetId);
   const pKeys = [resolvedClientSheet, targetClientId].filter(Boolean).flatMap((id) => [`pulse:portal:payload:${id}`, `pulse:portal:cash:${id}`, `pulse:portal:performance:${id}`]);
   for (const k of pKeys) memoryCache.del(k);
+  await invalidateAllClientsRedisKeys().catch(() => {});
   await invalidatePmaClientCache(resolvedClientSheet, null, ["vat", "budget", "cash", "views", "dashboard"]).catch(() => {});
   await ensureRedisConnected(300).catch(() => {});
   if (redisClient?.isOpen) { try { await redisClient.del([getSettingsRedisKey(resolvedName), ...pKeys].filter(Boolean)); } catch { } }

@@ -3,6 +3,8 @@ import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
 import { classifyRevenueMismatchInvoiceSlot, parseVariableRetainerTag } from "../utils/helpers.js";
 import { parseMoney } from "../utils/formatMoney.js";
 import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
+import { normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
+import { extractStaleOverrideJobDetailPatch_ } from "./crmOverrideStaleEnrichmentHelper.js";
 
 const EXPENSE_ALERT_TYPES_FOR_HYDRATION_ = new Set([
   "contractorsDashboardDiscr",
@@ -260,7 +262,7 @@ async function hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase = null 
     }
 
     const clientIds = [...new Set([...clientIdByLower.values()])];
-    if (clientIds.length === 0) return alerts;
+    if (clientIds.length === 0) return hydrateAuxiliaryProactiveAlerts_(alerts, { supabase: sb });
 
     const jobById = new Map();
     const jobsByClientId = new Map();
@@ -412,33 +414,31 @@ async function hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase = null 
   }
 }
 
+function alertNeedsCrmOverrideStaleJobHydration_(a) {
+  if (!a || a.alertType !== "crm_override_stale") return false;
+  const m = a.metadata || {};
+  if (a.hasMatchedJob === false || m.hasMatchedJob === false) return false;
+  return !a.jobType && !m.jobType;
+}
+
 /**
- * Hydrates cached financial proactive alerts (`revenue_mismatch`, `uninvoiced_revenue`,
- * `unreceived_expenses`, `direct_costs_mismatch`, `deleted_invoice`) that predate
- * manual-placeholder breakdowns, explicit `jobType`, or recognition impact fields,
- * and attaches source job metadata onto `retainer_invoice` possible matches,
+ * Hydrates missing job detail fields (`jobType`, `isRetainer`, `jobStage`,
+ * `jobLikelihoodPct`, `jobStartDate`, `jobEndDate`, `jobNoEndDate`, and
+ * `jobRevenue` if absent) onto cached/legacy `crm_override_stale` alerts
  * without mutating the input array or cached objects.
  */
-export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase = null } = {}) {
+export async function hydrateCrmOverrideStaleJobInfo_(alerts, { supabase = null } = {}) {
   if (!Array.isArray(alerts) || alerts.length === 0) return alerts;
-
-  const needsHydration = [];
-  for (let i = 0; i < alerts.length; i++) {
-    const a = alerts[i];
-    if (!alertNeedsFinancialHydration_(a)) continue;
-    needsHydration.push(a);
-  }
-  if (needsHydration.length === 0) {
-    return hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase });
-  }
+  const needs = alerts.filter(alertNeedsCrmOverrideStaleJobHydration_);
+  if (needs.length === 0) return alerts;
 
   const sb = supabase || getSupabaseAdmin();
   if (!sb) return alerts;
 
   try {
-    const uniqueClientNames = [...new Set(
-      needsHydration.map((a) => String(a.clientName || "").trim()).filter(Boolean)
-    )];
+    const uniqueClientNames = [
+      ...new Set(needs.map((a) => String(a.clientName || "").trim()).filter(Boolean)),
+    ];
     if (uniqueClientNames.length === 0) return alerts;
 
     const clientIdByLower = new Map();
@@ -461,6 +461,210 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
 
     const clientIds = [...new Set([...clientIdByLower.values()])];
     if (clientIds.length === 0) return alerts;
+
+    const overrideJobIdByClientCode = new Map();
+    for (let ii = 0; ii < clientIds.length; ii += 200) {
+      const idChunk = clientIds.slice(ii, ii + 200);
+      const { data: ovRows, error: ovErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_crm_overrides")
+          .select("id, client_id, project_code_norm, job_id")
+          .in("client_id", idChunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (ovErr || !Array.isArray(ovRows)) continue;
+      for (const ov of ovRows) {
+        if (!ov?.client_id || !ov?.job_id) continue;
+        const codeNorm = normalizeOverrideProjectCode(ov.project_code_norm);
+        if (codeNorm) {
+          overrideJobIdByClientCode.set(`${ov.client_id}::${codeNorm}`, String(ov.job_id));
+        }
+      }
+    }
+
+    const jobById = new Map();
+    const jobByClientCode = new Map();
+    for (let ii = 0; ii < clientIds.length; ii += 200) {
+      const idChunk = clientIds.slice(ii, ii + 200);
+      const { data: jobRows, error: jobsErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_jobs")
+          .select(
+            "id, client_id, project_code, tab_type, retainer_series_id, job_type, uneven_split, revenue, start_date, end_date, no_end_date, likelihood_pct, is_job_costing, jc_start_date, jc_end_date, jc_job_revenue, jc_likelihood_input"
+          )
+          .in("client_id", idChunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (jobsErr || !Array.isArray(jobRows)) continue;
+      for (const j of jobRows) {
+        if (!j?.id || !j?.client_id) continue;
+        jobById.set(String(j.id), j);
+        const cn = normalizeOverrideProjectCode(j.project_code);
+        if (cn) {
+          const key = `${j.client_id}::${cn}`;
+          const prev = jobByClientCode.get(key);
+          if (!prev || j.tab_type === "confirmed") {
+            jobByClientCode.set(key, j);
+          }
+        }
+      }
+    }
+
+    const matchedJobByAlertIdx = new Map();
+    const seriesIdsToFetch = new Set();
+    for (let i = 0; i < alerts.length; i++) {
+      const a = alerts[i];
+      if (!alertNeedsCrmOverrideStaleJobHydration_(a)) continue;
+      const m = a.metadata || {};
+      const cid = clientIdByLower.get(String(a.clientName || "").trim().toLowerCase());
+      if (!cid) continue;
+      const codeNorm = normalizeOverrideProjectCode(a.projectCode || m.projectCode);
+      const ovJobId = codeNorm ? overrideJobIdByClientCode.get(`${cid}::${codeNorm}`) : "";
+      let matchedJob = null;
+      if (ovJobId) {
+        const byId = jobById.get(ovJobId);
+        if (byId && String(byId.client_id) === String(cid)) matchedJob = byId;
+      }
+      if (!matchedJob && codeNorm) {
+        matchedJob = jobByClientCode.get(`${cid}::${codeNorm}`) || null;
+      }
+      if (!matchedJob) continue;
+      matchedJobByAlertIdx.set(i, matchedJob);
+      if (matchedJob.retainer_series_id) {
+        seriesIdsToFetch.add(String(matchedJob.retainer_series_id));
+      }
+    }
+
+    if (matchedJobByAlertIdx.size === 0) return alerts;
+
+    const seriesById = new Map();
+    const seriesIdList = [...seriesIdsToFetch];
+    for (let si = 0; si < seriesIdList.length; si += 200) {
+      const sChunk = seriesIdList.slice(si, si + 200);
+      const { data: serRows, error: serErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_retainer_series")
+          .select("id, client_id, series_type, start_date, end_date, no_end_date")
+          .in("id", sChunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (serErr || !Array.isArray(serRows)) continue;
+      for (const s of serRows) {
+        if (s?.id && s?.client_id) {
+          seriesById.set(String(s.id), s);
+        }
+      }
+    }
+
+    return alerts.map((a, idx) => {
+      const matchedJob = matchedJobByAlertIdx.get(idx);
+      if (!matchedJob) return a;
+      const m = a.metadata && typeof a.metadata === "object" ? a.metadata : {};
+      const matchedSeries = matchedJob.retainer_series_id
+        ? seriesById.get(String(matchedJob.retainer_series_id))
+        : null;
+      const scopedSeriesById =
+        matchedSeries && String(matchedSeries.client_id) === String(matchedJob.client_id)
+          ? new Map([[String(matchedSeries.id), matchedSeries]])
+          : null;
+      /** @type {Record<string, any>} */
+      const patch = {
+        hasMatchedJob: true,
+        ...extractStaleOverrideJobDetailPatch_(matchedJob, { seriesById: scopedSeriesById }),
+      };
+
+      const hasExistingRev =
+        (a.jobRevenue !== undefined && a.jobRevenue !== null && a.jobRevenue !== "") ||
+        (m.jobRevenue !== undefined && m.jobRevenue !== null && m.jobRevenue !== "");
+      if (!hasExistingRev) {
+        let rawRev = matchedJob.revenueRaw !== undefined ? matchedJob.revenueRaw : matchedJob.revenue;
+        if (
+          matchedJob.is_job_costing &&
+          (rawRev === "" || rawRev === undefined || rawRev === null || Number(rawRev) === 0) &&
+          matchedJob.jc_job_revenue !== null &&
+          matchedJob.jc_job_revenue !== undefined
+        ) {
+          rawRev = matchedJob.jc_job_revenue;
+        }
+        const revNum = typeof rawRev === "number" ? rawRev : parseMoney(rawRev);
+        if (Number.isFinite(revNum)) {
+          patch.jobRevenue = (Math.round(revNum * 100) / 100).toFixed(2);
+        }
+      }
+
+      return {
+        ...a,
+        ...patch,
+        metadata: {
+          ...m,
+          ...patch,
+        },
+      };
+    });
+  } catch (err) {
+    console.warn("hydrateCrmOverrideStaleJobInfo_ warning (non-fatal):", err?.message || err);
+    return alerts;
+  }
+}
+
+async function hydrateAuxiliaryProactiveAlerts_(alerts, { supabase = null } = {}) {
+  const withRetainer = await hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase });
+  return hydrateCrmOverrideStaleJobInfo_(withRetainer, { supabase });
+}
+
+/**
+ * Hydrates cached financial proactive alerts (`revenue_mismatch`, `uninvoiced_revenue`,
+ * `unreceived_expenses`, `direct_costs_mismatch`, `deleted_invoice`) that predate
+ * manual-placeholder breakdowns, explicit `jobType`, or recognition impact fields,
+ * and attaches source job metadata onto `retainer_invoice` possible matches and
+ * job detail fields onto legacy `crm_override_stale` alerts,
+ * without mutating the input array or cached objects.
+ */
+export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase = null } = {}) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return alerts;
+
+  const needsHydration = [];
+  for (let i = 0; i < alerts.length; i++) {
+    const a = alerts[i];
+    if (!alertNeedsFinancialHydration_(a)) continue;
+    needsHydration.push(a);
+  }
+  if (needsHydration.length === 0) {
+    return hydrateAuxiliaryProactiveAlerts_(alerts, { supabase });
+  }
+
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return alerts;
+
+  try {
+    const uniqueClientNames = [...new Set(
+      needsHydration.map((a) => String(a.clientName || "").trim()).filter(Boolean)
+    )];
+    if (uniqueClientNames.length === 0) return hydrateAuxiliaryProactiveAlerts_(alerts, { supabase: sb });
+
+    const clientIdByLower = new Map();
+    for (let ci = 0; ci < uniqueClientNames.length; ci += 200) {
+      const chunk = uniqueClientNames.slice(ci, ci + 200);
+      const { data: clientRows, error: clientErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("clients")
+          .select("id, client_name")
+          .in("client_name", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (clientErr || !Array.isArray(clientRows)) continue;
+      for (const row of clientRows) {
+        const lower = String(row?.client_name || "").trim().toLowerCase();
+        if (lower && row?.id) clientIdByLower.set(lower, row.id);
+      }
+    }
+
+    const clientIds = [...new Set([...clientIdByLower.values()])];
+    if (clientIds.length === 0) return hydrateAuxiliaryProactiveAlerts_(alerts, { supabase: sb });
 
     const dcV2Status = await checkDirectCostsV2SchemaStatus({ supabase: sb });
     const jobCols = dcV2Status?.jobsReady
@@ -554,7 +758,7 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
         expenseFetchJobIds.add(matchedJob.id);
       }
     }
-    if (matchedJobIds.size === 0) return alerts;
+    if (matchedJobIds.size === 0) return hydrateAuxiliaryProactiveAlerts_(alerts, { supabase: sb });
 
     const invoicesByJobId = new Map();
     const jobIdList = [...matchedJobIds];
@@ -769,9 +973,9 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
         metadata: nextMeta,
       };
     });
-    return hydrateRetainerInvoiceAttachedJobInfo_(hydratedFinancial, { supabase: sb });
+    return hydrateAuxiliaryProactiveAlerts_(hydratedFinancial, { supabase: sb });
   } catch (err) {
     console.warn("hydrateRevenueMismatchPlaceholderInfo_ warning (non-fatal):", err?.message || err);
-    return hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase: sb });
+    return hydrateAuxiliaryProactiveAlerts_(alerts, { supabase: sb });
   }
 }

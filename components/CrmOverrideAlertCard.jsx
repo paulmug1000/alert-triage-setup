@@ -2,8 +2,17 @@ import React from "react";
 import Spinner from "./Spinner";
 import TruncatedCode from "./TruncatedCode";
 import { formatMoney, parseMoney } from "../utils/formatMoney";
+import { NO_END_DATE_DISPLAY_LABEL, isNoEndDateSentinel, toSheetDateFormat } from "../utils/helpers";
 
-const MONEY_FIELD_KEYS = new Set(["revenue", "directCosts", "externalCosts"]);
+const MONEY_FIELD_KEYS = new Set([
+  "revenue",
+  "directCosts",
+  "externalCosts",
+  "contractorCosts",
+  "directContractorCosts",
+  "directPassthroughCosts",
+]);
+const DATE_FIELD_KEYS = new Set(["startDate", "endDate", "dateConf"]);
 
 function formatOverrideFieldValue(fieldKey, rawVal, currencySymbol = "£", thousandsSeparator = ",") {
   if (rawVal === null || rawVal === undefined || rawVal === "") return "—";
@@ -12,6 +21,11 @@ function formatOverrideFieldValue(fieldKey, rawVal, currencySymbol = "£", thous
     if (Number.isFinite(num)) {
       return formatMoney(num, 2, currencySymbol, thousandsSeparator);
     }
+  }
+  if (DATE_FIELD_KEYS.has(fieldKey)) {
+    return isNoEndDateSentinel(rawVal)
+      ? NO_END_DATE_DISPLAY_LABEL
+      : toSheetDateFormat(rawVal) || String(rawVal);
   }
   if (fieldKey === "likelihood") {
     const rawStr = String(rawVal).trim();
@@ -54,6 +68,38 @@ export default function CrmOverrideAlertCard({
   const jobRevenueRaw = m.jobRevenue ?? alert?.jobRevenue;
   const hasJobRevenue = jobRevenueRaw !== undefined && jobRevenueRaw !== null && jobRevenueRaw !== "";
   const hasStaleRevenueField = staleFields.some((sf) => sf.fieldKey === "revenue");
+  const hasStaleJobTypeField = staleFields.some((sf) => sf.fieldKey === "projectRetainer");
+  const hasStaleStartDateField = staleFields.some((sf) => sf.fieldKey === "startDate");
+  const hasStaleEndDateField = staleFields.some((sf) => sf.fieldKey === "endDate");
+  const hasStaleLikelihoodField = staleFields.some((sf) => sf.fieldKey === "likelihood");
+  const rawStage = String(
+    m.jobStage || alert?.jobStage || (m.tabName === "Confirmed" || m.tabName === "Pipeline" ? m.tabName : "")
+  ).trim();
+  const rawLik = m.jobLikelihoodPct ?? alert?.jobLikelihoodPct;
+  const likNum = rawLik !== undefined && rawLik !== null && rawLik !== "" ? Number(rawLik) : NaN;
+  const stageDisplay = rawStage
+    ? rawStage === "Pipeline" && Number.isFinite(likNum) && !hasStaleLikelihoodField
+      ? `Pipeline (${Math.round(likNum)}%)`
+      : rawStage
+    : "";
+  const jobTypeDisplay = String(
+    m.jobType ||
+      alert?.jobType ||
+      (m.isRetainer === true || alert?.isRetainer === true
+        ? "Retainer"
+        : m.isRetainer === false || alert?.isRetainer === false
+          ? "Project"
+          : "")
+  ).trim();
+  const rawStart = m.jobStartDate || alert?.jobStartDate || m.startDate || alert?.startDate || "";
+  const startDateDisplay = rawStart ? toSheetDateFormat(rawStart) || String(rawStart) : "";
+  const rawEnd = m.jobEndDate || alert?.jobEndDate || m.endDate || alert?.endDate || "";
+  const isNoEnd = Boolean(m.jobNoEndDate ?? alert?.jobNoEndDate) || isNoEndDateSentinel(rawEnd);
+  const endDateDisplay = isNoEnd
+    ? NO_END_DATE_DISPLAY_LABEL
+    : rawEnd
+      ? toSheetDateFormat(rawEnd) || String(rawEnd)
+      : "";
 
   const isConflict = alertType === "crm_override_conflict";
   const isSuperseded = alertType === "crm_override_superseded";
@@ -114,6 +160,26 @@ export default function CrmOverrideAlertCard({
               marginTop: "2px",
             }}
           >
+            {!staleStage && stageDisplay && (
+              <div>
+                <strong>Stage:</strong> {stageDisplay}
+              </div>
+            )}
+            {!hasStaleJobTypeField && jobTypeDisplay && (
+              <div>
+                <strong>Job type:</strong> {jobTypeDisplay}
+              </div>
+            )}
+            {!hasStaleStartDateField && startDateDisplay && (
+              <div>
+                <strong>Start date:</strong> {startDateDisplay}
+              </div>
+            )}
+            {!hasStaleEndDateField && endDateDisplay && (
+              <div>
+                <strong>End date:</strong> {endDateDisplay}
+              </div>
+            )}
             {staleStage && (
               <div>
                 <strong>Stage override:</strong> Forced to{" "}

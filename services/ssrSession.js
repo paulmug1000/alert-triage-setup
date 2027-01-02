@@ -4,6 +4,7 @@ import { memoryCache, decodeRedisPayload } from "./cacheService.js";
 import { maskResponseSheetIdsForUser, unwrapSheetId } from "./sheetTokenService.js";
 import { recordApi500Event } from "./apiErrorTelemetryService.js";
 import { matchesClientName, redactPortalPayloadForUser, redactPortalPerformanceForUser, redactIntegrationsStatusForUser, hasActiveAccountingIntegration } from "../utils/helpers.js";
+import { extractPortalMenuFlagsFromFeatureFlags } from "../utils/portalMenuFlags.js";
 import { recordRevokedJtiLocal, isRevokedJtiLocal, getEffectiveUserRevokedAt, recordUserRevokedAt } from "./sessionRevocationStore.js";
 
 const DEFAULT_AC_SHEET_ID = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
@@ -481,7 +482,7 @@ async function loadClientsArrayFromSupabaseFallback_() {
       loadPagedTable_("clients", "*", "client_name"),
       loadPagedTable_(
         "tenant_key_info",
-        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct, key_info_extra",
+        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct, portal_feature_flags, key_info_extra",
         "normalized_key"
       ),
     ]);
@@ -489,7 +490,7 @@ async function loadClientsArrayFromSupabaseFallback_() {
     if (kiErr && /use_direct_contractor_costs|use_direct_passthrough_costs|job_costing_pct|key_info_extra|42703|does not exist/i.test(String(kiErr.message || kiErr.code || ""))) {
       const legacyKiRes = await loadPagedTable_(
         "tenant_key_info",
-        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split",
+        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, portal_feature_flags",
         "normalized_key"
       );
       kiRows = legacyKiRes.data;
@@ -533,6 +534,8 @@ async function loadClientsArrayFromSupabaseFallback_() {
         ki || { revenue_or_income_mode: revFocus, direct_costs_mode: rawDcMode }
       );
       const isDualDirectCostsV2 = isWave10DirectCostsV2Active(ki || null);
+      const selfServeEdition = c.metadata?.selfServeEdition === true;
+      const menuFlags = extractPortalMenuFlagsFromFeatureFlags(ki?.portal_feature_flags, { selfServeEdition });
       clientsArray.push({
         clientId: c.id,
         clientName,
@@ -563,7 +566,11 @@ async function loadClientsArrayFromSupabaseFallback_() {
         masterMode: "supabase",
         setupMode: Boolean(c.metadata?.setupMode),
         pulseLive: !c.metadata?.setupMode || Boolean(c.metadata?.pulseLive),
-        selfServeEdition: c.metadata?.selfServeEdition === true,
+        selfServeEdition,
+        hasCash: menuFlags.hasCash,
+        hasBudget: menuFlags.hasBudget,
+        hasTaxes: menuFlags.hasTaxes,
+        hasLeadSourceAnalysis: menuFlags.hasLeadSourceAnalysis,
       });
     }
     return { clientsArray };
@@ -656,7 +663,7 @@ export async function getSsrInitialPmaData(sessionUser) {
         }).catch(() => {});
       }
     }
-    if (!rawClients || !Array.isArray(rawClients.clientsArray) || rawClients.clientsArray.length === 0 || rawClients.clientsArray.some((c) => !c?.clientId)) {
+    if (!rawClients || !Array.isArray(rawClients.clientsArray) || rawClients.clientsArray.length === 0 || rawClients.clientsArray.some((c) => !c?.clientId || typeof c?.hasCash !== "boolean")) {
       const sbFallback = await Promise.race([
         loadClientsArrayFromSupabaseFallback_(),
         new Promise((resolve) => setTimeout(() => resolve(null), 900)),
@@ -812,7 +819,7 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
     const hasValidPortalShape = (list) =>
       Array.isArray(list) &&
       list.length > 0 &&
-      list.every((c) => Boolean(c?.clientId) && (typeof c?._metaSelfServe === "boolean" || typeof c?.selfServeEdition === "boolean"));
+      list.every((c) => Boolean(c?.clientId) && (typeof c?._metaSelfServe === "boolean" || typeof c?.selfServeEdition === "boolean") && typeof c?.hasCash === "boolean");
 
     if (!hasValidPortalShape(rawPortalClients)) {
       rawPortalClients = null;
@@ -919,8 +926,14 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
             (selfServeEdition && selfServeMembershipByClientId.has(String(c.clientId || ""))))
       );
       const ssFields = selfServeEdition ? { selfServeEdition: true, canSelfManageAccounting } : {};
+      const menuFlagFields = {
+        ...(typeof c.hasCash === "boolean" ? { hasCash: c.hasCash } : {}),
+        ...(typeof c.hasBudget === "boolean" ? { hasBudget: c.hasBudget } : {}),
+        ...(typeof c.hasTaxes === "boolean" ? { hasTaxes: c.hasTaxes } : {}),
+        ...(typeof c.hasLeadSourceAnalysis === "boolean" ? { hasLeadSourceAnalysis: c.hasLeadSourceAnalysis } : {}),
+      };
       return isPulseOnly
-        ? { clientId: c.clientId, clientName: c.clientName, clientSheetId: c.clientSheetId, setupMode, pulseLive, ...ssFields }
+        ? { clientId: c.clientId, clientName: c.clientName, clientSheetId: c.clientSheetId, setupMode, pulseLive, ...ssFields, ...menuFlagFields }
         : {
           clientId: c.clientId,
           clientName: c.clientName,
@@ -929,6 +942,7 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
           setupMode,
           pulseLive,
           ...ssFields,
+          ...menuFlagFields,
         };
     });
 

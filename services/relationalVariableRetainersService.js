@@ -4104,31 +4104,28 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   }
 
   const prevJobExtraSnap = job.extra_fields && typeof job.extra_fields === "object" ? JSON.parse(JSON.stringify(job.extra_fields)) : {};
+  const prevJobCustomSnap = job.custom_formulas && typeof job.custom_formulas === "object" ? JSON.parse(JSON.stringify(job.custom_formulas)) : {};
   const prevPeriodSnap = matchedPeriodRow ? { direct_costs: matchedPeriodRow.direct_costs, metadata: matchedPeriodRow.metadata } : null;
+  const baseMonthlyDc = Number(job.is_job_costing ? (job.jc_contractor_costs ?? job.direct_costs) : job.direct_costs) || 0;
+  let updatedPeriods = periodRows.map((p) => {
+    if (!matchedPeriodRow || p.id !== matchedPeriodRow.id) return p;
+    const nextMeta = { ...(p.metadata && typeof p.metadata === "object" ? p.metadata : {}) };
+    if (resetToBase) delete nextMeta.directCostOverridden; else nextMeta.directCostOverridden = true;
+    return { ...p, direct_costs: resetToBase ? baseMonthlyDc : parsedAmt, metadata: nextMeta };
+  });
+  let dcFormulaRes = null;
+  const { resolveAndStripRetainerPeriodFormulas_ } = await import("./relationalRetainersShared.js");
+  dcFormulaRes = await resolveAndStripRetainerPeriodFormulas_({ supabase, sbCtx, job, periodRows, updatedPeriods, matchedPeriodRow, periodMetadata: updatedPeriods.find((p) => p.id === matchedPeriodRow?.id)?.metadata, invoices: jobInvs, expenses: jobExps, seriesRecord, nextExtra, resolvedRowOffset, resolvedPeriodYm, cols: ["10", "16", "33"] });
+  if (dcFormulaRes?.changed) updatedPeriods = updatedPeriods.map((p) => (matchedPeriodRow && p.id === matchedPeriodRow.id ? { ...p, metadata: dcFormulaRes.nextPeriodMeta } : p));
+  const finalJobExtra = dcFormulaRes?.changed ? dcFormulaRes.nextJobExtra : nextExtra;
   const { captureJobBookingSnapshot, reconcileJobBookingAfterMutation } = await import("./bookingAdjustmentsService.js");
   const beforePeriodBookingSnap = await captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job, preloadedPeriods: periodRows, preloadedSeries: seriesRecord }).catch(() => null);
   const { error: updJobErr } = await supabase
     .from("pulse_jobs")
-    .update({ extra_fields: nextExtra })
+    .update({ extra_fields: finalJobExtra, ...(dcFormulaRes?.changed ? { custom_formulas: dcFormulaRes.nextJobCustomFormulas } : {}) })
     .eq("id", job.id)
     .eq("client_id", sbCtx.clientId);
   if (updJobErr) throw new Error(`Failed updating retainer period override on job: ${updJobErr.message}`);
-
-  const baseMonthlyDc = Number(job.is_job_costing ? (job.jc_contractor_costs ?? job.direct_costs) : job.direct_costs) || 0;
-  const updatedPeriods = periodRows.map((p) => {
-    if (!matchedPeriodRow || p.id !== matchedPeriodRow.id) return p;
-    const nextMeta = { ...(p.metadata && typeof p.metadata === "object" ? p.metadata : {}) };
-    if (resetToBase) {
-      delete nextMeta.directCostOverridden;
-    } else {
-      nextMeta.directCostOverridden = true;
-    }
-    return {
-      ...p,
-      direct_costs: resetToBase ? baseMonthlyDc : parsedAmt,
-      metadata: nextMeta,
-    };
-  });
 
   if (matchedPeriodRow) {
     const updPeriod = updatedPeriods.find((p) => p.id === matchedPeriodRow.id);
@@ -4144,13 +4141,13 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
       .eq("id", matchedPeriodRow.id)
       .eq("client_id", sbCtx.clientId);
     if (updPerErr) {
-      const { error: rbErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+      const { error: rbErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraSnap, ...(dcFormulaRes?.changed ? { custom_formulas: prevJobCustomSnap } : {}) }).eq("id", job.id).eq("client_id", sbCtx.clientId);
       if (rbErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbErr.message);
       throw new Error(`Failed updating retainer period direct cost: ${updPerErr.message}`);
     }
   }
 
-  const updatedJob = { ...job, extra_fields: nextExtra };
+  const updatedJob = { ...job, extra_fields: finalJobExtra, ...(dcFormulaRes?.changed ? { custom_formulas: dcFormulaRes.nextJobCustomFormulas } : {}) };
 
   // Determine effective period target for response & rebalancing
   const targetInv = jobInvs.find((i) => Number(i.row_offset) === resolvedRowOffset && Number(i.slot_index) === 0) || null;
@@ -4216,7 +4213,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
       if (dErr) throw new Error(`Failed deleting removed retainer expenses: ${dErr.message}`);
     }
   } catch (expSyncErr) {
-    const { error: rbJobErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+    const { error: rbJobErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraSnap, ...(dcFormulaRes?.changed ? { custom_formulas: prevJobCustomSnap } : {}) }).eq("id", job.id).eq("client_id", sbCtx.clientId);
     if (rbJobErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbJobErr.message);
     if (matchedPeriodRow && prevPeriodSnap) {
       const { error: rbPerErr } = await supabase.from("pulse_retainer_periods").update(prevPeriodSnap).eq("id", matchedPeriodRow.id).eq("client_id", sbCtx.clientId);
@@ -4679,22 +4676,24 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   }
 
   const prevJobExtraRevSnap = job.extra_fields && typeof job.extra_fields === "object" ? JSON.parse(JSON.stringify(job.extra_fields)) : {};
+  const prevJobCustomRevSnap = job.custom_formulas && typeof job.custom_formulas === "object" ? JSON.parse(JSON.stringify(job.custom_formulas)) : {};
   const prevPeriodRevSnap = matchedPeriodRow?.id ? { revenue: matchedPeriodRow.revenue, metadata: matchedPeriodRow.metadata } : null;
+  let nextMeta = matchedPeriodRow?.metadata && typeof matchedPeriodRow.metadata === "object" ? { ...matchedPeriodRow.metadata } : {};
+  if (resetToBase) delete nextMeta.revenueOverridden; else nextMeta.revenueOverridden = true;
+  const { resolveAndStripRetainerPeriodFormulas_ } = await import("./relationalRetainersShared.js");
+  const revFormulaRes = await resolveAndStripRetainerPeriodFormulas_({ supabase, sbCtx, job, periodRows, updatedPeriods: periodRows.map((p) => (matchedPeriodRow && p.id === matchedPeriodRow.id ? { ...p, revenue: resetToBase ? basePeriodRevenue : parsedAmt, metadata: nextMeta } : p)), matchedPeriodRow, periodMetadata: nextMeta, invoices: jobInvs, seriesRecord, nextExtra, resolvedRowOffset, resolvedPeriodYm, cols: ["32"] });
+  if (revFormulaRes?.changed) nextMeta = revFormulaRes.nextPeriodMeta;
+  const finalJobExtraRev = revFormulaRes?.changed ? revFormulaRes.nextJobExtra : nextExtra;
   const { captureJobBookingSnapshot, reconcileJobBookingAfterMutation } = await import("./bookingAdjustmentsService.js");
   const beforePeriodBookingSnap = await captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job, preloadedPeriods: periodRows, preloadedSeries: seriesRecord }).catch(() => null);
   const { error: updJobErr } = await supabase
     .from("pulse_jobs")
-    .update({ extra_fields: nextExtra })
+    .update({ extra_fields: finalJobExtraRev, ...(revFormulaRes?.changed ? { custom_formulas: revFormulaRes.nextJobCustomFormulas } : {}) })
     .eq("id", job.id)
     .eq("client_id", sbCtx.clientId);
   if (updJobErr) throw new Error(`Failed updating retainer period revenue override on job: ${updJobErr.message}`);
 
   if (matchedPeriodRow?.id) {
-    const nextMeta = matchedPeriodRow.metadata && typeof matchedPeriodRow.metadata === "object"
-      ? { ...matchedPeriodRow.metadata }
-      : {};
-    if (resetToBase) delete nextMeta.revenueOverridden;
-    else nextMeta.revenueOverridden = true;
     const { error: updPeriodErr } = await supabase
       .from("pulse_retainer_periods")
       .update({
@@ -4707,7 +4706,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
       .eq("id", matchedPeriodRow.id)
       .eq("client_id", sbCtx.clientId);
     if (updPeriodErr) {
-      const { error: rbErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraRevSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+      const { error: rbErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraRevSnap, ...(revFormulaRes?.changed ? { custom_formulas: prevJobCustomRevSnap } : {}) }).eq("id", job.id).eq("client_id", sbCtx.clientId);
       if (rbErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbErr.message);
       throw new Error(`Failed updating retainer period revenue: ${updPeriodErr.message}`);
     }
@@ -4782,7 +4781,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
       }
     }
   } catch (invRevErr) {
-    const { error: rbJobErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraRevSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+    const { error: rbJobErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraRevSnap, ...(revFormulaRes?.changed ? { custom_formulas: prevJobCustomRevSnap } : {}) }).eq("id", job.id).eq("client_id", sbCtx.clientId);
     if (rbJobErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbJobErr.message);
     if (matchedPeriodRow?.id && prevPeriodRevSnap) {
       const { error: rbPerErr } = await supabase.from("pulse_retainer_periods").update(prevPeriodRevSnap).eq("id", matchedPeriodRow.id).eq("client_id", sbCtx.clientId);

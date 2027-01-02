@@ -204,7 +204,7 @@ test("Cat274.3 — asCleanString, BoundedLruMap immutability & live Chrome v3.24
   const ssrSrc = fs.readFileSync(path.join(APP_ROOT, "services/ssrSession.js"), "utf8");
   assert.ok(ssrSrc.includes("wave10DirectCostsActive: isDualDirectCostsV2"), "ssrSession must expose wave10DirectCostsActive");
   const dcSectionSrc = fs.readFileSync(path.join(APP_ROOT, "components/portal/jobs/PortalJobDirectCostsSection.jsx"), "utf8");
-  assert.ok(dcSectionSrc.includes("{isSysAdmin && pmaMode ?") && !dcSectionSrc.includes("{isSysAdmin ? <span"), "Col K / Col Q badges must never appear in client-facing /pulse modal");
+  assert.ok(!dcSectionSrc.includes("Col K") && !dcSectionSrc.includes("Col Q"), "Col K / Col Q diagnostic badges must be removed from PortalJobDirectCostsSection");
 
   const cache = createBoundedMap(10, { cloneOnRead: true, freezeInTests: true });
   const original = { clientId: "c1", nested: { flag: true } };

@@ -3,7 +3,6 @@ import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
 import { resolveAuthorizedApiTenant, isReadOnlySession } from "../../../services/userPermissions.js";
-import { canUserOverrideCrm } from "../../../utils/crmSyncPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { memoryCache, invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
@@ -89,9 +88,7 @@ export default async function handler(req, res) {
   let verifiedClientName = "";
   let directHandled = false;
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
-  const allowAdminCrmOverride = Boolean(
-    (isPortalAdmin || canUserOverrideCrm(sessionUser)) && !isReadOnlySession(sessionUser) && crmOverride === true
-  );
+  const allowAdminCrmOverride = Boolean(isPortalAdmin && !isReadOnlySession(sessionUser) && crmOverride === true);
   try {
     // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() to fallback
     let auth = await resolveAuthorizedApiTenant(sessionUser, {

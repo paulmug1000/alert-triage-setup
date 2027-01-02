@@ -280,11 +280,13 @@ test("Cat15.1 Role permissions & rule-aware field-level locks (Part 1 + Option 1
   assert.equal(canUserOverrideCrm({ role: "Admin" }), true);
   assert.equal(canUserOverrideCrm({ isAdmin: true }), true);
   assert.equal(canUserOverrideCrm({ role: "ClientManager" }), true);
-  assert.equal(canUserOverrideCrm({ role: "Senior" }), false);
-  assert.equal(canUserOverrideCrm({ role: "Standard" }), false);
-  assert.equal(canUserOverrideCrm({ role: "Senior (Restricted)" }), false);
+  assert.equal(canUserOverrideCrm({ role: "Senior" }), true);
+  assert.equal(canUserOverrideCrm({ role: "Standard" }), true);
+  assert.equal(canUserOverrideCrm({ role: "Senior (Restricted)" }), true);
+  assert.equal(canUserOverrideCrm({ role: "ClientUser" }), true);
   assert.equal(canUserOverrideCrm({ role: "Admin", isReadOnly: true }), false);
   assert.equal(canUserOverrideCrm({ role: "ClientManager", isReadOnly: true }), false);
+  assert.equal(canUserOverrideCrm({ role: "ClientUser", isReadOnly: true }), false);
   assert.equal(canUserOverrideCrm(null), false);
 
   const rules = {

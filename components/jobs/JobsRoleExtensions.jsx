@@ -14,7 +14,7 @@ import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
  * for Admins and Client Managers.
  */
 export function CrmRowStatusPills({
-  canManageAdvanced = false,
+  canManageAdvanced = true,
   override = null,
 }) {
   if (!canManageAdvanced || !override) return null;
@@ -84,6 +84,7 @@ export function CrmRowStatusPills({
  */
 export function CrmModalOverrideBanner({
   canManageAdvanced = false,
+  canOverrideCrm,
   isCrmDeal = false,
   crmDisplayName = "CRM",
   isUnlocked = false,
@@ -97,8 +98,9 @@ export function CrmModalOverrideBanner({
   onError,
 }) {
   const [resolving, setResolving] = useState(false);
+  const effectiveCanOverride = canOverrideCrm !== undefined ? Boolean(canOverrideCrm) : Boolean(canManageAdvanced);
 
-  if (!canManageAdvanced || !isCrmDeal) return null;
+  if (!effectiveCanOverride || !isCrmDeal) return null;
 
   const fieldList = Object.entries(override?.fieldOverrides || {});
   const stageOv = override?.stageOverride || null;
@@ -110,11 +112,10 @@ export function CrmModalOverrideBanner({
     if (!clientId || !normalizeOverrideProjectCode(cleanCode) || resolving) return;
     setResolving(true);
     try {
-      const res = await fetch("/api/triage", {
+      const res = await fetch("/api/portal/resolve-crm-override", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "resolve_crm_override",
           clientId,
           clientName,
           projectCode: cleanCode,
@@ -304,7 +305,7 @@ export function ExternalSheetFieldTrigger({
   const tipParts = isLinked
     ? [
         `Linked to external source (${link.lastStatus === "error" ? "sync error" : "synced"})`,
-        ...(isSysAdmin && link.sheetName && link.cellRef ? [`${link.sheetName}!${link.cellRef}`] : []),
+        ...(canManageAdvanced && link.sheetName && link.cellRef ? [`${link.sheetName}!${link.cellRef}`] : []),
         ...(link.lastError ? [isSysAdmin ? link.lastError : sanitizeSpreadsheetTerms(link.lastError)] : []),
       ]
     : [`Link ${fieldLabel.toLowerCase()} to external Google Sheet`];
@@ -405,6 +406,7 @@ export function ExternalSheetModalToggle({
  */
 export function MarkPipelineAlreadyConfirmedButton({
   canManageAdvanced = false,
+  canMarkAlreadyConfirmed,
   isPipelineJob = false,
   isNewJob = false,
   isCrmLocked = false,
@@ -429,7 +431,10 @@ export function MarkPipelineAlreadyConfirmedButton({
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
-  if (!canManageAdvanced || !isPipelineJob || isNewJob || !job) return null;
+  const effectiveCanMark =
+    canMarkAlreadyConfirmed !== undefined ? Boolean(canMarkAlreadyConfirmed) : Boolean(canManageAdvanced);
+
+  if (!effectiveCanMark || !isPipelineJob || isNewJob || !job) return null;
 
   const handleClick = () => {
     if (isCrmLocked && !isCrmUnlocked) {
@@ -443,11 +448,10 @@ export function MarkPipelineAlreadyConfirmedButton({
     if (busy || !clientId) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/triage", {
+      const res = await fetch("/api/portal/mark-pipeline-already-confirmed", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "mark_pipeline_already_confirmed",
           clientId,
           clientName,
           jobName: job.jobName || "",

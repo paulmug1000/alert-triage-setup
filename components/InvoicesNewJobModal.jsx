@@ -435,21 +435,21 @@ export default function InvoicesNewJobModal({
 
         <div style={{ display: "grid", gap: "12px" }}>
           <div>
-            <label style={labelStyle}>Client{isAdmin ? " (col A)" : ""}</label>
+            <label style={labelStyle}>Client</label>
             <input style={{ ...inputStyle, background: "#f5f5f5", color: "#888" }} value={inv.client || ""} disabled />
           </div>
           <div>
-            <label style={labelStyle}>Job name{isAdmin ? " (col B)" : ""} *</label>
+            <label style={labelStyle}>Job name *</label>
             <input style={inputStyle} value={jobName} onChange={e => setJobName(e.target.value)} autoFocus />
           </div>
           <div>
-            <label style={labelStyle}>Project code{isAdmin ? " (col C)" : ""}</label>
+            <label style={labelStyle}>Project code</label>
             <input style={inputStyle} value={projectCode} onChange={e => setProjectCode(e.target.value)} />
           </div>
           <div style={{ display: "grid", gridTemplateColumns: showNewJobDc ? "1fr 1fr" : "1fr", gap: "10px" }}>
             <div>
               <label style={labelStyle}>
-                {hasRechargedExpenses ? `Fee revenue (${currencySymbol}${isAdmin ? ", col AG" : ""})` : `Revenue (${currencySymbol}${isAdmin ? ", col AG" : ""})`}
+                {hasRechargedExpenses ? `Fee revenue (${currencySymbol})` : `Revenue (${currencySymbol})`}
               </label>
               <input
                 style={inputStyle}
@@ -471,7 +471,7 @@ export default function InvoicesNewJobModal({
             </div>
             {showNewJobDc && (
             <div>
-              <label style={labelStyle}>{newJobDcLabel} ({currencySymbol}{isAdmin ? ", col AH" : ""})</label>
+              <label style={labelStyle}>{newJobDcLabel} ({currencySymbol})</label>
               <input
                 style={inputStyle}
                 type="number"
@@ -488,14 +488,14 @@ export default function InvoicesNewJobModal({
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
-              <label style={labelStyle}>VAT?{isAdmin ? " (col AI)" : ""}</label>
+              <label style={labelStyle}>VAT?</label>
               <select style={inputStyle} value={vatYesNo} onChange={e => setVatYesNo(e.target.value)}>
                 <option value="No">No</option>
                 <option value="Yes">Yes</option>
               </select>
             </div>
             <div>
-              <label style={labelStyle}>Type{isAdmin ? " (col AJ)" : ""}</label>
+              <label style={labelStyle}>Type</label>
               <select
                 style={inputStyle}
                 value={projectType}
@@ -517,12 +517,12 @@ export default function InvoicesNewJobModal({
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
-              <label style={labelStyle}>Start date{isAdmin ? " (col AL)" : ""}</label>
+              <label style={labelStyle}>Start date</label>
               <DateInput style={inputStyle} value={startDate} onChange={e => setStartDate(e.target.value)} />
             </div>
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "3px" }}>
-                <label style={{ ...labelStyle, marginBottom: 0 }}>End date{isAdmin ? " (col AM)" : ""}</label>
+                <label style={{ ...labelStyle, marginBottom: 0 }}>End date</label>
                 {projectType === "Retainer" && (
                   <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#475569", cursor: "pointer", userSelect: "none" }}>
                     <input
@@ -548,7 +548,7 @@ export default function InvoicesNewJobModal({
             </div>
           </div>
           <div>
-            <label style={labelStyle}>Days to pay{isAdmin ? " (col AS)" : ""}</label>
+            <label style={labelStyle}>Days to pay</label>
             <input
               style={inputStyle}
               type="number"
@@ -619,7 +619,7 @@ export default function InvoicesNewJobModal({
             <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
               <div>
                 <label style={labelStyle}>
-                  Of which recharged (excl. VAT{isAdmin ? ", col R & invoice" : ""})
+                  Of which recharged (excl. VAT)
                 </label>
                 <input
                   style={inputStyle}
@@ -657,9 +657,7 @@ export default function InvoicesNewJobModal({
         <p style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#999", margin: "12px 0 0" }}>
           {stageOnly
             ? "This new job will be created and attached when you apply your invoice allocations."
-            : isAdmin
-              ? "A new job will be added to Pulse confirmed jobs, and this invoice will be written into slot 1."
-              : "A new job will be added to Pulse confirmed jobs, and this invoice will be attached to it."}
+            : "A new job will be added to Pulse confirmed jobs, and this invoice will be attached to it."}
         </p>
         </div>
         <div style={{

@@ -2878,6 +2878,11 @@ export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientN
 }
 
 const PULSE_TRANSITION_SKELETON_STYLES = `
+  @media (max-width: 900px), ((orientation: landscape) and (max-height: 520px) and (max-width: 960px)) {
+    .pulse-skel-desktop-nav {
+      display: none !important;
+    }
+  }
   @media (min-width: 901px) and (min-height: 521px), (min-width: 961px) {
     .pulse-skel-mobile-toggle {
       display: none !important;
@@ -2925,14 +2930,30 @@ const PULSE_TRANSITION_SKELETON_STYLES = `
  * Synchronous full-page Pulse shell + skeleton used when transitioning immediately
  * from PMA (/pma) to Pulse (/pulse) so there is zero white bare-skeleton flash.
  */
-export function PulseTransitionSkeleton({ clientName = "", user = null }) {
+export function PulseTransitionSkeleton({ clientName = "", user = null, hasCash = null }) {
   const [isNative, setIsNative] = useState(false);
 
   useIsomorphicLayoutEffect(() => {
     setIsNative(isNativeCapacitorApp());
   }, []);
 
+  const hasCashResolved = typeof hasCash === "boolean";
+  const showCashItem = hasCash === true;
+  const desktopDropdownLabels = showCashItem ? ["Performance", "Cash", "Key data", "Analysis"] : ["Performance", "Key data", "Analysis"];
   const userInitial = (user?.name || user?.email || "U").charAt(0).toUpperCase();
+  const desktopItemStyle = (active) => ({
+    padding: "0.5rem 0.95rem",
+    borderRadius: "6px",
+    fontSize: "var(--pma-text-lg, 15px)",
+    fontWeight: active ? 700 : 500,
+    background: active ? "#ffffff" : "transparent",
+    color: active ? "#0047AB" : "#ffffff",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    whiteSpace: "nowrap",
+    userSelect: "none",
+  });
   const tabBtnStyle = (active) => ({
     flex: 1,
     display: "flex",
@@ -3019,7 +3040,21 @@ export function PulseTransitionSkeleton({ clientName = "", user = null }) {
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
+          <nav className="pulse-skel-desktop-nav" aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: "0.4rem", minHeight: "36px" }}>
+            {hasCashResolved && (
+              <>
+                <span style={desktopItemStyle(true)}>Home</span>
+                {desktopDropdownLabels.map((label) => (
+                  <span key={label} style={desktopItemStyle(false)}>
+                    <span>{label}</span>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", opacity: 0.8 }}>▾</span>
+                  </span>
+                ))}
+              </>
+            )}
+          </nav>
+
+          <div style={{ flex: "1 1 0%", display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "0.75rem", flexShrink: 0 }}>
             <div
               style={{
                 width: "32px",
@@ -3085,46 +3120,53 @@ export function PulseTransitionSkeleton({ clientName = "", user = null }) {
             display: "flex",
             alignItems: "stretch",
             justifyContent: "space-around",
+            minHeight: "54px",
           }}
         >
-          <div style={tabBtnStyle(true)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 10.5L12 3l9 7.5" />
-              <path d="M5 9.5V21h14V9.5" />
-            </svg>
-            <span>Home</span>
-          </div>
-          <div style={tabBtnStyle(false)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="18" y1="20" x2="18" y2="10" />
-              <line x1="12" y1="20" x2="12" y2="4" />
-              <line x1="6" y1="20" x2="6" y2="14" />
-            </svg>
-            <span>Performance</span>
-          </div>
-          <div style={tabBtnStyle(false)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="2" y="6" width="20" height="12" rx="2" />
-              <circle cx="12" cy="12" r="2.5" />
-            </svg>
-            <span>Cash</span>
-          </div>
-          <div style={tabBtnStyle(false)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <line x1="3" y1="10" x2="21" y2="10" />
-              <line x1="9" y1="10" x2="9" y2="20" />
-            </svg>
-            <span>Key data</span>
-          </div>
-          <div style={tabBtnStyle(false)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="4" y1="7" x2="20" y2="7" />
-              <line x1="4" y1="12" x2="20" y2="12" />
-              <line x1="4" y1="17" x2="20" y2="17" />
-            </svg>
-            <span>Menu</span>
-          </div>
+          {hasCashResolved && (
+            <>
+              <div style={tabBtnStyle(true)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 10.5L12 3l9 7.5" />
+                  <path d="M5 9.5V21h14V9.5" />
+                </svg>
+                <span>Home</span>
+              </div>
+              <div style={tabBtnStyle(false)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="18" y1="20" x2="18" y2="10" />
+                  <line x1="12" y1="20" x2="12" y2="4" />
+                  <line x1="6" y1="20" x2="6" y2="14" />
+                </svg>
+                <span>Performance</span>
+              </div>
+              {showCashItem && (
+                <div style={tabBtnStyle(false)}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2" y="6" width="20" height="12" rx="2" />
+                    <circle cx="12" cy="12" r="2.5" />
+                  </svg>
+                  <span>Cash</span>
+                </div>
+              )}
+              <div style={tabBtnStyle(false)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <line x1="3" y1="10" x2="21" y2="10" />
+                  <line x1="9" y1="10" x2="9" y2="20" />
+                </svg>
+                <span>Key data</span>
+              </div>
+              <div style={tabBtnStyle(false)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="4" y1="7" x2="20" y2="7" />
+                  <line x1="4" y1="12" x2="20" y2="12" />
+                  <line x1="4" y1="17" x2="20" y2="17" />
+                </svg>
+                <span>Menu</span>
+              </div>
+            </>
+          )}
         </nav>
       )}
     </div>

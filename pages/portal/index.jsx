@@ -38,6 +38,7 @@ import {
   doesSyncEventMatchClient,
 } from "../../utils/clientDataSync";
 import { sanitizeSpreadsheetTerms, stripRawSheetFieldsFromClient } from "../../utils/sanitizeSpreadsheetTerms";
+import { computePortalClientFlagPatch, applyPortalClientFlagPatch } from "../../utils/portalMenuFlags";
 
 const PORTAL_FETCH_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 15000;
 const PORTAL_KEYDATA_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 20000;
@@ -325,6 +326,8 @@ export default function PortalPage({
   const [selectedClient, setSelectedClient] = useState(() => ssrActiveClient);
   const selectedClientRef = useRef(selectedClient);
   selectedClientRef.current = selectedClient;
+  const userEmailRef = useRef(user?.email || "");
+  userEmailRef.current = user?.email || "";
   const [clientsLoaded, setClientsLoaded] = useState(() => Boolean(Array.isArray(initialClients) && initialClients.length > 0));
   const clientsFetchedRef = useRef(Boolean(Array.isArray(initialClients) && initialClients.length > 0));
   const lastLoggedClientRef = useRef(null);
@@ -771,6 +774,13 @@ export default function PortalPage({
             ? { ...data.payload, _clientId: client.clientId }
             : data.payload;
         setPayload(taggedPayload);
+        const flagPatch = computePortalClientFlagPatch(taggedPayload, selectedClientRef.current);
+        if (flagPatch) {
+          applyPortalClientFlagPatch({
+            clientId: client.clientId, flagPatch, currClient: selectedClientRef.current,
+            userEmail: userEmailRef.current, getScopedStorageKey, setSelectedClient, setClients,
+          });
+        }
         if (!activeViewAsClientUser && typeof setCachedClientData === "function") {
           setCachedClientData(client.clientId, "portal_payload", taggedPayload);
         }
@@ -2811,6 +2821,10 @@ export default function PortalPage({
               curr.clientId === initial.clientId &&
               Boolean(curr.setupMode) === Boolean(initial.setupMode) &&
               Boolean(curr.pulseLive) === Boolean(initial.pulseLive) &&
+              curr.hasCash === initial.hasCash &&
+              curr.hasBudget === initial.hasBudget &&
+              curr.hasTaxes === initial.hasTaxes &&
+              curr.hasLeadSourceAnalysis === initial.hasLeadSourceAnalysis &&
               !initial.setupStatus
             ) {
               return curr;
@@ -3342,19 +3356,36 @@ export default function PortalPage({
   );
   const clientHasBudgetFlag = isSelfServeWorkspace
     ? false
-    : payload
+    : payload && (payload.clientInfo?.hasBudget !== undefined || payload.hasBudget !== undefined)
       ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget)
-      : false;
+      : typeof selectedClient?.hasBudget === "boolean"
+        ? selectedClient.hasBudget
+        : false;
   const hasBudget = isSelfServeWorkspace
     ? false
-    : Boolean(isAdminOrManager || (payload ? clientHasBudgetFlag : true));
-  const hasCash = payload ? Boolean(payload.clientInfo?.hasCash ?? payload.hasCash) : true;
-  const hasLeadSourceAnalysis = payload
-    ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
-    : false;
-  const hasTaxes = payload
-    ? Boolean(payload.clientInfo?.hasTaxes ?? payload.hasTaxes)
-    : false;
+    : Boolean(isAdminOrManager || clientHasBudgetFlag);
+  const resolvedHasCash =
+    payload && (payload.clientInfo?.hasCash !== undefined || payload.hasCash !== undefined)
+      ? Boolean(payload.clientInfo?.hasCash ?? payload.hasCash)
+      : typeof selectedClient?.hasCash === "boolean"
+        ? selectedClient.hasCash
+        : payloadError
+          ? false
+          : null;
+  const hasCashReady = resolvedHasCash !== null;
+  const hasCash = resolvedHasCash === true;
+  const hasLeadSourceAnalysis =
+    payload && (payload.clientInfo?.hasLeadSourceAnalysis !== undefined || payload.hasLeadSourceAnalysis !== undefined)
+      ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
+      : typeof selectedClient?.hasLeadSourceAnalysis === "boolean"
+        ? selectedClient.hasLeadSourceAnalysis
+        : false;
+  const hasTaxes =
+    payload && (payload.clientInfo?.hasTaxes !== undefined || payload.hasTaxes !== undefined)
+      ? Boolean(payload.clientInfo?.hasTaxes ?? payload.hasTaxes)
+      : typeof selectedClient?.hasTaxes === "boolean"
+        ? selectedClient.hasTaxes
+        : false;
   const hasNBToFindMenu = payload
     ? Boolean(
         payload.clientInfo?.hasNBToFindMenu ??
@@ -3507,10 +3538,10 @@ export default function PortalPage({
 
   // Guard cash views when client does not have cash enabled (KeyInfo!B144 !== 'Yes')
   useEffect(() => {
-    if (payload && !hasCash && (activeView === "cash" || activeView === "cashBreakdown")) {
+    if (hasCashReady && !hasCash && (activeView === "cash" || activeView === "cashBreakdown")) {
       fallbackViewToMonth();
     }
-  }, [payload, hasCash, activeView, fallbackViewToMonth]);
+  }, [hasCashReady, hasCash, activeView, fallbackViewToMonth]);
 
   // Guard Lead source, bookings & pipeline analysis view when disabled for client
   useEffect(() => {
@@ -3787,6 +3818,7 @@ export default function PortalPage({
         onLogout={handleLogout}
         hasBudget={hasBudget}
         hasCash={hasCash}
+        navReady={hasCashReady}
         hasTaxes={hasTaxes}
         hasLeadSourceAnalysis={hasLeadSourceAnalysis}
         hasCommissions={hasCommissions}

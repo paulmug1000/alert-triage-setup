@@ -24,6 +24,16 @@ import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../util
 import { toast } from "../../utils/toastManager";
 import MobileProfileControls from "../mobile/MobileProfileControls";
 import { isNativeCapacitorApp, triggerLightHaptic, notifyNativeStatusBarMode, navigateToIntegrationConnect } from "../../utils/capacitorBridge";
+import {
+  dropdownMenuStyle,
+  dropdownItemStyle,
+  mobileNavItemStyle,
+  mobileSectionButtonStyle,
+  mobileSubListStyle,
+  renderMobileChevron,
+  mobileSubItemStyle,
+  nativeTabBtnStyle,
+} from "./portalShellStyles";
 
 export default function PortalShell({
   clientName,
@@ -39,6 +49,7 @@ export default function PortalShell({
   onLogout,
   hasBudget = true,
   hasCash = true,
+  navReady = true,
   hasTaxes = false,
   hasLeadSourceAnalysis = false,
   hasCommissions = false,
@@ -57,6 +68,8 @@ export default function PortalShell({
   const { openAllNotes, unreadReplyCount, openNotifyCount } = usePulseNotes();
   const portalHelp = usePortalHelp();
   const hadInitialClientNameRef = useRef(Boolean(clientName));
+  const hadInitialNavReadyRef = useRef(Boolean(navReady));
+  const menuOpenFlagsRef = useRef(null);
   const showClientSelectorBox =
     clients.length > 1 ||
     (!clientsLoaded &&
@@ -254,6 +267,29 @@ export default function PortalShell({
     }
   }, [mobileMenuOpen, activeMobileSection]);
 
+  const captureMenuOpenFlags = () => {
+    menuOpenFlagsRef.current = {
+      hasCash: Boolean(hasCash),
+      hasBudget: Boolean(hasBudget),
+      hasTaxes: Boolean(hasTaxes),
+      hasLeadSourceAnalysis: Boolean(hasLeadSourceAnalysis),
+      hasCommissions: Boolean(hasCommissions),
+      hasNBToFindMenu: Boolean(hasNBToFindMenu),
+      isPassThroughMode: Boolean(isPassThroughMode),
+    };
+  };
+
+  const lateRevealClass = (flagKey) =>
+    menuOpenFlagsRef.current && menuOpenFlagsRef.current[flagKey] === false
+      ? " portal-nav-item-fade-in"
+      : "";
+
+  useEffect(() => {
+    if (!hasCash && openDropdown === "cash") {
+      setOpenDropdown(null);
+    }
+  }, [hasCash, openDropdown]);
+
   const toggleMobileMenu = () => {
     if (mobileMenuOpen) {
       closeMobileMenu();
@@ -268,7 +304,11 @@ export default function PortalShell({
   };
 
   const toggleDropdown = (name) => {
-    setOpenDropdown(prev => (prev === name ? null : name));
+    setOpenDropdown(prev => {
+      if (prev === name) return null;
+      captureMenuOpenFlags();
+      return name;
+    });
   };
 
   const handleNavClick = (viewKey) => {
@@ -585,8 +625,20 @@ export default function PortalShell({
           </div>
 
           {/* Desktop Navigation Tabs */}
+          {!navReady ? (
+            <nav
+              className="portal-desktop-nav"
+              aria-hidden="true"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "0.4rem",
+                minHeight: "36px"
+              }}
+            />
+          ) : (
           <nav
-            className="portal-desktop-nav"
+            className={`portal-desktop-nav${hadInitialNavReadyRef.current ? "" : " portal-nav-fade-in"}`}
             style={{
               display: "flex",
               alignItems: "center",
@@ -640,7 +692,7 @@ export default function PortalShell({
               </button>
 
               {openDropdown === "perf" && (
-                <div style={dropdownMenuStyle}>
+                <div className="portal-dropdown-menu" style={dropdownMenuStyle}>
                   <a
                     href={getPortalViewHref("dashboard")}
                     className={`portal-dropdown-item${activeView === "dashboard" ? " is-active" : ""}`}
@@ -669,18 +721,18 @@ export default function PortalShell({
               )}
             </div>
 
-            {/* 3. Cash Dropdown (present by default; smoothly fades and collapses if client does not have Cash enabled) */}
+            {/* 3. Cash Dropdown (present only when client has Cash enabled; smoothly transitions on client switch) */}
             <div
               className="portal-nav-dropdown"
               style={{
                 position: "relative",
-                maxWidth: hasCash ? "100px" : "0px",
+                maxWidth: hasCash ? "110px" : "0px",
                 opacity: hasCash ? 1 : 0,
                 marginRight: hasCash ? "0px" : "-0.4rem",
-                transform: hasCash ? "scale(1)" : "scale(0.95)",
+                transform: hasCash ? "scale(1)" : "scale(0.96)",
                 overflow: openDropdown === "cash" && hasCash ? "visible" : "hidden",
                 pointerEvents: hasCash ? "auto" : "none",
-                transition: "max-width 0.22s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.18s ease, margin-right 0.22s cubic-bezier(0.4, 0, 0.2, 1), transform 0.18s ease"
+                transition: "max-width 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease, margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1), transform 0.26s ease"
               }}
               aria-hidden={!hasCash}
             >
@@ -711,7 +763,7 @@ export default function PortalShell({
               </button>
 
               {openDropdown === "cash" && hasCash && (
-                <div style={dropdownMenuStyle}>
+                <div className="portal-dropdown-menu" style={dropdownMenuStyle}>
                   <a
                     href={getPortalViewHref("cash")}
                     className={`portal-dropdown-item${activeView === "cash" ? " is-active" : ""}`}
@@ -757,7 +809,7 @@ export default function PortalShell({
               </button>
 
               {openDropdown === "keyData" && (
-                <div style={dropdownMenuStyle}>
+                <div className="portal-dropdown-menu" style={dropdownMenuStyle}>
                   <a
                     href={getPortalViewHref("jobs")}
                     className={`portal-dropdown-item${activeView === "jobs" ? " is-active" : ""}`}
@@ -777,7 +829,7 @@ export default function PortalShell({
                   {isPassThroughMode && (
                     <a
                       href={getPortalViewHref("passthrough")}
-                      className={`portal-dropdown-item${activeView === "passthrough" ? " is-active" : ""}`}
+                      className={`portal-dropdown-item${activeView === "passthrough" ? " is-active" : ""}${lateRevealClass("isPassThroughMode")}`}
                       onClick={(e) => handleLinkClick(e, "passthrough")}
                       style={dropdownItemStyle(activeView === "passthrough")}
                     >
@@ -813,7 +865,7 @@ export default function PortalShell({
                       {hasCommissions && (
                         <a
                           href={getPortalViewHref("commissions")}
-                          className={`portal-dropdown-item${activeView === "commissions" ? " is-active" : ""}`}
+                          className={`portal-dropdown-item${activeView === "commissions" ? " is-active" : ""}${lateRevealClass("hasCommissions")}`}
                           onClick={(e) => handleLinkClick(e, "commissions")}
                           style={dropdownItemStyle(activeView === "commissions")}
                         >
@@ -825,7 +877,7 @@ export default function PortalShell({
                   {hasNBToFindMenu && (
                     <a
                       href={getPortalViewHref("nbtofind")}
-                      className={`portal-dropdown-item${activeView === "nbtofind" ? " is-active" : ""}`}
+                      className={`portal-dropdown-item${activeView === "nbtofind" ? " is-active" : ""}${lateRevealClass("hasNBToFindMenu")}`}
                       onClick={(e) => handleLinkClick(e, "nbtofind")}
                       style={dropdownItemStyle(activeView === "nbtofind")}
                     >
@@ -835,7 +887,7 @@ export default function PortalShell({
                   {hasTaxes && (
                     <a
                       href={getPortalViewHref("taxes")}
-                      className={`portal-dropdown-item${activeView === "taxes" ? " is-active" : ""}`}
+                      className={`portal-dropdown-item${activeView === "taxes" ? " is-active" : ""}${lateRevealClass("hasTaxes")}`}
                       onClick={(e) => handleLinkClick(e, "taxes")}
                       style={dropdownItemStyle(activeView === "taxes")}
                     >
@@ -871,7 +923,7 @@ export default function PortalShell({
               </button>
 
               {openDropdown === "analysis" && (
-                <div style={dropdownMenuStyle}>
+                <div className="portal-dropdown-menu" style={dropdownMenuStyle}>
                   <a
                     href={getPortalViewHref("scenarios")}
                     className={`portal-dropdown-item${activeView === "scenarios" ? " is-active" : ""}`}
@@ -883,7 +935,7 @@ export default function PortalShell({
                   {hasLeadSourceAnalysis && (
                     <a
                       href={getPortalViewHref("leadSourceAnalysis")}
-                      className={`portal-dropdown-item${activeView === "leadSourceAnalysis" ? " is-active" : ""}`}
+                      className={`portal-dropdown-item${activeView === "leadSourceAnalysis" ? " is-active" : ""}${lateRevealClass("hasLeadSourceAnalysis")}`}
                       onClick={(e) => handleLinkClick(e, "leadSourceAnalysis")}
                       style={dropdownItemStyle(activeView === "leadSourceAnalysis")}
                     >
@@ -891,7 +943,7 @@ export default function PortalShell({
                     </a>
                   )}
                   {hasBudget && (
-                    <>
+                    <div className={lateRevealClass("hasBudget").trim() || undefined}>
                       <div style={{ borderBottom: "1px solid #e2e8f0", margin: "4px 0" }} />
                       <div
                         style={{
@@ -920,12 +972,13 @@ export default function PortalShell({
                       >
                         Budget variance analysis
                       </a>
-                    </>
+                    </div>
                   )}
                 </div>
               )}
             </div>
           </nav>
+          )}
 
           {/* Right Header Utilities: User Account & Mobile Toggle */}
           <div style={{ flex: "1 1 0%", display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "0.75rem" }}>
@@ -1551,7 +1604,7 @@ export default function PortalShell({
             <button
               type="button"
               className="portal-mobile-toggle"
-              onClick={toggleMobileMenu}
+              onClick={() => { if (!mobileMenuOpen) captureMenuOpenFlags(); toggleMobileMenu(); }}
               aria-label="Open menu"
               aria-expanded={mobileMenuOpen}
               style={{
@@ -1627,7 +1680,10 @@ export default function PortalShell({
               </button>
             </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+            {!navReady ? (
+              <div aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: "0.6rem", minHeight: "180px" }} />
+            ) : (
+            <div className={hadInitialNavReadyRef.current ? undefined : "portal-nav-fade-in"} style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
 
               <a
                 href={getPortalViewHref("month")}
@@ -1667,7 +1723,7 @@ export default function PortalShell({
               </div>
 
               {hasCash && (
-                <div>
+                <div className={lateRevealClass("hasCash").trim() || undefined}>
                   <button
                     type="button"
                     onClick={() => toggleMobileSection("cash")}
@@ -1717,7 +1773,7 @@ export default function PortalShell({
                       Invoices
                     </a>
                     {isPassThroughMode && (
-                      <a href={getPortalViewHref("passthrough")} onClick={(e) => handleLinkClick(e, "passthrough")} style={mobileSubItemStyle(activeView === "passthrough")}>
+                      <a href={getPortalViewHref("passthrough")} className={lateRevealClass("isPassThroughMode").trim() || undefined} onClick={(e) => handleLinkClick(e, "passthrough")} style={mobileSubItemStyle(activeView === "passthrough")}>
                         Pass-through costs
                       </a>
                     )}
@@ -1733,19 +1789,19 @@ export default function PortalShell({
                           Salaries
                         </a>
                         {hasCommissions && (
-                          <a href={getPortalViewHref("commissions")} onClick={(e) => handleLinkClick(e, "commissions")} style={mobileSubItemStyle(activeView === "commissions")}>
+                          <a href={getPortalViewHref("commissions")} className={lateRevealClass("hasCommissions").trim() || undefined} onClick={(e) => handleLinkClick(e, "commissions")} style={mobileSubItemStyle(activeView === "commissions")}>
                             Commissions
                           </a>
                         )}
                       </>
                     )}
                     {hasNBToFindMenu && (
-                      <a href={getPortalViewHref("nbtofind")} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>
+                      <a href={getPortalViewHref("nbtofind")} className={lateRevealClass("hasNBToFindMenu").trim() || undefined} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>
                         New business to find
                       </a>
                     )}
                     {hasTaxes && (
-                      <a href={getPortalViewHref("taxes")} onClick={(e) => handleLinkClick(e, "taxes")} style={mobileSubItemStyle(activeView === "taxes")}>
+                      <a href={getPortalViewHref("taxes")} className={lateRevealClass("hasTaxes").trim() || undefined} onClick={(e) => handleLinkClick(e, "taxes")} style={mobileSubItemStyle(activeView === "taxes")}>
                         Taxes
                       </a>
                     )}
@@ -1773,19 +1829,19 @@ export default function PortalShell({
                       Scenarios
                     </a>
                     {hasLeadSourceAnalysis && (
-                      <a href={getPortalViewHref("leadSourceAnalysis")} onClick={(e) => handleLinkClick(e, "leadSourceAnalysis")} style={mobileSubItemStyle(activeView === "leadSourceAnalysis")}>
+                      <a href={getPortalViewHref("leadSourceAnalysis")} className={lateRevealClass("hasLeadSourceAnalysis").trim() || undefined} onClick={(e) => handleLinkClick(e, "leadSourceAnalysis")} style={mobileSubItemStyle(activeView === "leadSourceAnalysis")}>
                         Bookings &amp; pipeline
                       </a>
                     )}
                     {hasBudget && (
-                      <>
+                      <div className={lateRevealClass("hasBudget").trim() || undefined} style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
                         <a href={getPortalViewHref("viewBudget")} onClick={(e) => handleLinkClick(e, "viewBudget")} style={mobileSubItemStyle(activeView === "viewBudget")}>
                           View budget
                         </a>
                         <a href={getPortalViewHref("budgetVariance")} onClick={(e) => handleLinkClick(e, "budgetVariance")} style={mobileSubItemStyle(activeView === "budgetVariance")}>
                           Budget variance
                         </a>
-                      </>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1799,6 +1855,7 @@ export default function PortalShell({
                 Help centre
               </a>
             </div>
+            )}
           </div>
         </div>
       )}
@@ -1830,68 +1887,76 @@ export default function PortalShell({
             display: "flex",
             alignItems: "stretch",
             justifyContent: "space-around",
+            minHeight: "54px",
           }}
         >
-          <button
-            type="button"
-            onClick={() => { triggerLightHaptic(); handleNavClick("month"); }}
-            style={nativeTabBtnStyle(activeView === "month")}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 10.5L12 3l9 7.5" />
-              <path d="M5 9.5V21h14V9.5" />
-            </svg>
-            <span>Home</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => { triggerLightHaptic(); handleNavClick("dashboard"); }}
-            style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf))}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="18" y1="20" x2="18" y2="10" />
-              <line x1="12" y1="20" x2="12" y2="4" />
-              <line x1="6" y1="20" x2="6" y2="14" />
-            </svg>
-            <span>Performance</span>
-          </button>
-          {hasCash && (
-            <button
-              type="button"
-              onClick={() => { triggerLightHaptic(); handleNavClick("cash"); }}
-              style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash))}
+          {navReady && (
+            <div
+              className={hadInitialNavReadyRef.current ? undefined : "portal-nav-fade-in"}
+              style={{ display: "flex", alignItems: "stretch", justifyContent: "space-around", flex: 1 }}
             >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="2" y="6" width="20" height="12" rx="2" />
-                <circle cx="12" cy="12" r="2.5" />
-              </svg>
-              <span>Cash</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => { triggerLightHaptic(); handleNavClick("month"); }}
+                style={nativeTabBtnStyle(activeView === "month")}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 10.5L12 3l9 7.5" />
+                  <path d="M5 9.5V21h14V9.5" />
+                </svg>
+                <span>Home</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { triggerLightHaptic(); handleNavClick("dashboard"); }}
+                style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf))}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="18" y1="20" x2="18" y2="10" />
+                  <line x1="12" y1="20" x2="12" y2="4" />
+                  <line x1="6" y1="20" x2="6" y2="14" />
+                </svg>
+                <span>Performance</span>
+              </button>
+              {hasCash && (
+                <button
+                  type="button"
+                  onClick={() => { triggerLightHaptic(); handleNavClick("cash"); }}
+                  style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash))}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2" y="6" width="20" height="12" rx="2" />
+                    <circle cx="12" cy="12" r="2.5" />
+                  </svg>
+                  <span>Cash</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { triggerLightHaptic(); handleNavClick("jobs"); }}
+                style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData))}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <line x1="3" y1="10" x2="21" y2="10" />
+                  <line x1="9" y1="10" x2="9" y2="20" />
+                </svg>
+                <span>Key data</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { triggerLightHaptic(); if (!mobileMenuOpen) captureMenuOpenFlags(); toggleMobileMenu(); }}
+                style={nativeTabBtnStyle(mobileMenuOpen)}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="4" y1="7" x2="20" y2="7" />
+                  <line x1="4" y1="12" x2="20" y2="12" />
+                  <line x1="4" y1="17" x2="20" y2="17" />
+                </svg>
+                <span>Menu</span>
+              </button>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => { triggerLightHaptic(); handleNavClick("jobs"); }}
-            style={nativeTabBtnStyle(isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData))}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <line x1="3" y1="10" x2="21" y2="10" />
-              <line x1="9" y1="10" x2="9" y2="20" />
-            </svg>
-            <span>Key data</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => { triggerLightHaptic(); toggleMobileMenu(); }}
-            style={nativeTabBtnStyle(mobileMenuOpen)}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="4" y1="7" x2="20" y2="7" />
-              <line x1="4" y1="12" x2="20" y2="12" />
-              <line x1="4" y1="17" x2="20" y2="17" />
-            </svg>
-            <span>Menu</span>
-          </button>
         </nav>
       )}
 
@@ -1993,6 +2058,45 @@ export default function PortalShell({
           }
           to {
             opacity: 1;
+          }
+        }
+        @keyframes portalNavFadeIn {
+          from {
+            opacity: 0;
+            transform: translateY(-1px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        @keyframes portalDropdownFadeIn {
+          from {
+            opacity: 0;
+            transform: translateY(-3px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        .portal-nav-fade-in {
+          animation: portalNavFadeIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        .portal-nav-item-fade-in {
+          animation: portalNavFadeIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        .portal-dropdown-menu {
+          animation: portalDropdownFadeIn 0.16s ease-out;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .portal-nav-fade-in,
+          .portal-nav-item-fade-in,
+          .portal-dropdown-menu {
+            animation: none !important;
+          }
+          .portal-nav-dropdown {
+            transition: none !important;
           }
         }
         .portal-main-content-wrapper > *:not([data-pulse-skeleton="true"]) {
@@ -2100,145 +2204,3 @@ export default function PortalShell({
     </div>
   );
 }
-
-const dropdownMenuStyle = {
-  position: "absolute",
-  top: "calc(100% + 4px)",
-  left: 0,
-  background: "#ffffff",
-  border: "1px solid #e2e8f0",
-  borderRadius: "8px",
-  boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.15)",
-  display: "flex",
-  flexDirection: "column",
-  minWidth: "190px",
-  zIndex: 1100,
-  overflow: "hidden"
-};
-
-const dropdownItemStyle = (isActive) => ({
-  textAlign: "left",
-  padding: "0.65rem 1rem",
-  border: "none",
-  background: isActive ? "#0047AB" : "transparent",
-  color: isActive ? "#ffffff" : "#0047AB",
-  fontSize: "var(--pma-text-md, 14px)",
-  fontWeight: isActive ? 700 : 500,
-  cursor: "pointer",
-  transition: "background 0.15s ease",
-  fontFamily: "inherit",
-  whiteSpace: "nowrap",
-  textDecoration: "none",
-  display: "block",
-  boxSizing: "border-box"
-});
-
-const mobileNavItemStyle = (isActive) => ({
-  background: isActive ? "#ffffff" : "rgba(255, 255, 255, 0.12)",
-  color: isActive ? "#0047AB" : "#ffffff",
-  border: "1px solid transparent",
-  padding: "0.75rem 1rem",
-  borderRadius: "6px",
-  fontSize: "16px",
-  fontWeight: 700,
-  textAlign: "left",
-  cursor: "pointer",
-  textDecoration: "none",
-  display: "block",
-  boxSizing: "border-box"
-});
-
-const mobileSectionButtonStyle = (isActive, isExpanded) => ({
-  background: isExpanded
-    ? isActive
-      ? "rgba(255, 255, 255, 0.22)"
-      : "rgba(255, 255, 255, 0.2)"
-    : isActive
-      ? "#ffffff"
-      : "rgba(255, 255, 255, 0.12)",
-  color: isActive && !isExpanded ? "#0047AB" : "#ffffff",
-  border: isExpanded
-    ? isActive
-      ? "1px solid rgba(255, 255, 255, 0.45)"
-      : "1px solid rgba(255, 255, 255, 0.28)"
-    : "1px solid transparent",
-  padding: "0.75rem 1rem",
-  borderRadius: "6px",
-  fontSize: "16px",
-  fontWeight: 700,
-  textAlign: "left",
-  cursor: "pointer",
-  width: "100%",
-  fontFamily: "inherit",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: "0.5rem",
-  boxSizing: "border-box",
-  transition: "background 0.15s ease, border-color 0.15s ease, color 0.15s ease"
-});
-
-const mobileSubListStyle = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "0.25rem",
-  marginTop: "0.3rem",
-  marginLeft: "0.5rem",
-  paddingLeft: "0.65rem",
-  borderLeft: "2px solid rgba(255, 255, 255, 0.24)"
-};
-
-const renderMobileChevron = (isExpanded) => (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.4"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    style={{
-      flexShrink: 0,
-      opacity: 0.85,
-      transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
-      transition: "transform 0.18s ease"
-    }}
-  >
-    <polyline points="6 9 12 15 18 9" />
-  </svg>
-);
-
-const mobileSubItemStyle = (isActive) => ({
-  background: isActive ? "#ffffff" : "transparent",
-  color: isActive ? "#0047AB" : "#ffffff",
-  border: "none",
-  padding: "0.6rem 1rem",
-  borderRadius: "6px",
-  fontSize: "15px",
-  fontWeight: isActive ? 700 : 500,
-  textAlign: "left",
-  cursor: "pointer",
-  textDecoration: "none",
-  display: "block",
-  boxSizing: "border-box"
-});
-
-const nativeTabBtnStyle = (isActive) => ({
-  flex: 1,
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "3px",
-  padding: "8px 4px",
-  background: "none",
-  border: "none",
-  color: isActive ? "#0047AB" : "#64748b",
-  fontSize: "var(--pma-text-2xs, 10.5px)",
-  fontWeight: isActive ? 700 : 500,
-  fontFamily: "inherit",
-  cursor: "pointer",
-  minHeight: "54px",
-});

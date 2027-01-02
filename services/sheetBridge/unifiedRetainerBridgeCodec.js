@@ -676,6 +676,96 @@ export function expandUnifiedRetainersForSheetBridge({
 }
 
 /**
+ * Computes the 0-based row offset from `job.sheet_row_num` at which a confirmed
+ * retainer period sits on the paired Google Sheet tab so `_formulaOverrides`
+ * keys match `loadFormulaOverridesByTab_` (`r0 = (job.sheet_row_num - 1) + offset`).
+ *
+ * For `[UnifiedRetainer]` expanded retainers (`shouldExpandUnifiedRetainerForBridge`),
+ * there is no separate parent header row and `rowCursor` starts at `0`, advancing by
+ * each period's chunk span (`ceil(max(invCount, expCount) / 3)`).
+ * For standard fixed retainers, child rows sit at `fallbackRowOffset` directly.
+ *
+ * @param {object} params
+ * @param {any} params.job
+ * @param {any[]} [params.periods]
+ * @param {any[] | null} [params.preEditPeriods]
+ * @param {any[]} [params.invoices]
+ * @param {any[]} [params.expenses]
+ * @param {any} [params.seriesRecord]
+ * @param {any[]} [params.rateTiers]
+ * @param {any} [params.tenantKeyInfo]
+ * @param {string | null} [params.targetPeriodId]
+ * @param {string} [params.targetPeriodYm]
+ * @param {number} [params.fallbackRowOffset]
+ * @returns {number}
+ */
+export function computeRetainerPeriodBridgeRowOffset({
+  job,
+  periods = [],
+  preEditPeriods = null,
+  invoices = [],
+  expenses = [],
+  seriesRecord = null,
+  rateTiers = [],
+  tenantKeyInfo = null,
+  targetPeriodId = null,
+  targetPeriodYm = "",
+  fallbackRowOffset = 0,
+}) {
+  const safeFallback =
+    Number.isInteger(Number(fallbackRowOffset)) && Number(fallbackRowOffset) >= 0
+      ? Number(fallbackRowOffset)
+      : 0;
+  const isExpanded =
+    shouldExpandUnifiedRetainerForBridge({
+      job,
+      periods,
+      invoices,
+      expenses,
+      seriesRecord,
+      rateTiers,
+      tenantKeyInfo,
+    }) ||
+    (Array.isArray(preEditPeriods) &&
+      shouldExpandUnifiedRetainerForBridge({
+        job,
+        periods: preEditPeriods,
+        invoices,
+        expenses,
+        seriesRecord,
+        rateTiers,
+        tenantKeyInfo,
+      }));
+  if (!isExpanded) return safeFallback;
+
+  const cleanTargetYm = String(targetPeriodYm || "").trim();
+  const findCursor_ = (periodList) => {
+    const { sortedPeriods, invsByPeriodId, expsByPeriodId } = groupItemsByPeriod_(
+      job,
+      periodList,
+      invoices,
+      expenses
+    );
+    let rowCursor = 0;
+    for (const p of sortedPeriods) {
+      const pYm = String(p?.period_ym || "").trim();
+      if ((targetPeriodId && p?.id === targetPeriodId) || (cleanTargetYm && pYm === cleanTargetYm)) {
+        return rowCursor;
+      }
+      const invLen = (invsByPeriodId.get(p.id) || []).length;
+      const expLen = (expsByPeriodId.get(p.id) || []).length;
+      rowCursor += Math.max(1, Math.ceil(Math.max(invLen, expLen) / 3));
+    }
+    return null;
+  };
+
+  const matched =
+    findCursor_(periods) ?? (Array.isArray(preEditPeriods) ? findCursor_(preEditPeriods) : null);
+  if (matched !== null) return matched;
+  return Math.max(0, (Number(fallbackRowOffset) || 1) - 1);
+}
+
+/**
  * Collapses `[UnifiedRetainer]` Google Sheet rows back into their single
  * canonical `pulse_jobs` parent row + child offsets during inbound sync.
  *

@@ -1333,7 +1333,7 @@ export async function handleResolveCrmDataCorrection(req, res, sheets) {
 }
 
 export async function handleResolveCrmOverride(req, res, sheets) {
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req?._liveSessionUser || getSessionUser(req);
   if (!req.isSystemAuthorized && (!sessionUser || isReadOnlySession(sessionUser) || !canUserOverrideCrm(sessionUser))) {
     return res.status(403).json({
       success: false,

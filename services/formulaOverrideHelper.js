@@ -730,3 +730,192 @@ export async function recordNonJobFormulaOverrides_(supabase, clientId, tabName,
   }
   return true;
 }
+
+function isClearableRetainerPeriodFormula_(colStr, formulaStr) {
+  if (typeof formulaStr !== "string") return false;
+  const trimmed = formulaStr.trim();
+  if (!trimmed.startsWith("=")) return false;
+  if (colStr === "33" && isJobCostingSummaryFormula_("AH", trimmed)) return false;
+  return true;
+}
+
+/**
+ * Returns true if any specified column on a retainer period's `sheetCellFormulas`
+ * or the parent job's `custom_formulas` carries a formula eligible to be cleared
+ * when explicitly overriding that period field. Never flags JobCosting `AH` summary formulas.
+ */
+export function hasClearableRetainerPeriodFormula({
+  periodMetadata = null,
+  jobCustomFormulas = null,
+  rowOffset = 0,
+  altRowOffsets = [],
+  cols = [],
+} = {}) {
+  const sheetCellFormulas =
+    periodMetadata?.sheetCellFormulas &&
+    typeof periodMetadata.sheetCellFormulas === "object" &&
+    !Array.isArray(periodMetadata.sheetCellFormulas)
+      ? periodMetadata.sheetCellFormulas
+      : null;
+  const customMap =
+    jobCustomFormulas &&
+    typeof jobCustomFormulas === "object" &&
+    !Array.isArray(jobCustomFormulas)
+      ? jobCustomFormulas
+      : null;
+  const offsets = [
+    ...new Set(
+      [rowOffset, ...(Array.isArray(altRowOffsets) ? altRowOffsets : [])]
+        .filter((n) => n !== null && n !== undefined && n !== "" && Number.isInteger(Number(n)) && Number(n) >= 0)
+        .map(Number)
+    ),
+  ];
+  for (const rawCol of Array.isArray(cols) ? cols : []) {
+    const colStr = String(rawCol);
+    if (NON_JOB_PROTOTYPE_KEYS.has(colStr)) continue;
+    if (sheetCellFormulas && Object.prototype.hasOwnProperty.call(sheetCellFormulas, colStr)) {
+      if (isClearableRetainerPeriodFormula_(colStr, sheetCellFormulas[colStr])) return true;
+    }
+    if (customMap) {
+      for (const off of offsets) {
+        const key = `${off}:${colStr}`;
+        if (
+          Object.prototype.hasOwnProperty.call(customMap, key) &&
+          isClearableRetainerPeriodFormula_(colStr, customMap[key])
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Clears any overridable Google Sheet formulas for `cols` from both
+ * `periodMetadata.sheetCellFormulas` and `jobCustomFormulas`, and records
+ * one-shot bridge override tokens in `jobExtraFields._formulaOverrides`
+ * keyed by `${bridgeRowOffset}:${colStr}` so the outbound Sheet Bridge
+ * replaces custom/cross-tab formulas with the new static override value.
+ */
+export function stripRetainerPeriodFieldFormulasAndBuildOverrides({
+  periodMetadata = null,
+  jobCustomFormulas = null,
+  jobExtraFields = null,
+  rowOffset = 0,
+  altRowOffsets = [],
+  bridgeRowOffset = null,
+  cols = [],
+  nowIso = new Date().toISOString(),
+} = {}) {
+  const nextPeriodMeta =
+    periodMetadata && typeof periodMetadata === "object" && !Array.isArray(periodMetadata)
+      ? { ...periodMetadata }
+      : {};
+  const hasSheetCellFormulasObj =
+    nextPeriodMeta.sheetCellFormulas &&
+    typeof nextPeriodMeta.sheetCellFormulas === "object" &&
+    !Array.isArray(nextPeriodMeta.sheetCellFormulas);
+  const nextSheetCellFormulas = hasSheetCellFormulasObj
+    ? { ...nextPeriodMeta.sheetCellFormulas }
+    : null;
+
+  const nextJobCustomFormulas =
+    jobCustomFormulas && typeof jobCustomFormulas === "object" && !Array.isArray(jobCustomFormulas)
+      ? { ...jobCustomFormulas }
+      : {};
+  const nextJobExtra =
+    jobExtraFields && typeof jobExtraFields === "object" && !Array.isArray(jobExtraFields)
+      ? { ...jobExtraFields }
+      : {};
+  const nextOverrides =
+    nextJobExtra._formulaOverrides &&
+    typeof nextJobExtra._formulaOverrides === "object" &&
+    !Array.isArray(nextJobExtra._formulaOverrides)
+      ? { ...nextJobExtra._formulaOverrides }
+      : {};
+
+  const effBridgeRowOff =
+    bridgeRowOffset !== null &&
+    bridgeRowOffset !== undefined &&
+    bridgeRowOffset !== "" &&
+    Number.isInteger(Number(bridgeRowOffset)) &&
+    Number(bridgeRowOffset) >= 0
+      ? Number(bridgeRowOffset)
+      : Number.isInteger(Number(rowOffset)) && Number(rowOffset) >= 0
+        ? Number(rowOffset)
+        : 0;
+
+  const jobCustomOffsets = [
+    ...new Set(
+      [rowOffset, ...(Array.isArray(altRowOffsets) ? altRowOffsets : [])]
+        .filter((n) => n !== null && n !== undefined && n !== "" && Number.isInteger(Number(n)) && Number(n) >= 0)
+        .map(Number)
+    ),
+  ];
+
+  let changed = false;
+  let sheetCellFormulasModified = false;
+  const clearedFormulas = [];
+
+  for (const rawCol of Array.isArray(cols) ? cols : []) {
+    const colStr = String(rawCol);
+    if (NON_JOB_PROTOTYPE_KEYS.has(colStr)) continue;
+
+    let matchedFormula = "";
+    if (nextSheetCellFormulas && Object.prototype.hasOwnProperty.call(nextSheetCellFormulas, colStr)) {
+      const cand = nextSheetCellFormulas[colStr];
+      if (isClearableRetainerPeriodFormula_(colStr, cand)) {
+        matchedFormula = cand.trim();
+        delete nextSheetCellFormulas[colStr];
+        sheetCellFormulasModified = true;
+        changed = true;
+      }
+    }
+
+    for (const off of jobCustomOffsets) {
+      const key = `${off}:${colStr}`;
+      if (Object.prototype.hasOwnProperty.call(nextJobCustomFormulas, key)) {
+        const cand = nextJobCustomFormulas[key];
+        if (isClearableRetainerPeriodFormula_(colStr, cand)) {
+          if (!matchedFormula) matchedFormula = cand.trim();
+          delete nextJobCustomFormulas[key];
+          changed = true;
+        }
+      }
+    }
+
+    if (matchedFormula) {
+      const bridgeKey = `${effBridgeRowOff}:${colStr}`;
+      nextOverrides[bridgeKey] = {
+        formula: matchedFormula,
+        overriddenAt: nowIso,
+      };
+      clearedFormulas.push({
+        col: colStr,
+        bridgeKey,
+        formula: matchedFormula,
+      });
+    }
+  }
+
+  if (sheetCellFormulasModified) {
+    if (Object.keys(nextSheetCellFormulas).length > 0) {
+      nextPeriodMeta.sheetCellFormulas = nextSheetCellFormulas;
+    } else {
+      delete nextPeriodMeta.sheetCellFormulas;
+    }
+  }
+
+  if (changed && Object.keys(nextOverrides).length > 0) {
+    nextJobExtra._formulaOverrides = nextOverrides;
+  }
+
+  return {
+    changed,
+    clearedFormulas,
+    nextPeriodMeta,
+    nextJobCustomFormulas,
+    nextJobExtra,
+  };
+}

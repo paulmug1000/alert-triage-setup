@@ -1164,6 +1164,9 @@ export async function savePortalJobDirect({
           }
         }
         if (Object.keys(changedLocked).length > 0) {
+          if (!isAdmin && Object.prototype.hasOwnProperty.call(changedLocked, "projectCode")) {
+            return { handled: true, statusCode: 403, success: false, error: "Project code on a CRM-synced job can only be changed by an administrator." };
+          }
           if (allowSaveCrmOverride && crmOverride) {
             saveFieldOverrideValues = changedLocked;
           } else {

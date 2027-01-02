@@ -16,6 +16,7 @@ export function JobExcludeBookingsCheckbox({
   checked = false,
   onChange,
   disabled = false,
+  compact = false,
 }) {
   const label = isPipeline ? "Ignore in additions" : "Ignore in bookings";
   const tooltip = isPipeline
@@ -28,9 +29,10 @@ export function JobExcludeBookingsCheckbox({
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: "6px",
-        fontSize: "var(--pma-text-sm, 12px)",
+        gap: compact ? "4px" : "6px",
+        fontSize: compact ? "var(--pma-text-xs, 11px)" : "var(--pma-text-sm, 12px)",
         fontWeight: 600,
+        lineHeight: compact ? 1.2 : undefined,
         color: checked ? "#b45309" : "#475569",
         cursor: disabled ? "not-allowed" : "pointer",
         userSelect: "none",
@@ -42,7 +44,13 @@ export function JobExcludeBookingsCheckbox({
         checked={Boolean(checked)}
         disabled={disabled}
         onChange={(e) => onChange?.(e.target.checked)}
-        style={{ width: "14px", height: "14px", cursor: disabled ? "not-allowed" : "pointer", accentColor: "#0047AB" }}
+        style={{
+          margin: compact ? 0 : undefined,
+          width: compact ? "13px" : "14px",
+          height: compact ? "13px" : "14px",
+          cursor: disabled ? "not-allowed" : "pointer",
+          accentColor: "#0047AB",
+        }}
       />
       <span>{label}</span>
     </label>

@@ -18,10 +18,13 @@ export default function PortalJobModalDirectCostsSection({
   isEditFieldLocked,
   isReadOnly = false,
   isSysAdmin = false,
-  pmaMode = false,
+  pmaMode: _pmaMode = false,
   currencySymbol = "£",
   thousandsSeparator = ",",
   showRechRow = false,
+  showRechargedToggle = false,
+  isRechargedOn = false,
+  onToggleRecharged = null,
   isRetainerRow3 = false,
   isVarRetainerRow3 = false,
   jcRevDisabled = false,
@@ -77,10 +80,13 @@ export default function PortalJobModalDirectCostsSection({
   const effectivePtTitle = ((ptLockedTitle !== undefined ? ptLockedTitle : dcLockedTitle) || (ptUsesLegacyLink ? "Synced with linked source" : "")) || undefined;
   const isIncomeMode = String(editingJob?.revenueOrIncomeMode || "").trim().toLowerCase() === "income";
   const gridCols = showBoth ? "2fr 2fr 2fr" : "1fr";
+  const row3GridCols = showRechRow
+    ? (showRechargedToggle ? "2fr 1.8fr 1.8fr 0.85fr minmax(108px, 0.95fr)" : "2fr 2fr 2fr 1fr")
+    : (showRechargedToggle ? "2fr 1fr minmax(120px, 1fr)" : "2fr 1fr");
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
-      <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr" : "2fr 1fr", gap: "0.75rem" }}>
+      <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: row3GridCols, gap: "0.75rem" }}>
         <div title={jcRevLockedTitle}>
           <div className="modal-row3-label-wrap" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
             <label style={formLabelStyle} title="Compulsory field">
@@ -120,6 +126,7 @@ export default function PortalJobModalDirectCostsSection({
             }}
             style={getFieldInputStyle("revenue", false)}
           />
+          <div className="modal-row3-help-wrap">
           {editingJobInvoiceMatchInfo?.isConfirmed && !isRetainerRow3 && !isVarRetainerRow3 && editingJobInvoiceMatchInfo.liveComp && (
             <div style={{ marginTop: "4px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11px" }}>
               <span style={{ color: "#475569", fontWeight: 600 }}>
@@ -136,11 +143,14 @@ export default function PortalJobModalDirectCostsSection({
               )}
             </div>
           )}
+          </div>
         </div>
         {showRechRow && (
           <>
             <div>
-              <label style={formLabelStyle}>Recharged expenses (excl. VAT)</label>
+              <div className="modal-row3-label-wrap">
+                <label style={formLabelStyle}>Recharged expenses (excl. VAT)</label>
+              </div>
               <input
                 type="text"
                 disabled={isReadOnly}
@@ -150,9 +160,12 @@ export default function PortalJobModalDirectCostsSection({
                 onBlur={(e) => setEditingJob((prev) => applyRechargedSmartAllocation(prev, e.target.value))}
                 style={formInputStyle}
               />
+              <div className="modal-row3-help-wrap" />
             </div>
             <div>
-              <label style={formLabelStyle}>Total billable (excl. VAT)</label>
+              <div className="modal-row3-label-wrap">
+                <label style={formLabelStyle}>Total billable (excl. VAT)</label>
+              </div>
               <input
                 type="text"
                 readOnly
@@ -160,11 +173,14 @@ export default function PortalJobModalDirectCostsSection({
                 value={totalBillableFormatted}
                 style={{ ...formInputStyle, background: "#f1f5f9", color: "#334155", fontWeight: 600, cursor: "not-allowed" }}
               />
+              <div className="modal-row3-help-wrap" />
             </div>
           </>
         )}
         <div title={getFieldLockTitle("vat")}>
-          <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
+          <div className="modal-row3-label-wrap">
+            <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
+          </div>
           <select
             value={editingJob.vat || "Yes"}
             disabled={isEditFieldLocked("vat")}
@@ -175,7 +191,50 @@ export default function PortalJobModalDirectCostsSection({
             <option value="Yes">Yes</option>
             <option value="No">No</option>
           </select>
+          <div className="modal-row3-help-wrap" />
         </div>
+        {showRechargedToggle && (
+          <div>
+            <div className="modal-row3-label-wrap">
+              <label
+                style={formLabelStyle}
+                title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+              >
+                Recharged expenses?
+              </label>
+            </div>
+            <label
+              title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+              style={{
+                height: "36px",
+                boxSizing: "border-box",
+                display: "flex",
+                alignItems: "center",
+                gap: "7px",
+                padding: "0 10px",
+                borderRadius: "6px",
+                border: isRechargedOn ? "1px solid #93c5fd" : "1px solid #cbd5e1",
+                background: isRechargedOn ? "#eff6ff" : "#ffffff",
+                color: isRechargedOn ? "#0047AB" : "#334155",
+                fontSize: "var(--pma-text-sm, 12.5px)",
+                fontWeight: 600,
+                cursor: isReadOnly ? "not-allowed" : "pointer",
+                userSelect: "none",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(isRechargedOn)}
+                disabled={isReadOnly}
+                onChange={(e) => onToggleRecharged?.(e.target.checked)}
+                style={{ margin: 0, cursor: isReadOnly ? "not-allowed" : "pointer" }}
+              />
+              <span>{isRechargedOn ? "Yes" : "No"}</span>
+            </label>
+            <div className="modal-row3-help-wrap" />
+          </div>
+        )}
       </div>
 
       {(showContr || showPt) && (
@@ -185,7 +244,6 @@ export default function PortalJobModalDirectCostsSection({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "2px" }}>
                 <label style={formLabelStyle}>
                   Contractor costs
-                  {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col K</span> : null}
                 </label>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                   {jcPct > 0 && !effectiveContrDisabled && (
@@ -257,7 +315,6 @@ export default function PortalJobModalDirectCostsSection({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "2px" }}>
                 <label style={formLabelStyle}>
                   Pass-through costs
-                  {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col Q</span> : null}
                 </label>
                 {isPersistedEditingJob && !isRetainerRow3 && !isVarRetainerRow3 && typeof onOpenExternalFieldLink === "function" && (
                   <ExternalSheetFieldTrigger

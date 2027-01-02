@@ -18,7 +18,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../utils/pulseNotesKeys";
 import { NO_CLIENT_NAME_LABEL, formatClientNameDisplay, normalizeEditableClientName } from "../../utils/noClientNameHelpers";
 import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
-import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, MarkPipelineAlreadyConfirmedButton, AdminDeleteJobDiagnostics, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
+import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, MarkPipelineAlreadyConfirmedButton, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
 import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
 import PortalJobDirectCostsSection from "./jobs/PortalJobDirectCostsSection";
 import JobPhasingScheduleSection from "./jobs/JobPhasingScheduleSection";
@@ -50,6 +50,7 @@ export default function PortalJobEditModal({ ctx }) {
     bulkMoveSearch,
     bulkMoveTargetJobKey,
     canManageAdvanced,
+    canOverrideCrm,
     clientId,
     clientName,
     commissionsData,
@@ -110,6 +111,7 @@ export default function PortalJobEditModal({ ctx }) {
     isEditFieldLocked,
     isEditingCrmDeal,
     isEditingCrmPipelineDeal,
+    isLeadSourceRelevant,
     isMovingInvoice,
     isPersistedEditingJob,
     isReadOnly,
@@ -461,6 +463,7 @@ export default function PortalJobEditModal({ ctx }) {
 
               <CrmModalOverrideBanner
                 canManageAdvanced={canManageAdvanced}
+                canOverrideCrm={canOverrideCrm}
                 isCrmDeal={isEditingCrmDeal}
                 crmDisplayName={crmDisplayName}
                 isUnlocked={isCrmModalUnlocked}
@@ -565,17 +568,33 @@ export default function PortalJobEditModal({ ctx }) {
                     );
                   })()}
 
-                  {/* Row 2: Type | Status | Invoicing frequency (Retainer) | % likelihood (Pipeline) */}
+                  {/* Row 2: Type (+ Invoicing frequency) | Status | [% likelihood (Pipeline)] | Date confirmed/added (+ Ignore) | Project code */}
                   {(() => {
-                    const showInvFreqCol =
+                    const showInvFreqSub =
                       editingJob.projectRetainer === "Retainer" &&
                       !editingJob.isVariableRetainer &&
                       !editingJob.isVariableRetainerSeries &&
                       !(isPersistedEditingJob && editingJob.originalIsVariableRetainer);
                     const showLikelihoodCol = String(editingJob.type || "").toLowerCase() === "pipeline";
-                    const row2Cols = showInvFreqCol && showLikelihoodCol ? "repeat(4, 1fr)" : "repeat(3, 1fr)";
+                    const row2Cols = showLikelihoodCol
+                      ? "minmax(0, 1fr) minmax(0, 1fr) minmax(80px, 0.72fr) minmax(0, 1.4fr) minmax(0, 1fr)"
+                      : "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr)";
+                    const hasRealInvForFreq = Boolean(
+                      showInvFreqSub &&
+                      isPersistedEditingJob &&
+                      editingJob.type === "Confirmed" &&
+                      (editingJob.invoices || []).some((inv) => {
+                        const r = String(inv?.ref || "").trim();
+                        const st = String(inv?.status || "").trim().toLowerCase();
+                        return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
+                      })
+                    );
+                    const freqDisabled = Boolean(isReadOnly || hasRealInvForFreq);
+                    const freqLockedTooltip = hasRealInvForFreq
+                      ? "Locked because real invoices have already been recorded."
+                      : undefined;
                     return (
-                  <div className="modal-form-row modal-form-row-2" style={{ display: "grid", gridTemplateColumns: row2Cols, gap: "0.75rem" }}>
+                  <div className="modal-form-row modal-form-row-2" style={{ display: "grid", gridTemplateColumns: row2Cols, gap: "0.75rem", alignItems: "start" }}>
                     <div title={getFieldLockTitle("projectRetainer")}>
                       <label style={formLabelStyle} title="Compulsory field">Type *</label>
                       <select
@@ -603,6 +622,55 @@ export default function PortalJobEditModal({ ctx }) {
                         <option value="Project">Project</option>
                         <option value="Retainer">Retainer</option>
                       </select>
+                      {showInvFreqSub && (
+                        <div style={{ marginTop: "6px" }} title={freqLockedTooltip}>
+                          <label
+                            style={{
+                              display: "block",
+                              fontSize: "var(--pma-text-xs, 11px)",
+                              fontWeight: 600,
+                              color: freqDisabled ? "#94a3b8" : "#475569",
+                              marginBottom: "2px",
+                            }}
+                          >
+                            Invoicing frequency
+                          </label>
+                          <select
+                            value={editingJob.invoiceFrequency === "quarterly" ? "quarterly" : "monthly"}
+                            disabled={freqDisabled}
+                            title={freqLockedTooltip}
+                            onChange={(e) => {
+                              if (freqDisabled) return;
+                              setEditingJob({
+                                ...editingJob,
+                                invoiceFrequency: e.target.value === "quarterly" ? "quarterly" : "monthly",
+                              });
+                            }}
+                            style={{
+                              ...formSelectStyle,
+                              padding: "4px 8px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
+                              ...(freqDisabled
+                                ? {
+                                    cursor: "not-allowed",
+                                    backgroundColor: "#f1f5f9",
+                                    color: "#94a3b8",
+                                    borderColor: "#e2e8f0",
+                                    opacity: 0.85,
+                                  }
+                                : {}),
+                            }}
+                          >
+                            <option value="monthly">Monthly</option>
+                            <option value="quarterly">Quarterly</option>
+                          </select>
+                          {!hasRealInvForFreq && editingJob.invoiceFrequency === "quarterly" && (
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "3px", lineHeight: 1.3 }}>
+                              Quarterly invoices bill 3 × monthly revenue every 3 months. Always enter revenue as monthly.
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {(editingJob.isVariableRetainerSeries || (isPersistedEditingJob && editingJob.originalIsVariableRetainer)) && (
                         <div style={{ marginTop: "6px" }}>
                           <span
@@ -626,10 +694,10 @@ export default function PortalJobEditModal({ ctx }) {
                       <label style={formLabelStyle} title="Compulsory field">Status *</label>
                       <select
                         value={editingJob.type || ""}
-                        disabled={isReadOnly || (isEditingCrmDeal && !(canManageAdvanced && isCrmModalUnlocked)) || (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) || Boolean(editingJob.isVariableRetainerSeries)}
-                        title={crmLockedTooltip || (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked) ? `Status must be updated directly in ${crmDisplayName}` : undefined)}
+                        disabled={isReadOnly || (isEditingCrmDeal && !(canOverrideCrm && isCrmModalUnlocked)) || (isEditingCrmPipelineDeal && !(canOverrideCrm && isCrmModalUnlocked)) || Boolean(editingJob.isVariableRetainerSeries)}
+                        title={crmLockedTooltip || (isEditingCrmPipelineDeal && !(canOverrideCrm && isCrmModalUnlocked) ? `Status must be updated directly in ${crmDisplayName}` : undefined)}
                         onChange={(e) => {
-                          if ((isEditingCrmPipelineDeal || isEditingCrmDeal) && !(canManageAdvanced && isCrmModalUnlocked)) return;
+                          if ((isEditingCrmPipelineDeal || isEditingCrmDeal) && !(canOverrideCrm && isCrmModalUnlocked)) return;
                           if (editingJob.isVariableRetainerSeries) return;
                           const newType = e.target.value;
                           const isExistingPipe = String(editingJob.originalType || "").toLowerCase() === "pipeline";
@@ -678,9 +746,9 @@ export default function PortalJobEditModal({ ctx }) {
                         }}
                         style={{
                           ...formInputStyle,
-                          cursor: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canManageAdvanced && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? "not-allowed" : "pointer",
-                          backgroundColor: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canManageAdvanced && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? "#f8fafc" : "#ffffff",
-                          opacity: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canManageAdvanced && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? 0.85 : 1,
+                          cursor: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canOverrideCrm && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? "not-allowed" : "pointer",
+                          backgroundColor: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canOverrideCrm && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? "#f8fafc" : "#ffffff",
+                          opacity: ((isEditingCrmDeal || isEditingCrmPipelineDeal) && !(canOverrideCrm && isCrmModalUnlocked)) || editingJob.isVariableRetainerSeries ? 0.85 : 1,
                         }}
                       >
                         <option value=""></option>
@@ -688,51 +756,6 @@ export default function PortalJobEditModal({ ctx }) {
                         <option value="Pipeline">Pipeline</option>
                       </select>
                     </div>
-                    {showInvFreqCol && (() => {
-                      const hasRealInvForFreq = Boolean(
-                        isPersistedEditingJob &&
-                        editingJob.type === "Confirmed" &&
-                        (editingJob.invoices || []).some((inv) => {
-                          const r = String(inv?.ref || "").trim();
-                          const st = String(inv?.status || "").trim().toLowerCase();
-                          return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
-                        })
-                      );
-                      const freqDisabled = Boolean(isReadOnly || hasRealInvForFreq);
-                      return (
-                        <div>
-                          <label style={formLabelStyle}>Invoicing frequency</label>
-                          <select
-                            value={editingJob.invoiceFrequency === "quarterly" ? "quarterly" : "monthly"}
-                            disabled={freqDisabled}
-                            title={hasRealInvForFreq ? "Invoicing frequency cannot be changed after real invoices have been recorded on this retainer." : undefined}
-                            onChange={(e) => {
-                              if (freqDisabled) return;
-                              setEditingJob({
-                                ...editingJob,
-                                invoiceFrequency: e.target.value === "quarterly" ? "quarterly" : "monthly",
-                              });
-                            }}
-                            style={{
-                              ...formSelectStyle,
-                              ...(freqDisabled ? { cursor: "not-allowed", backgroundColor: "#f8fafc", opacity: 0.78 } : {}),
-                            }}
-                          >
-                            <option value="monthly">Monthly</option>
-                            <option value="quarterly">Quarterly</option>
-                          </select>
-                          {hasRealInvForFreq ? (
-                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
-                              Locked because real invoices have already been recorded.
-                            </div>
-                          ) : editingJob.invoiceFrequency === "quarterly" ? (
-                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
-                              Quarterly invoices bill 3 × monthly revenue every 3 months. Always enter revenue as monthly.
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })()}
                     {showLikelihoodCol && (
                     <div title={getFieldLockTitle("likelihood")}>
                       <label style={formLabelStyle}>% likelihood</label>
@@ -746,7 +769,7 @@ export default function PortalJobEditModal({ ctx }) {
                           const val = e.target.value;
                           const num = parseFloat(String(val).trim().replace(/[%\s]/g, "").replace(",", "."));
                           if (!isNaN(num) && num >= 100) {
-                            if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
+                            if (isEditingCrmPipelineDeal && !(canOverrideCrm && isCrmModalUnlocked)) {
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
                               return;
                             }
@@ -775,7 +798,7 @@ export default function PortalJobEditModal({ ctx }) {
                           const normalized = normalizeLikelihoodInput(raw);
                           const num = parseFloat(String(normalized).trim().replace(/[%\s]/g, "").replace(",", "."));
                           if (!isNaN(num) && num >= 100) {
-                            if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
+                            if (isEditingCrmPipelineDeal && !(canOverrideCrm && isCrmModalUnlocked)) {
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
                               return;
                             }
@@ -803,6 +826,40 @@ export default function PortalJobEditModal({ ctx }) {
                       />
                     </div>
                     )}
+                    <div title={getFieldLockTitle("dateConf")}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
+                        <label style={{ ...formLabelStyle, marginBottom: 0 }}>
+                          {editingJob.type === "Pipeline" ? "Date added" : "Date confirmed"}
+                        </label>
+                        {!isReadOnly && (isSysAdmin || canManageAdvanced) && (
+                          <JobExcludeBookingsCheckbox
+                            isPipeline={editingJob.type === "Pipeline"}
+                            checked={Boolean(editingJob.excludeFromBookings)}
+                            onChange={(val) => setEditingJob({ ...editingJob, excludeFromBookings: val })}
+                            compact
+                          />
+                        )}
+                      </div>
+                      <DateInput
+                        outputFormat="iso"
+                        disabled={isEditFieldLocked("dateConf")}
+                        title={getFieldLockTitle("dateConf")}
+                        value={editingJob.dateConfirmed || ""}
+                        onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
+                        style={getFieldInputStyle("dateConf", false)}
+                      />
+                    </div>
+                    <div title={getFieldLockTitle("projectCode")}>
+                      <label style={formLabelStyle}>Project code</label>
+                      <input
+                        type="text"
+                        value={editingJob.projectCode || ""}
+                        disabled={isEditFieldLocked("projectCode")}
+                        title={getFieldLockTitle("projectCode")}
+                        onChange={(e) => setEditingJob({ ...editingJob, projectCode: e.target.value })}
+                        style={getFieldInputStyle("projectCode", false)}
+                      />
+                    </div>
                   </div>
                     );
                   })()}
@@ -824,6 +881,9 @@ export default function PortalJobEditModal({ ctx }) {
                       currencySymbol={currencySymbol}
                       thousandsSeparator={thousandsSeparator}
                       showRechRow={editingJob.type === "Confirmed" && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob)}
+                      showRechargedToggle={editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer)}
+                      isRechargedOn={editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob)}
+                      onToggleRecharged={toggleRechargedExpenses}
                       isRetainerRow3={String(editingJob.projectRetainer || "").toLowerCase() === "retainer"}
                       isVarRetainerRow3={Boolean(editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer))}
                       jcRevDisabled={Boolean(isEditFieldLocked("revenue") || editingJob?.externalSheetLinks?.revenue?.linked)}
@@ -856,6 +916,11 @@ export default function PortalJobEditModal({ ctx }) {
                     const jcTotals = computeJobCostingTotals(editingJob);
                     const rechActive = !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob);
                     const showRechRow = editingJob.type === "Confirmed" && rechActive;
+                    const canToggleRechargedJc = editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer);
+                    const isRechOnJc = canToggleRechargedJc && isRechargedActiveForJob(editingJob);
+                    const jcRow3GridCols = showRechRow
+                      ? (canToggleRechargedJc ? "2fr 1.8fr 1.8fr 0.85fr minmax(108px, 0.95fr)" : "2fr 2fr 2fr 1fr")
+                      : (canToggleRechargedJc ? "2fr 1fr minmax(120px, 1fr)" : "2fr 1fr");
                     const jcRevExtLinked = Boolean(editingJob?.externalSheetLinks?.revenue?.linked);
                     const jcRevDisabled = Boolean(isEditFieldLocked("revenue") || jcRevExtLinked);
                     const jcRevLockedTitle = jcRevExtLinked ? "Synced with linked source" : getFieldLockTitle("revenue");
@@ -868,7 +933,7 @@ export default function PortalJobEditModal({ ctx }) {
                     );
                     return (
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
-                        <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr" : "2fr 1fr", gap: "0.75rem" }}>
+                        <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: jcRow3GridCols, gap: "0.75rem" }}>
                           <div title={jcRevLockedTitle}>
                             <div className="modal-row3-label-wrap" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
                               <label style={formLabelStyle} title="Compulsory field">
@@ -1018,7 +1083,50 @@ export default function PortalJobEditModal({ ctx }) {
                               <option value="Yes">Yes</option>
                               <option value="No">No</option>
                             </select>
+                            <div className="modal-row3-help-wrap" />
                           </div>
+                          {canToggleRechargedJc && (
+                            <div>
+                              <div className="modal-row3-label-wrap">
+                                <label
+                                  style={formLabelStyle}
+                                  title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+                                >
+                                  Recharged expenses?
+                                </label>
+                              </div>
+                              <label
+                                title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+                                style={{
+                                  height: "36px",
+                                  boxSizing: "border-box",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "7px",
+                                  padding: "0 10px",
+                                  borderRadius: "6px",
+                                  border: isRechOnJc ? "1px solid #93c5fd" : "1px solid #cbd5e1",
+                                  background: isRechOnJc ? "#eff6ff" : "#ffffff",
+                                  color: isRechOnJc ? "#0047AB" : "#334155",
+                                  fontSize: "var(--pma-text-sm, 12.5px)",
+                                  fontWeight: 600,
+                                  cursor: isReadOnly ? "not-allowed" : "pointer",
+                                  userSelect: "none",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isRechOnJc}
+                                  disabled={isReadOnly}
+                                  onChange={(e) => toggleRechargedExpenses(e.target.checked)}
+                                  style={{ margin: 0, cursor: isReadOnly ? "not-allowed" : "pointer" }}
+                                />
+                                <span>{isRechOnJc ? "Yes" : "No"}</span>
+                              </label>
+                              <div className="modal-row3-help-wrap" />
+                            </div>
+                          )}
                         </div>
 
                         <div className="modal-form-row modal-form-row-jc" style={{ display: "grid", gridTemplateColumns: "2fr 2fr 2fr", gap: "0.75rem" }}>
@@ -1138,6 +1246,11 @@ export default function PortalJobEditModal({ ctx }) {
                     );
                   })() : (() => {
                     const stdRechActive = editingJob.type === "Confirmed" && isRechargedActiveForJob(editingJob);
+                    const canToggleRechargedStd = editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer);
+                    const isRechOnStd = canToggleRechargedStd && isRechargedActiveForJob(editingJob);
+                    const stdRow3GridCols = stdRechActive
+                      ? (canToggleRechargedStd ? "1.8fr 1.6fr 1.6fr 1.8fr 0.85fr minmax(96px, 0.85fr)" : "2fr 2fr 2fr 2fr 1fr")
+                      : (canToggleRechargedStd ? "2fr 2fr 0.9fr minmax(115px, 0.95fr)" : "2fr 2fr 1fr");
                     const stdRevNum = parseMoney(editingJob.revenue, thousandsSeparator) || 0;
                     const stdRechNum = stdRechActive ? (parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0) : 0;
                     const stdTotalBillable = formatMoney(stdRevNum + stdRechNum, 2, currencySymbol, thousandsSeparator);
@@ -1155,7 +1268,7 @@ export default function PortalJobEditModal({ ctx }) {
                       (isRetainerRow3 && editingJob.isVariableRetainer)
                     );
                     return (
-                    <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr" : "2fr 2fr 1fr", gap: "0.75rem" }}>
+                    <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRow3GridCols, gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
                         <div className="modal-row3-label-wrap" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
                           <label style={formLabelStyle} title="Compulsory field">
@@ -1402,58 +1515,61 @@ export default function PortalJobEditModal({ ctx }) {
                           <option value="Yes">Yes</option>
                           <option value="No">No</option>
                         </select>
+                        <div className="modal-row3-help-wrap" />
                       </div>
+                      {canToggleRechargedStd && (
+                        <div>
+                          <div className="modal-row3-label-wrap">
+                            <label
+                              style={formLabelStyle}
+                              title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+                            >
+                              Recharged expenses?
+                            </label>
+                          </div>
+                          <label
+                            title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+                            style={{
+                              height: "36px",
+                              boxSizing: "border-box",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "7px",
+                              padding: "0 10px",
+                              borderRadius: "6px",
+                              border: isRechOnStd ? "1px solid #93c5fd" : "1px solid #cbd5e1",
+                              background: isRechOnStd ? "#eff6ff" : "#ffffff",
+                              color: isRechOnStd ? "#0047AB" : "#334155",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
+                              fontWeight: 600,
+                              cursor: isReadOnly ? "not-allowed" : "pointer",
+                              userSelect: "none",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isRechOnStd}
+                              disabled={isReadOnly}
+                              onChange={(e) => toggleRechargedExpenses(e.target.checked)}
+                              style={{ margin: 0, cursor: isReadOnly ? "not-allowed" : "pointer" }}
+                            />
+                            <span>{isRechOnStd ? "Yes" : "No"}</span>
+                          </label>
+                          <div className="modal-row3-help-wrap" />
+                        </div>
+                      )}
                     </div>
                     );
                   })()}
 
-                  {/* Recharged expenses toggle (Confirmed jobs only) */}
-                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (() => {
-                    const isRechOn = isRechargedActiveForJob(editingJob);
+                  {/* Row 4: Start date | End date | Product line (when relevant) | Lead source (when relevant) */}
+                  {(() => {
+                    const showProductLineField = productLineOptions.length > 0 || Boolean(String(editingJob.productLine || "").trim());
+                    const showLeadSourceField = Boolean(isLeadSourceRelevant || String(editingJob.leadSource || "").trim());
+                    const row4ColCount = 2 + (showProductLineField ? 1 : 0) + (showLeadSourceField ? 1 : 0);
                     return (
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: "6px",
-                        marginTop: "-0.35rem",
-                        padding: isRechOn ? "6px 10px" : "2px 0",
-                        borderRadius: isRechOn ? "6px" : 0,
-                        background: isRechOn ? "#eff6ff" : "transparent",
-                        border: isRechOn ? "1px solid #bfdbfe" : "none",
-                      }}
-                    >
-                      <label
-                        title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "7px",
-                          fontSize: "var(--pma-text-sm, 12.5px)",
-                          fontWeight: 600,
-                          color: isRechOn ? "#0047AB" : "#334155",
-                          cursor: isReadOnly ? "default" : "pointer",
-                          margin: 0,
-                          userSelect: "none",
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isRechOn}
-                          disabled={isReadOnly}
-                          title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
-                          onChange={(e) => toggleRechargedExpenses(e.target.checked)}
-                          style={{ cursor: isReadOnly ? "default" : "pointer" }}
-                        />
-                        <span>Recharged expenses?</span>
-                      </label>
-                    </div>
-                    );
-                  })()}
-
-                  {/* Row 4: Start date | End date | Product line (only when defined) */}
-                  <div className="modal-form-row modal-form-row-4" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem" }}>
+                  <div className="modal-form-row modal-form-row-4" style={{ display: "grid", gridTemplateColumns: `repeat(${row4ColCount}, minmax(0, 1fr))`, gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("startDate")}>
                       <label style={formLabelStyle} title="Compulsory field">Start date *</label>
                       <DateInput
@@ -1529,7 +1645,7 @@ export default function PortalJobEditModal({ ctx }) {
                         />
                       )}
                     </div>
-                    {(productLineOptions.length > 0 || Boolean(String(editingJob.productLine || "").trim())) && (
+                    {showProductLineField && (
                       <div title={getFieldLockTitle("prodLine")}>
                         <label style={formLabelStyle}>Product line</label>
                         <select
@@ -1540,6 +1656,9 @@ export default function PortalJobEditModal({ ctx }) {
                           style={getFieldInputStyle("prodLine", true)}
                         >
                           <option value="">Select...</option>
+                          {editingJob.productLine && !productLineOptions.includes(editingJob.productLine) && (
+                            <option value={editingJob.productLine}>{editingJob.productLine}</option>
+                          )}
                           {productLineOptions.map((opt) => (
                             <option key={opt} value={opt}>
                               {opt}
@@ -1548,7 +1667,31 @@ export default function PortalJobEditModal({ ctx }) {
                         </select>
                       </div>
                     )}
+                    {showLeadSourceField && (
+                      <div title={getFieldLockTitle("leadSrc")}>
+                        <label style={formLabelStyle}>Lead source</label>
+                        <select
+                          value={editingJob.leadSource || ""}
+                          disabled={isEditFieldLocked("leadSrc")}
+                          title={getFieldLockTitle("leadSrc")}
+                          onChange={(e) => setEditingJob({ ...editingJob, leadSource: e.target.value })}
+                          style={getFieldInputStyle("leadSrc", true)}
+                        >
+                          <option value="">Select...</option>
+                          {editingJob.leadSource && !leadSourceOptions.includes(editingJob.leadSource) && (
+                            <option value={editingJob.leadSource}>{editingJob.leadSource}</option>
+                          )}
+                          {leadSourceOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
+                    );
+                  })()}
                   {editingJob?.type === "Pipeline" &&
                     editingJob?.isDatePushed &&
                     editingJob.startDate === editingJob.originalStartDate &&
@@ -1579,62 +1722,6 @@ export default function PortalJobEditModal({ ctx }) {
                         </span>
                       </div>
                     )}
-
-                  {/* Row 5: Date added / confirmed | Lead source | Project code */}
-                  <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "0.75rem" }}>
-                    <div className="modal-form-row modal-form-row-5" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem" }}>
-                      <div title={getFieldLockTitle("dateConf")}>
-                        <label style={formLabelStyle}>
-                          {editingJob.type === "Pipeline" ? "Date added" : "Date confirmed"}
-                        </label>
-                        <DateInput
-                          outputFormat="iso"
-                          disabled={isEditFieldLocked("dateConf")}
-                          title={getFieldLockTitle("dateConf")}
-                          value={editingJob.dateConfirmed || ""}
-                          onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
-                          style={getFieldInputStyle("dateConf", false)}
-                        />
-                      </div>
-                      <div title={getFieldLockTitle("leadSrc")}>
-                        <label style={formLabelStyle}>Lead source</label>
-                        <select
-                          value={editingJob.leadSource || ""}
-                          disabled={isEditFieldLocked("leadSrc")}
-                          title={getFieldLockTitle("leadSrc")}
-                          onChange={(e) => setEditingJob({ ...editingJob, leadSource: e.target.value })}
-                          style={getFieldInputStyle("leadSrc", true)}
-                        >
-                          <option value="">Select...</option>
-                          {leadSourceOptions.map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div title={getFieldLockTitle("projectCode")}>
-                        <label style={formLabelStyle}>Project code</label>
-                        <input
-                          type="text"
-                          value={editingJob.projectCode || ""}
-                          disabled={isEditFieldLocked("projectCode")}
-                          title={getFieldLockTitle("projectCode")}
-                          onChange={(e) => setEditingJob({ ...editingJob, projectCode: e.target.value })}
-                          style={getFieldInputStyle("projectCode", false)}
-                        />
-                      </div>
-                    </div>
-                    {!isReadOnly && (isSysAdmin || canManageAdvanced) && (
-                      <div style={{ marginTop: "0.55rem", display: "flex", justifyContent: "flex-start" }}>
-                        <JobExcludeBookingsCheckbox
-                          isPipeline={editingJob.type === "Pipeline"}
-                          checked={Boolean(editingJob.excludeFromBookings)}
-                          onChange={(val) => setEditingJob({ ...editingJob, excludeFromBookings: val })}
-                        />
-                      </div>
-                    )}
-                  </div>
 
                   {/* Variable Retainer Monthly Forecasts & Base Settings */}
                   {editingJob.isVariableRetainerSeries && (() => {
@@ -2548,8 +2635,8 @@ export default function PortalJobEditModal({ ctx }) {
               {(() => {
                 const isExistingEditable = Boolean(!isReadOnly && isPersistedEditingJob);
                 const jobTypeLower = String(editingJob.type || "").toLowerCase();
-                const showConfirmBtn = isExistingEditable && jobTypeLower === "pipeline" && (!isEditingCrmPipelineDeal || (canManageAdvanced && isCrmModalUnlocked));
-                const showUnconfirmBtn = isExistingEditable && !editingJob.isVariableRetainerSeries && jobTypeLower === "confirmed" && (!isEditingCrmDeal || (canManageAdvanced && isCrmModalUnlocked));
+                const showConfirmBtn = isExistingEditable && jobTypeLower === "pipeline" && (!isEditingCrmPipelineDeal || (canOverrideCrm && isCrmModalUnlocked));
+                const showUnconfirmBtn = isExistingEditable && !editingJob.isVariableRetainerSeries && jobTypeLower === "confirmed" && (!isEditingCrmDeal || (canOverrideCrm && isCrmModalUnlocked));
                 const showAlreadyConfirmedBtn = isExistingEditable && jobTypeLower === "pipeline";
                 const hasActualInvoices = showUnconfirmBtn && (editingJob.invoices || []).some(
                   (inv) => Boolean(inv.ref && String(inv.ref).trim() !== "" && !isPlaceholderInvoice(inv.ref, inv.status))
@@ -2600,6 +2687,7 @@ export default function PortalJobEditModal({ ctx }) {
                         {showAlreadyConfirmedBtn && (
                           <MarkPipelineAlreadyConfirmedButton
                             canManageAdvanced={canManageAdvanced}
+                            canMarkAlreadyConfirmed={!isReadOnly}
                             isPipelineJob={jobTypeLower === "pipeline"}
                             isNewJob={!isPersistedEditingJob}
                             isCrmLocked={isEditingCrmPipelineDeal}
@@ -2912,11 +3000,6 @@ export default function PortalJobEditModal({ ctx }) {
                   <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", color: "#334155", lineHeight: "1.5" }}>
                     Are you sure you want to delete <strong>&ldquo;{deleteJobPrompt.jobName || "this job"}&rdquo;</strong>?
                   </p>
-                  <AdminDeleteJobDiagnostics
-                    isSysAdmin={isSysAdmin}
-                    rowNumber={deleteJobPrompt.rowNumber}
-                    childRowNumbers={deleteJobPrompt.childRowNumbers}
-                  />
                 </div>
               </div>
 
@@ -3675,7 +3758,6 @@ export default function PortalJobEditModal({ ctx }) {
           .modal-form-row-2,
           .modal-form-row-3,
           .modal-form-row-4,
-          .modal-form-row-5,
           .modal-form-row-jc,
           .modal-form-row-var,
           .modal-tranche-grid {

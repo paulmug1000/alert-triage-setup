@@ -164,12 +164,10 @@ export default function PortalJobsView({
       user?.role === "Senior (Restricted)" ||
       String(user?.role || "").toLowerCase().includes("senior")
   );
-  const canManageAdvanced = Boolean(
-    !isReadOnly && (isSysAdmin || user?.role === "ClientManager" || isAdminProp)
-  );
-  const canAssignAccounting = Boolean(
-    !isReadOnly && !isSeniorUser && (canManageAdvanced || canSelfManageAccounting)
-  );
+  const canManageAdvanced = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager" || isAdminProp));
+  const canOverrideCrm = !isReadOnly;
+  const isLeadSourceRelevant = Boolean(data?.formOptions?.leadSourceRelevant ?? data?.clientInfo?.hasLeadSourceAnalysis ?? data?.hasLeadSourceAnalysis);
+  const canAssignAccounting = Boolean(!isReadOnly && !isSeniorUser && (canManageAdvanced || canSelfManageAccounting));
   const externalSheetLinkingEnabled = Boolean(data?.externalSheetLinkingEnabled);
   const invoiceNumberFormatting = String(data?.invoiceNumberFormatting || data?.clientInfo?.invoiceNumberFormatting || "Full").trim() || "Full";
 
@@ -723,7 +721,7 @@ export default function PortalJobsView({
   );
   const isEditFieldLocked = (fieldKey) => {
     if (isReadOnly) return true;
-    if (canManageAdvanced && isCrmModalUnlocked) {
+    if (canOverrideCrm && isCrmModalUnlocked) {
       if (fieldKey === "projectCode") return !isSysAdmin;
       return false;
     }
@@ -735,7 +733,7 @@ export default function PortalJobsView({
     });
   };
   const getFieldLockTitle = (fieldKey) => {
-    if (canManageAdvanced && isCrmModalUnlocked) {
+    if (canOverrideCrm && isCrmModalUnlocked) {
       if (fieldKey === "projectCode" && !isSysAdmin) {
         return `Synced with ${crmDisplayName} — Project code cannot be changed here`;
       }
@@ -3367,7 +3365,7 @@ export default function PortalJobsView({
         changeYear,
         newMonthlyAmount: parsedAmt,
         ...(hasDcOverride ? { newMonthlyDirectCosts: parsedDc } : {}),
-        ...(canManageAdvanced && isCrmModalUnlocked
+        ...(canOverrideCrm && isCrmModalUnlocked
           ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
           : {}),
         ...(canManageAdvanced && Object.keys(bookingOptions || {}).length > 0 ? { bookingOptions } : {}),
@@ -3596,8 +3594,8 @@ export default function PortalJobsView({
 
   const handleConfirmJob = async () => {
     if (isReadOnly || (!editingJob?.jobUuid && !editingJob?.rowNumber)) return;
-    if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
-      if (canManageAdvanced) {
+    if (isEditingCrmPipelineDeal && !(canOverrideCrm && isCrmModalUnlocked)) {
+      if (canOverrideCrm) {
         setCrmUnlockPrompt({
           crmDisplayName,
           jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
@@ -3648,8 +3646,8 @@ export default function PortalJobsView({
 
   const handleUnconfirmJob = async () => {
     if (isReadOnly || (!editingJob?.jobUuid && !editingJob?.rowNumber)) return;
-    if (isEditingCrmDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
-      if (canManageAdvanced) {
+    if (isEditingCrmDeal && !(canOverrideCrm && isCrmModalUnlocked)) {
+      if (canOverrideCrm) {
         setCrmUnlockPrompt({
           crmDisplayName,
           jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
@@ -3844,7 +3842,7 @@ export default function PortalJobsView({
       return;
     }
 
-    if (isEditingCrmPipelineDeal && String(editingJob?.type || "").toLowerCase() === "confirmed" && !(canManageAdvanced && isCrmModalUnlocked)) {
+    if (isEditingCrmPipelineDeal && String(editingJob?.type || "").toLowerCase() === "confirmed" && !(canOverrideCrm && isCrmModalUnlocked)) {
       setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
       return;
     }
@@ -4543,6 +4541,7 @@ export default function PortalJobsView({
     bulkMoveTargetJobKey,
     canAssignAccounting,
     canManageAdvanced,
+    canOverrideCrm,
     canShowCrmSync,
     candidateTargetJobs,
     captureTopVisibleJobAnchor,
@@ -4640,6 +4639,7 @@ export default function PortalJobsView({
     isEditFieldLocked,
     isEditingCrmDeal,
     isEditingCrmPipelineDeal,
+    isLeadSourceRelevant,
     isMovingExpense,
     isMovingInvoice,
     isPassThroughMode,

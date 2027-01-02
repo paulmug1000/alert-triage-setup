@@ -610,7 +610,7 @@ const CRM_RULE_ROW_INDEX = Object.freeze({
 
 export function canUserOverrideCrm(user) {
   if (!user || user.isReadOnly) return false;
-  return Boolean(user.isAdmin || user.role === "Admin" || user.role === "ClientManager");
+  return true;
 }
 
 export function normalizeOverrideProjectCode(code) {

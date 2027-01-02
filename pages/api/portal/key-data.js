@@ -34,6 +34,7 @@ import {
 import { extractOutgoingCashSchedule } from "../../../utils/outgoingsCashScheduleHelpers.js";
 import { resolveEffectiveTrancheDateYmd } from "../../../utils/paymentTranchesEngine.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
+import { resolveLeadSourceRelevant_, sanitizeCrmOverridesForPortalClient_, copyAllExternalSheetLinks_ } from "../../../services/portalJobsMetaHelpers.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
 import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "../../../services/crmOverridesService.js";
@@ -419,8 +420,8 @@ export default async function handler(req, res) {
             Array.isArray(arr)
               ? arr.map((j) => {
                   if (!j || !Object.prototype.hasOwnProperty.call(j, "_staffExternalSheetLinks")) return j;
-                  const { _staffExternalSheetLinks: _sl, ...jr } = j;
-                  return jr;
+                  const { _staffExternalSheetLinks: staffLinks, ...jr } = j;
+                  return canManageExtPeriodLinks && staffLinks && Object.keys(staffLinks).length > 0 ? { ...jr, externalSheetLinks: staffLinks } : jr;
                 })
               : arr,
             canManageExtPeriodLinks
@@ -440,7 +441,7 @@ export default async function handler(req, res) {
             existingClients: Array.isArray(_ec) ? _ec : rest.existingClients,
             crmOverridesByCode: _sc !== undefined ? _sc : rest.crmOverridesByCode,
           }
-        : rest;
+        : { ...rest, crmOverridesByCode: _sc !== undefined ? sanitizeCrmOverridesForPortalClient_(_sc) : rest.crmOverridesByCode };
     }
 
     const {
@@ -554,15 +555,16 @@ export default async function handler(req, res) {
           rawExtLinksMap?.byTabRow?.[`${tabTitle}:${j.rowNumber}`] ||
           null;
         if (!raw) return { ...j };
-        const fullLinks = {};
-        if (raw.revenue) fullLinks.revenue = { ...raw.revenue };
-        if (raw.directCosts) fullLinks.directCosts = { ...raw.directCosts };
-        return Object.keys(fullLinks).length > 0 ? { ...j, externalSheetLinks: fullLinks } : { ...j };
+        const fullLinks = copyAllExternalSheetLinks_(raw);
+        return fullLinks ? { ...j, externalSheetLinks: fullLinks } : { ...j };
       };
 
       const isAdminEnrich = isSysAdminUser(sessionUser);
-      const enrichedConf = (outData.jobs.confirmed || []).map((j) => (isAdminEnrich ? enrichJobWithFullExtLinks(j, "Confirmed") : { ...j }));
-      const enrichedPipe = (outData.jobs.pipeline || []).map((j) => (isAdminEnrich ? enrichJobWithFullExtLinks(j, "Pipeline") : { ...j }));
+      const canManageExtLinksEnrich = Boolean(
+        isAdminEnrich || (!sessionUser?.isReadOnly && sessionUser?.role === "ClientManager")
+      );
+      const enrichedConf = (outData.jobs.confirmed || []).map((j) => (canManageExtLinksEnrich ? enrichJobWithFullExtLinks(j, "Confirmed") : { ...j }));
+      const enrichedPipe = (outData.jobs.pipeline || []).map((j) => (canManageExtLinksEnrich ? enrichJobWithFullExtLinks(j, "Pipeline") : { ...j }));
       const existingClients = Array.from(
         new Set(
           [...enrichedConf, ...enrichedPipe]
@@ -577,7 +579,7 @@ export default async function handler(req, res) {
         ...(isAdminEnrich ? { clientMode: sbCtxEnrich?.clientMode || outData.clientMode || "sheet" } : {}),
         externalSheetLinkingEnabled: Boolean(extLinkingEnabled),
         existingClients,
-        crmOverridesByCode: serializeCrmOverridesForClient(rawOverridesMap, { isPortal: !isAdminEnrich }),
+        crmOverridesByCode: serializeCrmOverridesForClient(rawOverridesMap, { isPortal: !canManageExtLinksEnrich }),
         jobs: {
           ...outData.jobs,
           confirmed: enrichedConf,
@@ -1356,21 +1358,13 @@ export async function buildPortalKeyDataPayload({
       : [null, new Map(), Boolean(preloadedKiCtx?.externalSheetLinkingEnabled)];
     const jobsConfStaff = enrichPortalJobsWithRetainerLifecycle(confirmedJobs || [], relBundle).map((j) => {
       if (!j || typeof j !== "object") return j;
-      const raw = (j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Confirmed:${j.rowNumber}`] || null;
-      if (!raw) return j;
-      const fl = {};
-      if (raw.revenue) fl.revenue = { ...raw.revenue };
-      if (raw.directCosts) fl.directCosts = { ...raw.directCosts };
-      return Object.keys(fl).length > 0 ? { ...j, _staffExternalSheetLinks: fl } : j;
+      const fl = copyAllExternalSheetLinks_((j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Confirmed:${j.rowNumber}`]);
+      return fl ? { ...j, _staffExternalSheetLinks: fl } : j;
     });
     const jobsPipeStaff = enrichPortalJobsWithRetainerLifecycle(pipelineJobs || [], relBundle).map((j) => {
       if (!j || typeof j !== "object") return j;
-      const raw = (j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Pipeline:${j.rowNumber}`] || null;
-      if (!raw) return j;
-      const fl = {};
-      if (raw.revenue) fl.revenue = { ...raw.revenue };
-      if (raw.directCosts) fl.directCosts = { ...raw.directCosts };
-      return Object.keys(fl).length > 0 ? { ...j, _staffExternalSheetLinks: fl } : j;
+      const fl = copyAllExternalSheetLinks_((j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Pipeline:${j.rowNumber}`]);
+      return fl ? { ...j, _staffExternalSheetLinks: fl } : j;
     });
     const existingClientsPrecomputed = Array.from(
       new Set([...jobsConfStaff, ...jobsPipeStaff].map((j) => String(j?.client || "").trim()).filter(Boolean))
@@ -1475,6 +1469,7 @@ export async function buildPortalKeyDataPayload({
       },
       formOptions: {
         leadSources,
+        leadSourceRelevant: resolveLeadSourceRelevant_({ tki: jobsWave10Tki || preloadedKiCtx?.tki || null, crmTool, portalFeatureFlags: preloadedKiCtx?.portalFeatureFlags || null }),
         productLines,
         contractorCategories,
         splitEnabled,
@@ -2962,10 +2957,8 @@ export async function buildPortalKeyDataPayload({
       if (!j || typeof j !== "object") return j;
       const raw = (j.jobUuid && byId[j.jobUuid]) || byTabRow[`${tabTitle}:${j.rowNumber}`] || null;
       if (!raw) return j;
-      const fullLinks = {};
-      if (raw.revenue) fullLinks.revenue = { ...raw.revenue };
-      if (raw.directCosts) fullLinks.directCosts = { ...raw.directCosts };
-      return Object.keys(fullLinks).length > 0 ? { ...j, _staffExternalSheetLinks: fullLinks } : j;
+      const fullLinks = copyAllExternalSheetLinks_(raw);
+      return fullLinks ? { ...j, _staffExternalSheetLinks: fullLinks } : j;
     });
   };
   const confirmedJobsWithStaffLinks = enrichStaffJobExtLinks_(
@@ -3216,6 +3209,7 @@ export async function buildPortalKeyDataPayload({
     commissionsEnabled,
     formOptions: {
       leadSources,
+      leadSourceRelevant: resolveLeadSourceRelevant_({ tki: fullWave10Tki || preloadedKiCtx?.tki || null, crmTool, portalFeatureFlags: preloadedKiCtx?.portalFeatureFlags || null }),
       productLines,
       splitEnabled,
       splitMethod,

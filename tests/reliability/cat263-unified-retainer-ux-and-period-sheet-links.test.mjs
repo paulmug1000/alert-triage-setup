@@ -160,10 +160,11 @@ test("Cat263.3: Unified retainer modal UX, zero legacy controls, and compact sin
   const row2End = modalSrc.indexOf("Row 3: Revenue");
   assert.ok(row2Start > 0 && row2End > row2Start);
   assert.ok(modalSrc.slice(row2Start, row2End).includes("Invoicing frequency"));
-  // Recharged expenses toggle sits below Row 3 and above Row 4, with subgrid + uniform 36px input alignment
-  const rechIdx = modalSrc.indexOf("Recharged expenses toggle");
+  // Recharged expenses toggle sits inside Row 3 (across all 3 Row 3 branches) and before Row 4, with subgrid + uniform 36px input alignment
+  const row3Idx = modalSrc.indexOf("Row 3: Revenue");
+  const rechIdx = modalSrc.indexOf("showRechargedToggle");
   const row4Idx = modalSrc.indexOf("Row 4: Start date");
-  assert.ok(rechIdx > row2End && row4Idx > rechIdx, "Recharged expenses toggle must sit below Row 3 and above Row 4");
+  assert.ok(rechIdx > row3Idx && row4Idx > rechIdx, "Recharged expenses toggle must sit inside Row 3 and above Row 4");
   assert.ok(modalSrc.includes("modal-row3-label-wrap"));
   assert.ok(modalSrc.includes("grid-template-rows: subgrid"));
   assert.ok(modalSrc.includes("height: 36px"));

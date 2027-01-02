@@ -20,6 +20,9 @@
 import crypto from "node:crypto";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
+import { hasClearableRetainerPeriodFormula, stripRetainerPeriodFieldFormulasAndBuildOverrides } from "./formulaOverrideHelper.js";
+import { computeRetainerPeriodBridgeRowOffset } from "./sheetBridge/unifiedRetainerBridgeCodec.js";
+import { syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeRepackAndCutoverService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
@@ -611,10 +614,22 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     nextRowCursor += chunkCount;
   }
   const totalChildRowCount = Math.max(compiled.periods.length, nextRowCursor - 1);
+  let formulasCleared = false, nextJobCustomFormulas = jobRow.custom_formulas && typeof jobRow.custom_formulas === "object" ? { ...jobRow.custom_formulas } : {}, nextJobExtra = jobRow.extra_fields && typeof jobRow.extra_fields === "object" ? { ...jobRow.extra_fields } : {};
   const periodPayloads = compiled.periods.map((cp) => {
     const prev = existingByYm.get(cp.periodYm);
-    const prevMeta = prev?.metadata && typeof prev.metadata === "object" ? { ...prev.metadata } : {};
+    let prevMeta = prev?.metadata && typeof prev.metadata === "object" ? { ...prev.metadata } : {};
+    const rawPrevOff = Number(prev?.metadata?.sourceRowOffset);
     prevMeta.sourceRowOffset = rowOffsetByYm.get(cp.periodYm) ?? (cp.periodIndex + 1);
+    const mOv = periodOverrides instanceof Map ? periodOverrides.get(cp.periodYm) : null;
+    if (mOv) {
+      const cols = [...(mOv.resetToTier || mOv.resetDirectCostsToTier || mOv.monthlyDirectCosts != null ? ["10", "16", "33"] : []), ...(mOv.resetToTier || mOv.resetRevenueToTier || mOv.monthlyRevenue != null ? ["32"] : [])];
+      const altOffs = Number.isInteger(rawPrevOff) && rawPrevOff >= 0 ? [rawPrevOff] : [];
+      if (cols.length > 0 && hasClearableRetainerPeriodFormula({ periodMetadata: prevMeta, jobCustomFormulas: nextJobCustomFormulas, rowOffset: prevMeta.sourceRowOffset, altRowOffsets: altOffs, cols })) {
+        const bridgeRowOffset = computeRetainerPeriodBridgeRowOffset({ job: jobRow, periods: mergedPeriodsForCompile, preEditPeriods: existingPeriods, invoices, expenses, seriesRecord: seriesRow, rateTiers: nextRawTiers, tenantKeyInfo: tki, targetPeriodId: prev?.id, targetPeriodYm: cp.periodYm, fallbackRowOffset: prevMeta.sourceRowOffset });
+        const sr = stripRetainerPeriodFieldFormulasAndBuildOverrides({ periodMetadata: prevMeta, jobCustomFormulas: nextJobCustomFormulas, jobExtraFields: nextJobExtra, rowOffset: prevMeta.sourceRowOffset, altRowOffsets: altOffs, bridgeRowOffset, cols });
+        if (sr.changed) { formulasCleared = true; prevMeta = sr.nextPeriodMeta; nextJobCustomFormulas = sr.nextJobCustomFormulas; nextJobExtra = sr.nextJobExtra; }
+      }
+    }
     prevMeta.childCols = {
       ...(prevMeta.childCols && typeof prevMeta.childCols === "object" ? prevMeta.childCols : {}),
       "0": String(jobRow.customer_name || ""),
@@ -868,10 +883,15 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
   // Update job child count so Sheet Bridge stays sized cleanly
   const { error: jobChildErr } = await supabase
     .from("pulse_jobs")
-    .update({ sheet_child_row_count: totalChildRowCount })
+    .update({ sheet_child_row_count: totalChildRowCount, ...(formulasCleared ? { custom_formulas: nextJobCustomFormulas, extra_fields: nextJobExtra } : {}) })
     .eq("client_id", sbCtx.clientId)
     .eq("id", jobRow.id);
   if (jobChildErr) throw new Error(`Failed updating retainer child row count: ${jobChildErr.message}`);
+  if (formulasCleared) {
+    jobRow.custom_formulas = nextJobCustomFormulas;
+    jobRow.extra_fields = nextJobExtra;
+    await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: jobRow.id, repackSlots: false }).catch((err) => console.warn("[unifiedRetainerService] Layout map sync warning:", err?.message || err));
+  }
 
   await applyPostMutationSync_(supabase, sbCtx, tabName);
   return compiled;

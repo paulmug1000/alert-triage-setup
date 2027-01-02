@@ -1,4 +1,5 @@
 import { resolveZeroSafeDaysToPay } from "../utils/daysToPayHelpers.js";
+import { extractPortalMenuFlagsFromFeatureFlags } from "../utils/portalMenuFlags.js";
 // Split module from workspaces.js (workspacesShared.js)
 import {
   getSheetsClient,
@@ -100,7 +101,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
 
   const isValidClientsArr = (arr) =>
     Array.isArray(arr) &&
-    arr.every((c) => Boolean(c?.clientId) && (c?.clientMode !== "supabase" || typeof c?.wave10DirectCostsActive === "boolean"));
+    arr.every((c) => Boolean(c?.clientId) && (c?.clientMode !== "supabase" || (typeof c?.wave10DirectCostsActive === "boolean" && typeof c?.hasCash === "boolean")));
 
   if (!effectiveBypass && _allClientsMemoryCache && (now - _allClientsCachedAt < 600000)) {
     const cachedArr = _allClientsMemoryCache.clientsArray;
@@ -133,8 +134,8 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
         const sb = getSupabaseAdmin();
         const dcSchema = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ tenantKeyInfoReady: false }));
         const kiSelect = dcSchema?.tenantKeyInfoReady
-          ? "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, job_costing_style, standard_charge_out_rate, contractor_day_rate, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct, key_info_extra"
-          : "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, job_costing_style, standard_charge_out_rate, contractor_day_rate, key_info_extra";
+          ? "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, job_costing_style, standard_charge_out_rate, contractor_day_rate, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct, portal_feature_flags, key_info_extra"
+          : "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split, job_costing_style, standard_charge_out_rate, contractor_day_rate, portal_feature_flags, key_info_extra";
         const [{ data: sbClients, error: sbErr }, { data: kiRows }, cmMap] = await Promise.all([
           sb.from("clients").select("*").order("client_name", { ascending: true }),
           sb
@@ -191,6 +192,8 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               ki || { revenue_or_income_mode: revFocus, direct_costs_mode: rawDcMode, ...(c.metadata || {}) }
             );
             const hasAccountingIntegration = hasActiveAccountingIntegration(accountingTool);
+            const selfServeEdition = Boolean(c.metadata?.self_serve_edition === true || c.metadata?.selfServeEdition === true);
+            const menuFlags = extractPortalMenuFlagsFromFeatureFlags(ki?.portal_feature_flags, { selfServeEdition });
             const item = {
               clientId: c.id,
               clientName,
@@ -217,11 +220,15 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               sheetBridgeMode: c.metadata?.sheet_bridge_mode || "off",
               phase9CalcMode: "pure_relational",
               gridStorageRetired: true,
-              selfServeEdition: Boolean(c.metadata?.self_serve_edition === true || c.metadata?.selfServeEdition === true),
+              selfServeEdition,
               setupMode: Boolean(c.metadata?.setup_mode === true || c.metadata?.setupMode === true),
               pulseLive: c.metadata?.pulse_live !== false && c.metadata?.pulseLive !== false,
               isSandboxTest: Boolean(c.metadata?.isSandboxTest === true),
               mgmtReportsFolderUrl: String(c.metadata?.mgmtReportsFolderUrl || "").trim(),
+              hasCash: menuFlags.hasCash,
+              hasBudget: menuFlags.hasBudget,
+              hasTaxes: menuFlags.hasTaxes,
+              hasLeadSourceAnalysis: menuFlags.hasLeadSourceAnalysis,
             };
             clientsArray.push(item);
             clientsObj[clientName] = { ...item };

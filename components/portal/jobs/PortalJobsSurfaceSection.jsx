@@ -38,6 +38,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
     bulkMoveSearch,
     bulkMoveTargetJobKey,
     canManageAdvanced,
+    canOverrideCrm,
     canShowCrmSync,
     candidateTargetJobs,
     captureTopVisibleJobAnchor,
@@ -136,6 +137,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
     isEditFieldLocked,
     isEditingCrmDeal,
     isEditingCrmPipelineDeal,
+    isLeadSourceRelevant,
     isMovingExpense,
     isMovingInvoice,
     isPassThroughMode,
@@ -1518,26 +1520,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               const rowCodeNorm = normalizeOverrideProjectCode(job.projectCode || "");
                               const rowOverride = isJobFromCrm && rowCodeNorm ? crmOverridesByCode?.[rowCodeNorm] : null;
                               if (!rowOverride) return null;
-                              if (canManageAdvanced) {
-                                return <CrmRowStatusPills canManageAdvanced={canManageAdvanced} override={rowOverride} />;
-                              }
-                              return (
-                                <span
-                                  title={`Updated manually — awaiting ${crmDisplayName} update`}
-                                  style={{
-                                    padding: "1px 6px",
-                                    borderRadius: "10px",
-                                    fontSize: "var(--pma-text-2xs, 10px)",
-                                    fontWeight: 600,
-                                    background: "#fffbeb",
-                                    color: "#b45309",
-                                    border: "1px solid #fde68a",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  Updated manually — awaiting {crmDisplayName} update
-                                </span>
-                              );
+                              return <CrmRowStatusPills override={rowOverride} />;
                             })()}
                             {Boolean(
                               job.externalSheetLinks?.revenue?.linked ||
@@ -2506,26 +2489,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           return null;
                         })()}
                         {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} size={18} iconSize={10} />}
-                        {rowOverride && (
-                          canManageAdvanced ? (
-                            <CrmRowStatusPills canManageAdvanced={canManageAdvanced} override={rowOverride} />
-                          ) : (
-                            <span
-                              title={`Updated manually — awaiting ${crmDisplayName} update`}
-                              style={{
-                                padding: "1px 6px",
-                                borderRadius: "10px",
-                                fontSize: "var(--pma-text-2xs, 10px)",
-                                fontWeight: 600,
-                                background: "#fffbeb",
-                                color: "#b45309",
-                                border: "1px solid #fde68a",
-                              }}
-                            >
-                              Updated manually — awaiting {crmDisplayName} update
-                            </span>
-                          )
-                        )}
+                        {rowOverride && <CrmRowStatusPills override={rowOverride} />}
                         {hasExternalSheetLink && (
                           <span
                             title="Synced with linked source"
@@ -3147,6 +3111,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           bulkMoveSearch,
           bulkMoveTargetJobKey,
           canManageAdvanced,
+          canOverrideCrm,
           candidateTargetJobs,
           clientId,
           clientName,
@@ -3222,6 +3187,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           isEditFieldLocked,
           isEditingCrmDeal,
           isEditingCrmPipelineDeal,
+          isLeadSourceRelevant,
           isMovingExpense,
           isMovingInvoice,
           isPassThroughMode,

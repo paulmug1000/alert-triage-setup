@@ -489,6 +489,7 @@ export default function NavShell({
   const [adminToolsDropdownOpen, setAdminToolsDropdownOpen] = useState(false);
   const [mobileExpandedGroup, setMobileExpandedGroup] = useState(null);
   const [navigatingPulseClient, setNavigatingPulseClient] = useState(null);
+  const [navigatingPulseHasCash, setNavigatingPulseHasCash] = useState(null);
   const [portalClients, setPortalClients] = useState(() => (clients && clients.length > 0 ? clients : []));
   const [clientsLoading, setClientsLoading] = useState(false);
   const [clientSearch, setClientSearch] = useState("");
@@ -623,6 +624,7 @@ export default function NavShell({
       setPulseDropdownOpen(false);
       notifyNativeStatusBarMode("pulse");
       setNavigatingPulseClient(client.clientName || "Pulse");
+      setNavigatingPulseHasCash(typeof client?.hasCash === "boolean" ? client.hasCash : null);
       if (typeof window !== "undefined") {
         const now = Date.now();
         localStorage.setItem("pulse_portal_client", client.clientName);
@@ -653,6 +655,7 @@ export default function NavShell({
       router.push(`/pulse?client=${encodeURIComponent(client.clientName)}`).catch(() => {
         notifyNativeStatusBarMode(null);
         setNavigatingPulseClient(null);
+        setNavigatingPulseHasCash(null);
       });
     };
     if (typeof onBeforeNavigateToPulse === "function") {
@@ -827,6 +830,7 @@ export default function NavShell({
       <PulseTransitionSkeleton
         clientName={navigatingPulseClient === "Pulse" ? "" : navigatingPulseClient}
         user={user}
+        hasCash={navigatingPulseHasCash}
       />
     );
   }

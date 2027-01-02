@@ -1086,4 +1086,90 @@ function projectSingleConfirmedRetainerGrid_(ctx, baseRowNum = null) {
   };
 }
 
-export { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, nonFormulaStr_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, rebalanceVariableRetainerAutoPlaceholderExpense_, repackConfirmedAndSyncBridgeSafely_, safeDateCell_, safeMoneyCell_, syncPureRetainerJobSemanticFormulasDirect_, toDateRawScalar_ };
+/**
+ * Checks whether a confirmed retainer period has clearable formulas on `cols`,
+ * computes the exact Google Sheet bridge row offset (accounting for
+ * `[UnifiedRetainer]` multi-chunk expansion), strips those formulas from
+ * `sheetCellFormulas` and `custom_formulas`, and records one-shot bridge
+ * override tokens in `extra_fields._formulaOverrides`.
+ */
+async function resolveAndStripRetainerPeriodFormulas_({
+  supabase,
+  sbCtx,
+  job,
+  periodRows = [],
+  updatedPeriods = [],
+  matchedPeriodRow = null,
+  periodMetadata = null,
+  invoices = [],
+  expenses = null,
+  seriesRecord = null,
+  nextExtra = {},
+  resolvedRowOffset = 0,
+  resolvedPeriodYm = "",
+  cols = [],
+}) {
+  const { hasClearableRetainerPeriodFormula, stripRetainerPeriodFieldFormulasAndBuildOverrides } =
+    await import("./formulaOverrideHelper.js");
+  if (
+    !hasClearableRetainerPeriodFormula({
+      periodMetadata: matchedPeriodRow?.metadata,
+      jobCustomFormulas: job?.custom_formulas,
+      rowOffset: resolvedRowOffset,
+      cols,
+    })
+  ) {
+    return null;
+  }
+  const [{ computeRetainerPeriodBridgeRowOffset }, { loadTenantKeyInfo }, tiersRes, expRes] =
+    await Promise.all([
+      import("./sheetBridge/unifiedRetainerBridgeCodec.js"),
+      import("./tenantKeyInfoService.js"),
+      job?.retainer_series_id
+        ? Promise.resolve(
+            supabase
+              .from("pulse_retainer_rate_tiers")
+              .select("*")
+              .eq("client_id", sbCtx.clientId)
+              .eq("retainer_series_id", job.retainer_series_id)
+          ).catch(() => ({ data: [] }))
+        : Promise.resolve({ data: [] }),
+      Array.isArray(expenses)
+        ? Promise.resolve({ data: expenses })
+        : Promise.resolve(
+            supabase
+              .from("pulse_job_expenses")
+              .select("*")
+              .eq("client_id", sbCtx.clientId)
+              .eq("job_id", job.id)
+              .order("row_offset", { ascending: true })
+              .order("slot_index", { ascending: true })
+          ).catch(() => ({ data: [] })),
+    ]);
+  const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase, includeConnectorState: false }).catch(
+    () => null
+  );
+  const bridgeRowOffset = computeRetainerPeriodBridgeRowOffset({
+    job: { ...job, extra_fields: nextExtra },
+    periods: updatedPeriods.length > 0 ? updatedPeriods : periodRows,
+    preEditPeriods: periodRows,
+    invoices,
+    expenses: Array.isArray(expenses) ? expenses : expRes?.data || [],
+    seriesRecord,
+    rateTiers: tiersRes?.data || [],
+    tenantKeyInfo: tki,
+    targetPeriodId: matchedPeriodRow?.id,
+    targetPeriodYm: resolvedPeriodYm,
+    fallbackRowOffset: resolvedRowOffset,
+  });
+  return stripRetainerPeriodFieldFormulasAndBuildOverrides({
+    periodMetadata: periodMetadata ?? matchedPeriodRow?.metadata,
+    jobCustomFormulas: job?.custom_formulas,
+    jobExtraFields: nextExtra,
+    rowOffset: resolvedRowOffset,
+    bridgeRowOffset,
+    cols,
+  });
+}
+
+export { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, nonFormulaStr_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, rebalanceVariableRetainerAutoPlaceholderExpense_, repackConfirmedAndSyncBridgeSafely_, resolveAndStripRetainerPeriodFormulas_, safeDateCell_, safeMoneyCell_, syncPureRetainerJobSemanticFormulasDirect_, toDateRawScalar_ };

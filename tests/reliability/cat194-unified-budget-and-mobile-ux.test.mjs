@@ -45,8 +45,8 @@ test("Cat194.3: PMA Views menu removes budgetOverview and triage redirects legac
 
 test("Cat194.4: Portal page wires unified authoring props and role-gated hidden budgets", () => {
   const portalSrc = readRel("pages/portal/index.jsx");
-  assert.match(portalSrc, /const clientHasBudgetFlag = isSelfServeWorkspace\s*\?\s*false\s*:\s*payload\s*\?\s*Boolean\(payload\.clientInfo\?\.hasBudget \?\? payload\.hasBudget\)\s*:\s*false;/);
-  assert.match(portalSrc, /const hasBudget = isSelfServeWorkspace\s*\?\s*false\s*:\s*Boolean\(isAdminOrManager \|\| \(payload \? clientHasBudgetFlag : true\)\);/);
+  assert.match(portalSrc, /const clientHasBudgetFlag = isSelfServeWorkspace\s*\?\s*false\s*:\s*payload && \(payload\.clientInfo\?\.hasBudget !== undefined \|\| payload\.hasBudget !== undefined\)\s*\?\s*Boolean\(payload\.clientInfo\?\.hasBudget \?\? payload\.hasBudget\)\s*:\s*typeof selectedClient\?\.hasBudget === "boolean"\s*\?\s*selectedClient\.hasBudget\s*:\s*false;/);
+  assert.match(portalSrc, /const hasBudget = isSelfServeWorkspace\s*\?\s*false\s*:\s*Boolean\(isAdminOrManager \|\| clientHasBudgetFlag\);/);
   assert.match(portalSrc, /viewBudget:\s*canEditBudget \? "Budget" : "Budget overview"/);
   assert.match(portalSrc, /getViewTitle\(activeView, isAdminOrManager\)/);
   assert.match(portalSrc, /invalidateCachedClientData\(activeClient\.clientId, \["budget", "portal_budget"\]\)/);

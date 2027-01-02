@@ -18,10 +18,10 @@ export function JobExcludeBookingsCheckbox({
   disabled = false,
   compact = false,
 }) {
-  const label = isPipeline ? "Ignore in additions" : "Ignore in bookings";
+  const label = "Ignore";
   const tooltip = isPipeline
-    ? "Excludes this job from Pipeline additions charts and totals. It still appears in your forecast, cash flow, and Pipeline over time."
-    : "Excludes this job (and any future changes to it) from Bookings and Reductions charts and totals. P&L, cash flow, and invoicing are unaffected.";
+    ? "Ignore in pipeline additions: excludes this job from Pipeline additions charts and totals. It still appears in your forecast, cash flow, and Pipeline over time."
+    : "Ignore in bookings: excludes this job (and any future changes to it) from Bookings and Reductions charts and totals. P&L, cash flow, and invoicing are unaffected.";
 
   return (
     <label
@@ -43,6 +43,7 @@ export function JobExcludeBookingsCheckbox({
         type="checkbox"
         checked={Boolean(checked)}
         disabled={disabled}
+        title={tooltip}
         onChange={(e) => onChange?.(e.target.checked)}
         style={{
           margin: compact ? 0 : undefined,
@@ -216,6 +217,7 @@ export function JobBookingsHistorySection({
 }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [items, setItems] = useState([]);
   const [errorMsg, setErrorMsg] = useState("");
   const [busyId, setBusyId] = useState("");
@@ -230,6 +232,7 @@ export function JobBookingsHistorySection({
     const controller = new AbortController();
     historyAbortRef.current = controller;
     const seq = ++historySeqRef.current;
+    let aborted = false;
     setLoading(true);
     setErrorMsg("");
     try {
@@ -244,16 +247,24 @@ export function JobBookingsHistorySection({
       if (!res.ok || !json?.success) throw new Error(json?.error || "Could not load bookings history.");
       setItems(Array.isArray(json.adjustments) ? json.adjustments : []);
     } catch (err) {
-      if (err?.name === "AbortError" || seq !== historySeqRef.current) return;
+      if (err?.name === "AbortError" || seq !== historySeqRef.current) {
+        aborted = true;
+        return;
+      }
       setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Could not load bookings history."));
     } finally {
-      if (seq === historySeqRef.current) setLoading(false);
+      if (!aborted && seq === historySeqRef.current) {
+        setLoading(false);
+        setHasLoaded(true);
+      }
     }
   }, [jobId, retainerSeriesId, clientId, clientName]);
 
   useEffect(() => {
     setItems([]);
     setErrorMsg("");
+    setHasLoaded(false);
+    setOpen(false);
     return () => {
       historySeqRef.current += 1;
       if (historyAbortRef.current) historyAbortRef.current.abort();
@@ -261,8 +272,8 @@ export function JobBookingsHistorySection({
   }, [jobId, retainerSeriesId, clientId, clientName]);
 
   useEffect(() => {
-    if (open) loadHistory();
-  }, [open, loadHistory]);
+    loadHistory();
+  }, [loadHistory]);
 
   const postAction = async (adjId, payload) => {
     setBusyId(adjId);
@@ -290,6 +301,7 @@ export function JobBookingsHistorySection({
   };
 
   if (!jobId && !retainerSeriesId) return null;
+  if (!hasLoaded || (items.length === 0 && !errorMsg)) return null;
 
   return (
     <div

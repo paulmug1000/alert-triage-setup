@@ -39,6 +39,9 @@ export default function JobPhasingScheduleSection({
   canUnlockClosedMonths = false,
   isReadOnly = false,
   isRevenueLocked = false,
+  showDirectCosts = true,
+  useContractorCosts = true,
+  usePassthroughCosts = true,
   onScheduleLoaded = null,
   onScheduleSaved = null,
 }) {
@@ -253,6 +256,27 @@ export default function JobPhasingScheduleSection({
           ? "Custom schedule"
           : "Straight-line";
 
+  const capturesCosts = Boolean(showDirectCosts || draftDc > 0.01);
+  const costScopeLabel =
+    !capturesCosts
+      ? ""
+      : useContractorCosts && usePassthroughCosts
+        ? "direct cost"
+        : useContractorCosts
+          ? "contractor cost"
+          : usePassthroughCosts
+            ? "pass-through cost"
+            : "direct cost";
+  const sectionHeading = capturesCosts
+    ? `Delivery & ${costScopeLabel} phasing`
+    : "Delivery phasing";
+  const costTabLabel =
+    useContractorCosts && !usePassthroughCosts
+      ? "Contractor cost phasing"
+      : !useContractorCosts && usePassthroughCosts
+        ? "Pass-through cost phasing"
+        : "Direct-cost phasing";
+
   return (
     <div
       style={{
@@ -274,7 +298,7 @@ export default function JobPhasingScheduleSection({
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
-            Delivery &amp; cost phasing
+            {sectionHeading}
           </span>
           <span
             style={{
@@ -363,7 +387,7 @@ export default function JobPhasingScheduleSection({
                   cursor: "pointer",
                 }}
               >
-                Direct-cost phasing
+                {costTabLabel}
               </button>
             )}
           </div>

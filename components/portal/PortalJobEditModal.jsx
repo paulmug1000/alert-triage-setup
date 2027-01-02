@@ -7,6 +7,7 @@ import SplitMonthCard from "../SplitMonthCard";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isDraftExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, formatInvoiceRefForDisplay, toSheetDateFormat } from "../../utils/helpers";
 import { sumRealReceivedJobExpenses, computeJobCostingContractorFromBills } from "../../utils/jobItemsHelpers";
+import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import AssignAccountingItemsModal from "../AssignAccountingItemsModal";
 import InvoiceDetailsModal from "../InvoiceDetailsModal";
@@ -577,8 +578,8 @@ export default function PortalJobEditModal({ ctx }) {
                       !(isPersistedEditingJob && editingJob.originalIsVariableRetainer);
                     const showLikelihoodCol = String(editingJob.type || "").toLowerCase() === "pipeline";
                     const row2Cols = showLikelihoodCol
-                      ? "minmax(0, 1fr) minmax(0, 1fr) minmax(80px, 0.72fr) minmax(0, 1.4fr) minmax(0, 1fr)"
-                      : "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr)";
+                      ? "repeat(5, minmax(0, 1fr))"
+                      : "repeat(4, minmax(0, 1fr))";
                     const hasRealInvForFreq = Boolean(
                       showInvFreqSub &&
                       isPersistedEditingJob &&
@@ -2146,6 +2147,23 @@ export default function PortalJobEditModal({ ctx }) {
                   })()}
 
                   {/* Phasing Schedule Section (independent of uneven split flag so direct-cost phasing is always available) */}
+                  {(() => {
+                    const phasingDcUi = resolveDirectCostsUiState({
+                      isDualDirectCostsV2: Boolean(editingJob?.isDualDirectCostsV2),
+                      useDirectContractorCosts: editingJob?.useDirectContractorCosts,
+                      useDirectPassthroughCosts: editingJob?.useDirectPassthroughCosts,
+                      jobCostingPct: editingJob?.jobCostingPct,
+                      directCostsMode: data?.directCostsMode,
+                      revenueOrIncomeMode: editingJob?.revenueOrIncomeMode || data?.mode,
+                      hasLegacyNonZeroJobDc: Math.abs(parseMoney(editingJob?.directCosts ?? editingJob?.externalCosts ?? 0, thousandsSeparator) || 0) > 0.01,
+                    });
+                    const phasingShowContr = Boolean(phasingDcUi.isWave10 ? phasingDcUi.useContr : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.useContr));
+                    const phasingShowPt = Boolean(phasingDcUi.isWave10 ? phasingDcUi.usePt : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.usePt));
+                    const phasingScheduleLabel = phasingDcUi.showJobDirectCosts
+                      ? `delivery & ${phasingShowContr && phasingShowPt ? "direct cost" : phasingShowContr ? "contractor cost" : phasingShowPt ? "pass-through cost" : "direct cost"} phasing schedule`
+                      : "delivery phasing schedule";
+                    return (
+                    <>
                   {editingJob?.jobUuid &&
                     String(editingJob?.projectRetainer || "").toLowerCase() === "project" && (
                       <JobPhasingScheduleSection
@@ -2173,6 +2191,9 @@ export default function PortalJobEditModal({ ctx }) {
                             editingJob?.externalSheetLinks?.revenue?.linked ||
                             editingJob?.externalSheetLinks?.directCosts?.linked
                         )}
+                        showDirectCosts={phasingDcUi.showJobDirectCosts}
+                        useContractorCosts={phasingShowContr}
+                        usePassthroughCosts={phasingShowPt}
                         onScheduleLoaded={(json) => {
                           if (json?.recognitionMode) {
                             setActivePhasingMode(String(json.recognitionMode));
@@ -2226,7 +2247,7 @@ export default function PortalJobEditModal({ ctx }) {
                             color: "#475569",
                           }}
                         >
-                          Uneven revenue split is managed by the revenue &amp; direct-cost phasing schedule above.
+                          Uneven revenue split is managed by the {phasingScheduleLabel} above.
                         </div>
                       );
                     }
@@ -2406,6 +2427,9 @@ export default function PortalJobEditModal({ ctx }) {
                         </div>
                       )}
                     </div>
+                    );
+                  })()}
+                    </>
                     );
                   })()}
 

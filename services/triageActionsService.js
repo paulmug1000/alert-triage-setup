@@ -16,6 +16,7 @@ import {
 } from "./sheetsClient.js";
 import {
   buildAlertFingerprint,
+  extractCrmComparisonSnapshot,
   ensureAlertMemoryTab,
   queryAlertMemoryTargeted,
   findMemoryRow,
@@ -689,13 +690,19 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
       const ignoredByEmail = String(callerUser?.email || "").trim();
       const ignoredByName = String(callerUser?.name || "").trim();
 
+      const crmIgnSnap = (alert.type === "crm" || String(alert.flagType || alert.alertType || "").startsWith("crm"))
+        ? extractCrmComparisonSnapshot(alert)
+        : null;
       let dataSnapshot = mr?.dataSnapshot || "";
       try {
         const existingSnap = JSON.parse(dataSnapshot || "{}");
         dataSnapshot = JSON.stringify({
           ...existingSnap,
           alertType: alert.type || alert.flagType || existingSnap.alertType || "",
-          flagType: alert.flagType || existingSnap.flagType || "",
+          flagType: alert.flagType || alert.alertType || existingSnap.flagType || "",
+          subType: alert.subType || existingSnap.subType || "",
+          crmJobName: crmIgnSnap?.jobName || existingSnap.crmJobName || "",
+          crmEndClient: crmIgnSnap?.clientName || existingSnap.crmEndClient || "",
           masterSheetId: alert.masterSheetId || existingSnap.masterSheetId || "",
           ignoredAt: ignoredAtIso,
           ignoredByEmail,
@@ -705,7 +712,10 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
       } catch (e) {
         dataSnapshot = JSON.stringify({
           alertType: alert.type || alert.flagType || "",
-          flagType: alert.flagType || "",
+          flagType: alert.flagType || alert.alertType || "",
+          subType: alert.subType || "",
+          crmJobName: crmIgnSnap?.jobName || "",
+          crmEndClient: crmIgnSnap?.clientName || "",
           masterSheetId: alert.masterSheetId || "",
           ignoredAt: ignoredAtIso,
           ignoredByEmail,

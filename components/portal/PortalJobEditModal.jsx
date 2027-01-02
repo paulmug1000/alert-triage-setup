@@ -832,8 +832,8 @@ export default function PortalJobEditModal({ ctx }) {
                       dcLockedTitle={editingJob?.externalSheetLinks?.directCosts?.linked ? "Synced with linked source" : getFieldLockTitle("directCosts")}
                       contrDisabled={Boolean(isEditFieldLocked("directContractorCosts") || isEditFieldLocked("contractorCosts") || isEditFieldLocked("directCosts") || editingJob?.externalSheetLinks?.directContractorCosts?.linked)}
                       contrLockedTitle={editingJob?.externalSheetLinks?.directContractorCosts?.linked ? "Synced with linked source" : (getFieldLockTitle("directContractorCosts") || getFieldLockTitle("contractorCosts") || getFieldLockTitle("directCosts"))}
-                      ptDisabled={Boolean(isEditFieldLocked("directPassthroughCosts") || isEditFieldLocked("externalCosts") || isEditFieldLocked("directCosts") || editingJob?.externalSheetLinks?.directPassthroughCosts?.linked)}
-                      ptLockedTitle={editingJob?.externalSheetLinks?.directPassthroughCosts?.linked ? "Synced with linked source" : (getFieldLockTitle("directPassthroughCosts") || getFieldLockTitle("externalCosts") || getFieldLockTitle("directCosts"))}
+                      ptDisabled={Boolean(isEditFieldLocked("directPassthroughCosts") || isEditFieldLocked("externalCosts") || (!Boolean(editingJob?.isJobCosting) && isEditFieldLocked("directCosts")) || editingJob?.externalSheetLinks?.directPassthroughCosts?.linked)}
+                      ptLockedTitle={editingJob?.externalSheetLinks?.directPassthroughCosts?.linked ? "Synced with linked source" : (getFieldLockTitle("directPassthroughCosts") || getFieldLockTitle("externalCosts") || (!Boolean(editingJob?.isJobCosting) ? getFieldLockTitle("directCosts") : ""))}
                       isPersistedEditingJob={isPersistedEditingJob}
                       canManageAdvanced={canManageAdvanced}
                       externalSheetLinkingEnabled={externalSheetLinkingEnabled}
@@ -3544,6 +3544,10 @@ export default function PortalJobEditModal({ ctx }) {
                       : savedInfo.fieldType === "directCosts" ? "directCosts"
                         : null;
               const scalarPatch = hasSyncedVal && scalarFieldKey ? { [scalarFieldKey]: String(savedInfo.value) } : {};
+              if (hasSyncedVal && savedInfo.fieldType === "directCosts") {
+                if (savedInfo.directContractorCosts !== undefined) scalarPatch.contractorCosts = String(savedInfo.directContractorCosts);
+                if (savedInfo.directPassthroughCosts !== undefined) scalarPatch.externalCosts = String(savedInfo.directPassthroughCosts);
+              }
               if (prev.isVariableRetainerSeries && (savedInfo.jobUuid || savedInfo.rowNum)) {
                 const nextMonths = (prev.varMonthForecasts || []).map((mf) => {
                   const matches = savedInfo.jobUuid

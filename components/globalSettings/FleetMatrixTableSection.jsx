@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import {
   FLEET_TEMPLATE_PER_CLIENT_ONLY_IDS,
   formatFleetSettingDisplayLabel,
@@ -52,6 +52,7 @@ export default function FleetMatrixTableSection({
   onOpenClientSetting,
   onOpenGlobalDefaults,
 }) {
+  const skipNextBlurDraftKeyRef = useRef(null);
   const renderBulkControl = (field) => {
     if (field.kind === "readonly_link") {
       return (
@@ -159,6 +160,9 @@ export default function FleetMatrixTableSection({
     const effJobPctNum =
       parseFloat(String(getEffectiveValue(col, "jobs.jobCostingPct") ?? "0").replace(/[%\s,]/g, "")) || 0;
     const isContrBlockedByJobPct = field.id === "customisation.useDirectContractorCosts" && effJobPctNum > 0;
+    const revertBlocked =
+      (isIncomeCol && field.id === "customisation.useDirectPassthroughCosts" && String(baseVal) === "No") ||
+      (isContrBlockedByJobPct && String(baseVal) === "No");
 
     return (
       <div
@@ -217,12 +221,22 @@ export default function FleetMatrixTableSection({
             value={displayText}
             onChange={(e) => onChangeCellTextDraft(draftKey, e.target.value)}
             onBlur={(e) => {
+              if (skipNextBlurDraftKeyRef.current === draftKey) {
+                skipNextBlurDraftKeyRef.current = null;
+                return;
+              }
               const raw = e.target.value;
               onClearCellTextDraft(draftKey);
               onStageClientValue(col, field, raw);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                skipNextBlurDraftKeyRef.current = draftKey;
+                onClearCellTextDraft(draftKey);
+                e.currentTarget.value = String(effVal ?? "");
                 e.currentTarget.blur();
               }
             }}
@@ -239,8 +253,15 @@ export default function FleetMatrixTableSection({
         {isStaged && (
           <button
             type="button"
-            title="Revert change"
-            onClick={() => onRevertSingleCell(col.clientId, field.id)}
+            disabled={revertBlocked}
+            title={
+              revertBlocked
+                ? "Cannot revert while protected by direct costs rules"
+                : "Revert change"
+            }
+            onClick={() => {
+              if (!revertBlocked) onRevertSingleCell(col.clientId, field.id);
+            }}
             style={{
               padding: "2px 5px",
               borderRadius: "4px",
@@ -249,7 +270,8 @@ export default function FleetMatrixTableSection({
               color: "#92400E",
               fontSize: "10px",
               fontWeight: "700",
-              cursor: "pointer",
+              cursor: revertBlocked ? "not-allowed" : "pointer",
+              opacity: revertBlocked ? 0.45 : 1,
               flexShrink: 0,
             }}
           >

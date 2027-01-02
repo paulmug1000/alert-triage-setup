@@ -31,6 +31,8 @@
  * ============================================================================
  */
 
+import { isNoClientNamePlaceholder } from "./noClientNameHelpers.js";
+
 export const MIN_PREDICTION_SAMPLE_COUNT = 3;
 export const DEFAULT_EXPECTED_PAYMENT_DATE_MODE = "predicted";
 const MS_PER_DAY = 86_400_000;
@@ -174,7 +176,7 @@ function normalizeCustomerKeyLocal(name) {
 }
 
 export function lookupCustomerPaymentStatPure(statsByCustomer, customerName) {
-  if (!statsByCustomer || typeof statsByCustomer !== "object") return null;
+  if (!statsByCustomer || typeof statsByCustomer !== "object" || isNoClientNamePlaceholder(customerName)) return null;
   const key = normalizeCustomerKeyLocal(customerName);
   if (key && Object.prototype.hasOwnProperty.call(statsByCustomer, key)) {
     return statsByCustomer[key];
@@ -369,6 +371,54 @@ export function computePredictedInvoiceTiming({
 }
 
 /**
+ * Resolves the per-client default days-to-pay setting (`automation_config.invoices.defaultDaysToPay`
+ * with fallbacks to `default_days_to_pay`, `defaultDaysToPay`, `automation.invoices`, and
+ * `key_info_extra`). Returns `fallback` (30) when unset or invalid.
+ */
+export function resolveTenantDefaultDaysToPay(source, fallback = 30) {
+  const safeFallback =
+    Number.isFinite(Number(fallback)) && Number(fallback) >= 0
+      ? clampInt(fallback, 0, 365)
+      : 30;
+  if (!source || typeof source !== "object") return safeFallback;
+  const candidates = [
+    source.default_days_to_pay,
+    source.defaultDaysToPay,
+    source.automation_config?.invoices?.defaultDaysToPay,
+    source.automation_config?.invoices?.default_days_to_pay,
+    source.automation?.invoices?.defaultDaysToPay,
+    source.automation?.invoices?.default_days_to_pay,
+    source.key_info_extra?.defaultDaysToPay,
+    source.keyInfoExtra?.defaultDaysToPay,
+  ];
+  for (const c of candidates) {
+    if (c === null || c === undefined || c === "") continue;
+    const cleaned = typeof c === "number" ? c : Number(String(c).replace(/[^\d.-]/g, ""));
+    if (Number.isFinite(cleaned) && cleaned >= 0) {
+      return clampInt(cleaned, 0, 365);
+    }
+  }
+  return safeFallback;
+}
+
+/**
+ * Returns true ONLY for unbilled automatic placeholder slots (`PLACE-*` /
+ * `UNRECON-GAP-*`) with no linked accounting invoice and non-sent/non-paid status.
+ * Manual placeholders (`""` / `MANUAL-INV-*`) return false so user-entered custom
+ * `days_to_pay` values remain protected.
+ */
+export function isAutoPlaceholderInvoiceSlot(inv) {
+  if (!inv || typeof inv !== "object") return false;
+  if (inv.accounting_invoice_id || inv.accountingInvoiceId) return false;
+  const st = String(inv.status || "").trim().toLowerCase();
+  if (st === "sent" || st === "paid" || st.includes("part-paid") || st.includes("part paid")) {
+    return false;
+  }
+  const ref = String(inv.invoice_ref ?? inv.invoiceRef ?? "").trim();
+  return /^(?:PLACE|UNRECON-GAP)/i.test(ref);
+}
+
+/**
  * Deterministic resolver computing the winning effective payment date,
  * provenance source, overdue state (strictly vs terms), and lapsed-override
  * status for any invoice or placeholder.
@@ -376,6 +426,7 @@ export function computePredictedInvoiceTiming({
 export function resolveInvoicePaymentDates({
   status = "",
   isCreditNote = false,
+  isPlaceholder = false,
   sendDateYmd = "",
   termsDueDateYmd = "",
   termsDays = null,
@@ -443,7 +494,10 @@ export function resolveInvoicePaymentDates({
     resolvedTermsDays = safeDefaultDays;
   } else if (cleanSend && !resolvedTermsDue) {
     if (resolvedTermsDays === null) {
-      if (
+      const isManualStored = String(storedPaymentDateSource || "").trim().toLowerCase() === "manual";
+      if (Boolean(isPlaceholder) && !isManualStored) {
+        resolvedTermsDays = safeDefaultDays;
+      } else if (
         existingDaysToPay !== null &&
         existingDaysToPay !== undefined &&
         existingDaysToPay !== "" &&

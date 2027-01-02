@@ -373,7 +373,7 @@ export default function MatchCrmPipelineModal({
                               </td>
                               <td style={{ padding: "10px 12px", verticalAlign: "top" }}>
                                 <div style={{ fontWeight: "600", color: "#0F172A" }}>
-                                  {m.crmDeal.client} — {m.crmDeal.job}
+                                  {formatClientNameDisplay(m.crmDeal.client)} — {m.crmDeal.job}
                                 </div>
                                 <div style={{ color: "#64748B", marginTop: "2px" }}>{formatDealMeta(m.crmDeal)}</div>
                                 {isAdmin && (
@@ -384,7 +384,7 @@ export default function MatchCrmPipelineModal({
                               </td>
                               <td style={{ padding: "10px 12px", verticalAlign: "top" }}>
                                 <div style={{ fontWeight: "600", color: "#0F172A" }}>
-                                  {m.pipelineRow.client} — {m.pipelineRow.job}
+                                  {formatClientNameDisplay(m.pipelineRow.client)} — {m.pipelineRow.job}
                                   {isAdmin && m.pipelineRow.rowNum ? ` (Row ${m.pipelineRow.rowNum})` : ""}
                                 </div>
                                 <div style={{ color: "#64748B", marginTop: "2px" }}>{formatDealMeta(m.pipelineRow)}</div>
@@ -424,7 +424,7 @@ export default function MatchCrmPipelineModal({
                             <tr key={code} style={{ borderBottom: "1px solid #FEF3C7" }}>
                               <td style={{ padding: "10px 12px", verticalAlign: "top" }}>
                                 <div style={{ fontWeight: "600", color: "#0F172A" }}>
-                                  {m.crmDeal.client} — {m.crmDeal.job}
+                                  {formatClientNameDisplay(m.crmDeal.client)} — {m.crmDeal.job}
                                 </div>
                                 <div style={{ color: "#64748B", marginTop: "2px" }}>{formatDealMeta(m.crmDeal)}</div>
                               </td>

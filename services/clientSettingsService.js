@@ -2165,16 +2165,14 @@ async function saveClientSettingsRelational_({
     : normalizeMaternityPolicy(tki.key_info_extra?.defaultMaternityPolicy || DEFAULT_MATERNITY_POLICY);
 
   // Merge Section 2: CUSTOMISATION
-  const revFocus = settings.customisation
+  const revFocus = settings.customisation?.revenueFocus !== undefined
     ? (sTrim(settings.customisation.revenueFocus) || "Revenue")
     : (String(tki.revenue_or_income_mode || "Revenue").trim() || "Revenue");
-  const dcMode = settings.customisation
-    ? (revFocus === "Income"
-      ? "Pass-through"
-      : settings.customisation.directCostsMode === "Pass-through"
-        ? "Pass-through"
-        : "Contractors")
-    : (String(tki.direct_costs_mode || "Contractors").trim() === "Pass-through" ? "Pass-through" : "Contractors");
+  const dcMode = revFocus === "Income"
+    ? "Pass-through"
+    : settings.customisation?.directCostsMode !== undefined
+      ? (settings.customisation.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors")
+      : (String(tki.direct_costs_mode || "Contractors").trim() === "Pass-through" ? "Pass-through" : "Contractors");
   const taxPaymentMethod = settings.customisation?.taxPaymentMethod !== undefined
     ? sTrim(settings.customisation.taxPaymentMethod)
     : String(tki.tax_payment_method || "Standard").trim();
@@ -2642,7 +2640,11 @@ async function saveClientSettingsRelational_({
       const d = inv.discrepancies || {};
       const prevD = prevInv.discrepancies || {};
       const nextInvMtc = inv.monthsToCompare !== undefined ? sTrim(inv.monthsToCompare) : undefined;
-      const nextInvMfo = inv.monthsForOthers !== undefined ? sTrim(inv.monthsForOthers) : nextInvMtc;
+      const nextInvMfo = inv.monthsForOthers !== undefined
+        ? sTrim(inv.monthsForOthers)
+        : (settings._partialPatch === true && prevInv?.monthsForOthers !== undefined
+          ? String(prevInv.monthsForOthers)
+          : nextInvMtc);
       automationConfig.invoices = {
         ...prevInv,
         ...(nextInvMtc !== undefined ? { monthsToCompare: nextInvMtc } : {}),
@@ -2681,7 +2683,11 @@ async function saveClientSettingsRelational_({
       const d = exp.discrepancies || {};
       const prevD = prevExp.discrepancies || {};
       const nextExpMtc = exp.monthsToCompare !== undefined ? sTrim(exp.monthsToCompare) : undefined;
-      const nextExpMfo = exp.monthsForOthers !== undefined ? sTrim(exp.monthsForOthers) : nextExpMtc;
+      const nextExpMfo = exp.monthsForOthers !== undefined
+        ? sTrim(exp.monthsForOthers)
+        : (settings._partialPatch === true && prevExp?.monthsForOthers !== undefined
+          ? String(prevExp.monthsForOthers)
+          : nextExpMtc);
       automationConfig.expenses = {
         ...prevExp,
         ...(nextExpMtc !== undefined ? { monthsToCompare: nextExpMtc } : {}),
@@ -3589,12 +3595,18 @@ export async function saveClientSettings({
 
   // 2. CUSTOMISATION (KeyInfo)
   if (settings.customisation) {
-    const revFocus = String(settings.customisation.revenueFocus || "Revenue").trim();
+    const hasRevFocus = settings.customisation.revenueFocus !== undefined;
+    const revFocus = hasRevFocus ? String(settings.customisation.revenueFocus || "Revenue").trim() : undefined;
+    const hasDcMode = settings.customisation.directCostsMode !== undefined || revFocus === "Income";
     const dcMode = revFocus === "Income"
       ? "Pass-through"
-      : (settings.customisation.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors");
-    addMasterCell("KeyInfo!B15", revFocus);
-    addMasterCell("KeyInfo!D8", dcMode);
+      : (hasDcMode ? (settings.customisation.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors") : undefined);
+    if (!settings._partialPatch || hasRevFocus) {
+      addMasterCell("KeyInfo!B15", revFocus ?? "Revenue");
+    }
+    if (!settings._partialPatch || hasDcMode) {
+      addMasterCell("KeyInfo!D8", dcMode ?? "Contractors");
+    }
     addMasterCell("KeyInfo!B10", settings.customisation.taxPaymentMethod);
     addMasterCell("KeyInfo!D4", settings.customisation.currencySymbol);
     addMasterCell("KeyInfo!D5", settings.customisation.thousandsSeparator);
@@ -3974,7 +3986,9 @@ export async function saveClientSettings({
       addMasterCell("DataChgAlert!Y4", a.frequencies.expenses);
     }
     if (a.invoices) {
-      const invMonthsForOthers = a.invoices.monthsForOthers ?? a.invoices.monthsToCompare;
+      const invMonthsForOthers = settings._partialPatch === true
+        ? a.invoices.monthsForOthers
+        : (a.invoices.monthsForOthers ?? a.invoices.monthsToCompare);
       addMasterCell("DataChgAlert!B32", a.invoices.monthsToCompare);
       addMasterCell("DataChgAlert!B33", invMonthsForOthers);
       addMasterCell("DataChgAlert!D39", a.invoices.handlingMethod);
@@ -3998,7 +4012,9 @@ export async function saveClientSettings({
       }
     }
     if (a.expenses) {
-      const expMonthsForOthers = a.expenses.monthsForOthers ?? a.expenses.monthsToCompare;
+      const expMonthsForOthers = settings._partialPatch === true
+        ? a.expenses.monthsForOthers
+        : (a.expenses.monthsForOthers ?? a.expenses.monthsToCompare);
       addMasterCell("DataChgAlert!B101", a.expenses.monthsToCompare);
       addMasterCell("DataChgAlert!B102", expMonthsForOthers);
       addMasterCell("DataChgAlert!B105", a.expenses.defaultDirectCostDetails);

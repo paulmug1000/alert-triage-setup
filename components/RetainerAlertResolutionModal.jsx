@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { formatMoney } from "../utils/formatMoney";
 import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
@@ -24,16 +26,21 @@ export default function RetainerAlertResolutionModal({
   const mobileViewport = useMobileVisualViewport(true);
 
   const effectiveClientName = clientName || alertMeta?.clientName || "";
+  const clientRecord = (effectiveClientName && allClientsMap?.[effectiveClientName])
+    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase()));
   const resolvedClientId = clientId
     || alertMeta?.pulseClientId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientId);
+    || clientRecord?.clientId;
 
   const [loading, setLoading] = useState(true);
   const [preview, setPreview] = useState(null);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
+
+  const currencySymbol = preview?.currencySymbol || clientRecord?.currencySymbol || alertMeta?.currencySymbol || undefined;
+  const thousandsSeparator = clientRecord?.thousandsSeparator || alertMeta?.thousandsSeparator || undefined;
+  const fmtAmt = (v) => formatMoney(Number(v) || 0, 2, currencySymbol, thousandsSeparator);
 
   const fetchPreview = useCallback(async () => {
     if (!resolvedClientId) {
@@ -48,15 +55,18 @@ export default function RetainerAlertResolutionModal({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
       controller.abort();
-    }, 30000); // 30-second timeout
+    }, 30000);
 
     try {
+      const action = resolutionType === "end"
+        ? "compute_retainer_alert_resolution"
+        : "compute_retainer_alert_change_amount_preview";
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          action: "compute_retainer_alert_resolution",
+          action,
           clientId: resolvedClientId,
           clientName: effectiveClientName,
           client: alertMeta?.endClientName,
@@ -66,11 +76,16 @@ export default function RetainerAlertResolutionModal({
           ...(alertMeta?.retainerSeriesId ? { retainerSeriesId: alertMeta.retainerSeriesId } : {}),
           ...(alertMeta?.retainerPeriodId ? { retainerPeriodId: alertMeta.retainerPeriodId } : {}),
           resolutionType,
+          expectedByDate: alertMeta?.expectedByDate,
           lastInvoiceDate: alertMeta?.lastInvoiceDate,
           possibleMatchSentDate: alertMeta?.possibleMatchSentDate,
           possibleMatchAmount: alertMeta?.possibleMatchAmount,
           possibleMatchInvoiceNo: alertMeta?.possibleMatchInvoiceNo,
+          possibleMatchVatAmount: alertMeta?.possibleMatchVatAmount,
+          possibleMatchStatus: alertMeta?.possibleMatchStatus,
           possibleMatchConfirmedRow: alertMeta?.possibleMatchConfirmedRow,
+          ...(alertMeta?.possibleMatchParentRow ? { possibleMatchParentRow: alertMeta.possibleMatchParentRow } : {}),
+          ...(alertMeta?.possibleMatchJobUuid ? { possibleMatchJobUuid: alertMeta.possibleMatchJobUuid } : {}),
         }),
       });
       clearTimeout(timeoutId);
@@ -102,11 +117,16 @@ export default function RetainerAlertResolutionModal({
     alertMeta?.retainerSeriesId,
     alertMeta?.retainerPeriodId,
     alertMeta?.confirmedRow,
+    alertMeta?.expectedByDate,
     alertMeta?.lastInvoiceDate,
     alertMeta?.possibleMatchSentDate,
     alertMeta?.possibleMatchAmount,
     alertMeta?.possibleMatchInvoiceNo,
+    alertMeta?.possibleMatchVatAmount,
+    alertMeta?.possibleMatchStatus,
     alertMeta?.possibleMatchConfirmedRow,
+    alertMeta?.possibleMatchParentRow,
+    alertMeta?.possibleMatchJobUuid,
     resolutionType,
     isAdmin
   ]);
@@ -122,8 +142,10 @@ export default function RetainerAlertResolutionModal({
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
+  const isClosedBlocked = Boolean(resolutionType !== "end" && preview?.isClosedMonth && !preview?.canUnlockClosedMonths);
+
   const handleConfirm = async () => {
-    if (!preview || isReadOnly) return;
+    if (!preview || isReadOnly || isClosedBlocked) return;
     setApplying(true);
     setError("");
     try {
@@ -150,23 +172,35 @@ export default function RetainerAlertResolutionModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "change_retainer_monthly_amount",
+            action: "apply_retainer_alert_change_amount",
             clientId: resolvedClientId,
             clientName: effectiveClientName,
             client: alertMeta?.endClientName,
             jobName: alertMeta?.jobName,
             parentRowNum: alertMeta?.confirmedRow,
-            ...(alertMeta?.jobUuid ? { jobUuid: alertMeta.jobUuid } : {}),
-            ...(alertMeta?.retainerSeriesId ? { retainerSeriesId: alertMeta.retainerSeriesId } : {}),
-            ...(alertMeta?.retainerPeriodId ? { retainerPeriodId: alertMeta.retainerPeriodId } : {}),
+            ...(preview.targetJobUuid || alertMeta?.jobUuid ? { jobUuid: preview.targetJobUuid || alertMeta.jobUuid } : {}),
+            ...(preview.retainerSeriesId || alertMeta?.retainerSeriesId ? { retainerSeriesId: preview.retainerSeriesId || alertMeta.retainerSeriesId } : {}),
+            ...(preview.retainerPeriodId || alertMeta?.retainerPeriodId ? { retainerPeriodId: preview.retainerPeriodId || alertMeta.retainerPeriodId } : {}),
+            updateMode: preview.updateMode,
+            changeYm: preview.changeYm,
             changeMonth: preview.changeMonth,
             changeYear: preview.changeYear,
             newMonthlyAmount: preview.newMonthlyAmount,
+            intervalMonths: preview.intervalMonths,
+            targetRowOffset: preview.targetRowOffset,
+            targetPeriodIndex: preview.targetPeriodIndex,
+            targetPeriodYm: preview.targetPeriodYm,
+            isVariableRetainer: Boolean(preview.isVariableRetainer),
             sourceInvoiceRef: preview.sourceInvoiceRef,
+            ...(preview.accountingInvoiceId ? { accountingInvoiceId: preview.accountingInvoiceId } : {}),
+            sourceInvoiceAmount: preview.invoiceAmount,
             sourceInvoiceSentDate: preview.sourceInvoiceSentDate,
-            sourceInvoiceDaysToPay: preview.sourceRowInfo?.daysToPay,
-            sourceInvoiceStatus: preview.sourceRowInfo?.status,
-            sourceConfirmedRow: preview.sourceRowInfo?.confirmedRow,
+            sourceInvoiceStatus: preview.sourceInvoiceStatus,
+            ...(preview.sourceJobInfo?.jobUuid ? { sourceJobUuid: preview.sourceJobInfo.jobUuid } : {}),
+            ...(preview.sourceJobInfo?.invoiceUuid ? { sourceInvoiceUuid: preview.sourceJobInfo.invoiceUuid } : {}),
+            ...(preview.sourceJobInfo?.confirmedRow ? { sourceConfirmedRow: preview.sourceJobInfo.confirmedRow } : {}),
+            ...(preview.sourceJobInfo?.slotNum ? { sourceSlotNum: preview.sourceJobInfo.slotNum } : {}),
+            unlockClosedMonths: Boolean(preview.isClosedMonth && preview.canUnlockClosedMonths),
           }),
         });
       }
@@ -177,7 +211,7 @@ export default function RetainerAlertResolutionModal({
         setApplying(false);
         return;
       }
-      
+
       if (alertKey) {
         fetch("/api/triage", {
           method: "POST",
@@ -190,7 +224,11 @@ export default function RetainerAlertResolutionModal({
             clientId: resolvedClientId || alertMeta?.clientId || alertMeta?.pulseClientId || "",
             clientName: effectiveClientName || alertMeta?.clientName || alertMeta?.endClientName || "",
             sessionId: sessionId || "",
-            resolution: resolutionType === "end" ? "Retainer ended" : "Retainer amount changed",
+            resolution: resolutionType === "end"
+              ? "Retainer ended"
+              : preview.updateMode === "whole_retainer"
+                ? `Retainer amount updated to ${fmtAmt(preview.newMonthlyAmount)}/month`
+                : `Retainer rate updated to ${fmtAmt(preview.newMonthlyAmount)}/month from ${preview.changeMonthLabel}`,
           }),
         }).catch((resolveErr) => {
           console.error("Failed to mark alert resolved:", resolveErr);
@@ -205,7 +243,14 @@ export default function RetainerAlertResolutionModal({
     }
   };
 
-  return (
+  const sourceJobLabel = preview?.sourceJobInfo
+    ? `${preview.sourceJobInfo.client ? `${preview.sourceJobInfo.client} - ` : ""}${preview.sourceJobInfo.jobName || ""}`.trim()
+    : "";
+  const invoiceActionVerb = preview?.sourceJobInfo ? "moved onto" : "attached to";
+  const invoiceRefLabel = preview?.sourceInvoiceRef ? ` (#${preview.sourceInvoiceRef})` : "";
+  const targetPeriodText = preview?.periodLabel || preview?.changeMonthLabel || "this billing period";
+
+  const modalContent = (
     <div
       style={{
         position: "fixed",
@@ -263,7 +308,7 @@ export default function RetainerAlertResolutionModal({
           </div>
         ) : preview && (
           <>
-            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#333", marginBottom: "16px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#333", marginBottom: "16px", lineHeight: "1.45" }}>
               <div><strong>Job:</strong> {alertMeta?.jobName}</div>
               {resolutionType === "end" ? (
                 <>
@@ -274,13 +319,72 @@ export default function RetainerAlertResolutionModal({
                 </>
               ) : (
                 <>
-                  <div style={{ marginTop: "8px" }}>An alternative invoice was found for <strong>£{preview.newPerInvoiceAmount.toFixed(2)}</strong>{preview.intervalMonths > 1 ? ` (covering ${preview.intervalMonths} months)` : ""}.</div>
-                  <div style={{ marginTop: "8px", padding: "10px", background: "#f5f3ff", border: "1px solid #ddd6fe", borderRadius: "6px" }}>
-                    From <strong>{preview.changeMonthLabel}</strong>, the retainer will be split into a new job at <strong>£{preview.newMonthlyAmount.toFixed(2)}/month</strong>{preview.intervalMonths > 1 ? ` (£${preview.newPerInvoiceAmount.toFixed(2)} per ${preview.intervalMonths}-month invoice)` : ""}. The existing job will end the month before. The alternative invoice{preview.sourceInvoiceRef ? ` (#${preview.sourceInvoiceRef})` : ""} will become the new job&apos;s first invoice.
+                  <div style={{ marginTop: "8px" }}>
+                    An alternative invoice was found for <strong>{fmtAmt(preview.newPerInvoiceAmount)}</strong>
+                    {preview.intervalMonths > 1 ? ` (covering ${preview.intervalMonths} months)` : ""}.
                   </div>
-                  {preview.sourceRowInfo && (
-                    <div style={{ marginTop: "8px", padding: "10px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px" }}>
-                      This invoice is currently attached to a different job{isAdmin ? <> on row <strong>{preview.sourceRowInfo.confirmedRow}</strong></> : ""} ({preview.sourceRowInfo.client} - {preview.sourceRowInfo.jobName}). <strong>That job&apos;s data will be permanently cleared</strong>{isAdmin ? <> - {preview.sourceRowInfo.totalRowsToClear > 1 ? `all ${preview.sourceRowInfo.totalRowsToClear} of its rows (the parent row plus ${preview.sourceRowInfo.totalRowsToClear - 1} child row${preview.sourceRowInfo.totalRowsToClear - 1 === 1 ? "" : "s"})` : "its one row"} -</> : ""} (client, job, revenue, dates, and all attached invoices/expenses) since it&apos;s being relocated onto this retainer.
+                  <div style={{ marginTop: "8px", padding: "10px", background: "#f5f3ff", border: "1px solid #ddd6fe", borderRadius: "6px" }}>
+                    {preview.updateMode === "whole_retainer" ? (
+                      <>
+                        Since <strong>{preview.changeMonthLabel}</strong> is the first billing period of this retainer with no prior invoices or expenses, the retainer&apos;s monthly revenue will be updated in place from{" "}
+                        <strong>{fmtAmt(preview.previousMonthlyAmount)}/month</strong> to{" "}
+                        <strong>{fmtAmt(preview.newMonthlyAmount)}/month</strong>
+                        {preview.intervalMonths > 1 ? ` (${fmtAmt(preview.newPerInvoiceAmount)} per ${preview.intervalMonths}-month invoice)` : ""} — without splitting the job.
+                        {preview.sourceInvoiceRef ? (
+                          <> The alternative invoice{invoiceRefLabel} will be {invoiceActionVerb} the <strong>{targetPeriodText}</strong> billing period.</>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        From <strong>{preview.changeMonthLabel}</strong> onwards, the retainer&apos;s ongoing rate will be updated to{" "}
+                        <strong>{fmtAmt(preview.newMonthlyAmount)}/month</strong>
+                        {preview.intervalMonths > 1 ? ` (${fmtAmt(preview.newPerInvoiceAmount)} per ${preview.intervalMonths}-month invoice)` : ""} on the same retainer job without splitting it. Earlier billing periods will stay unchanged.
+                        {preview.sourceInvoiceRef ? (
+                          <> The alternative invoice{invoiceRefLabel} will be {invoiceActionVerb} the <strong>{targetPeriodText}</strong> billing period.</>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                  {preview.isClosedMonth && (
+                    <div style={{
+                      marginTop: "8px",
+                      padding: "10px",
+                      background: preview.canUnlockClosedMonths ? "#fffbeb" : "#fef2f2",
+                      border: `1px solid ${preview.canUnlockClosedMonths ? "#fde68a" : "#fecaca"}`,
+                      borderRadius: "6px",
+                      color: preview.canUnlockClosedMonths ? "#92400e" : "#991b1b",
+                    }}>
+                      {preview.canUnlockClosedMonths ? (
+                        <>
+                          <strong>{preview.changeMonthLabel}</strong> is in a closed period (reconciled through <strong>{preview.reconciledThroughLabel || preview.reconciledThroughYm}</strong>). Confirming will unlock and update it.
+                        </>
+                      ) : (
+                        <>
+                          <strong>{preview.changeMonthLabel}</strong> is in a closed period (reconciled through <strong>{preview.reconciledThroughLabel || preview.reconciledThroughYm}</strong>). Ask a client manager or administrator to apply this change.
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {preview.sourceJobInfo && (
+                    <div style={{
+                      marginTop: "8px",
+                      padding: "10px",
+                      background: preview.sourceJobInfo.willDeleteSourceJob ? "#fef2f2" : "#fffbeb",
+                      border: `1px solid ${preview.sourceJobInfo.willDeleteSourceJob ? "#fecaca" : "#fde68a"}`,
+                      borderRadius: "6px",
+                      color: preview.sourceJobInfo.willDeleteSourceJob ? "#991b1b" : "#92400e",
+                    }}>
+                      {preview.sourceJobInfo.willDeleteSourceJob ? (
+                        <>
+                          This invoice is currently attached to the standalone job <strong>&quot;{sourceJobLabel || preview.sourceJobInfo.jobName}&quot;</strong>
+                          {isAdmin && preview.sourceJobInfo.confirmedRow ? <> (row {preview.sourceJobInfo.confirmedRow})</> : ""} with no other invoices or expenses. That standalone job will be removed once{invoiceRefLabel} is moved onto this retainer.
+                        </>
+                      ) : (
+                        <>
+                          This invoice will be moved from <strong>&quot;{sourceJobLabel || preview.sourceJobInfo.jobName}&quot;</strong>
+                          {isAdmin && preview.sourceJobInfo.confirmedRow ? <> (row {preview.sourceJobInfo.confirmedRow})</> : ""}. That job and its other entries will stay intact.
+                        </>
+                      )}
                     </div>
                   )}
                 </>
@@ -301,8 +405,8 @@ export default function RetainerAlertResolutionModal({
               <button
                 type="button"
                 onClick={handleConfirm}
-                disabled={applying || isReadOnly}
-                style={{ padding: "8px 22px", background: isReadOnly ? "#94a3b8" : (resolutionType === "end" ? "#dc2626" : "#7c3aed"), color: "#fff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
+                disabled={applying || isReadOnly || isClosedBlocked}
+                style={{ padding: "8px 22px", background: (isReadOnly || isClosedBlocked) ? "#94a3b8" : (resolutionType === "end" ? "#dc2626" : "#7c3aed"), color: "#fff", border: "none", borderRadius: "6px", cursor: (isReadOnly || isClosedBlocked) ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
               >
                 Confirm {resolutionType === "end" ? "end retainer" : "change amount"}
               </button>
@@ -312,4 +416,9 @@ export default function RetainerAlertResolutionModal({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

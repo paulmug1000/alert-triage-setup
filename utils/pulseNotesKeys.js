@@ -139,7 +139,7 @@ export function buildJobNoteKey(job) {
 
 export function buildJobNoteLabel(job) {
   if (!job || typeof job !== "object") return "Job";
-  const client = formatClientNameDisplay(job.client);
+  const client = formatClientNameDisplay(job.client || job.clientName);
   const jobName = String(job.jobName || job.name || "").trim();
   if (jobName) return `${client} · ${jobName}`;
   return client;

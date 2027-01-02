@@ -800,9 +800,11 @@ export const PulseMath = {
       const hasTierVal_ = (v) => v !== undefined && v !== null && String(v).trim() !== "";
       const rawTierContr = matchedTier ? (hasTierVal_(matchedTier.monthlyContractorCosts) ? matchedTier.monthlyContractorCosts : (hasTierVal_(matchedTier.monthly_contractor_costs) ? matchedTier.monthly_contractor_costs : null)) : null;
       const rawTierPt = matchedTier ? (hasTierVal_(matchedTier.monthlyPassthroughCosts) ? matchedTier.monthlyPassthroughCosts : (hasTierVal_(matchedTier.monthly_passthrough_costs) ? matchedTier.monthly_passthrough_costs : null)) : null;
-      const hasTierDual = rawTierContr !== null || rawTierPt !== null;
       const rev = (matchedTier ? pm(matchedTier.monthlyRevenue ?? matchedTier.monthly_revenue) : pm(job.revenue || job.revNum)) * fxMult;
       const dc = (matchedTier ? pm(matchedTier.monthlyDirectCosts ?? matchedTier.monthly_direct_costs) : (isDualV10 ? jobTotDc : pm(job.directCosts || job.dcNum))) * fxMult;
+      const hasTierDual =
+        (rawTierContr !== null || rawTierPt !== null) &&
+        !(dc > 0 && rawTierContr !== null && rawTierPt !== null && pm(rawTierContr) === 0 && pm(rawTierPt) === 0);
       const tPt = hasTierDual ? (rawTierPt !== null ? pm(rawTierPt) * fxMult : (dc > 0 && rawTierContr !== null ? Math.max(0, dc - pm(rawTierContr) * fxMult) : 0)) : (matchedTier ? dc - splitPair(dc).c : jobPtDc * fxMult);
       const tContr = hasTierDual
         ? (rawTierContr !== null ? pm(rawTierContr) * fxMult : (dc > tPt ? Math.max(0, dc - tPt) : (isDualV10 && dualFlags?.useContr && dualFlags?.jobCostingPct > 0 && !(job.jobCostingOptOut || job.job_costing_opt_out) ? Math.round(Math.max(0, rev - Math.max(0, tPt)) * dualFlags.jobCostingPct * 100) / 100 : 0)))

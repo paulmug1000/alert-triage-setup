@@ -1179,6 +1179,7 @@ export default function NonAdminAlertListView({
                             getClientInfoForAlert={getClientInfoForAlert}
                             freqLabel={freqLabel}
                             onViewInvoiceDetails={onViewInvoiceDetails}
+                            onViewAttachedJob={onViewJob}
                             setRetainerMoveInvoice={setRetainerMoveInvoice}
                             setRetainerAlertResolution={setRetainerAlertResolution}
                             setRetainerSplitInvoice={setRetainerSplitInvoice}

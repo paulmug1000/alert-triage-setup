@@ -74,7 +74,7 @@ const INSTALMENT_RE = /\b(?:instalment|installment|part|milestone|tranche)\s+\d+
 const HOURS_DAYS_RE = /\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|days?|x)\b/gi;
 const PO_INV_NUM_RE = /\b(?:po|inv|ref|no|bill)[\s:#-]{0,4}([a-z0-9-]{1,32})\b/gi;
 const LONG_DIGITS_RE = /\b\d{3,}\b/g;
-const PLACEHOLDER_PARTY_KEYS = new Set(["unknown", "no reference", "blank", "n a", "na", "tbc", "none"]);
+const PLACEHOLDER_PARTY_KEYS = new Set(["unknown", "no reference", "blank", "n a", "na", "tbc", "none", "no client name", "no client"]);
 const NON_CODE_PREFIXES = new Set([
   "PO", "INV", "REF", "NO", "FY", "CN", "CR", "GB", "UK", "US", "VAT", "PAYE",
   "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "SEPT", "OCT", "NOV", "DEC",
@@ -149,7 +149,7 @@ export function normalizeLearningPartyKey(raw) {
   const tokens = cleaned.split(" ").filter(Boolean);
   const filtered = tokens.filter((t) => !LEGAL_SUFFIX_WORDS.has(t));
   const finalStr = (filtered.length > 0 ? filtered : tokens).join(" ").trim().slice(0, 120);
-  if (PLACEHOLDER_PARTY_KEYS.has(finalStr)) return "";
+  if (PLACEHOLDER_PARTY_KEYS.has(cleaned) || PLACEHOLDER_PARTY_KEYS.has(finalStr)) return "";
   return finalStr;
 }
 
@@ -168,6 +168,51 @@ export function normalizeSimpleKey(raw, maxLen = 120) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLen);
+}
+
+function normalizeBracketContextPhrase_(rawText) {
+  const innerRaw = String(rawText ?? "").trim();
+  if (!innerRaw) return "";
+  const stripped = stripPoInvTokens_(innerRaw
+    .replace(DATE_DMY_TEXT_RE, " ")
+    .replace(DATE_NUMERIC_RE, " ")
+    .replace(HOURS_DAYS_RE, " ")
+    .replace(MONTH_WORDS_RE, " ")
+    .replace(YEAR_RE, " "));
+  const normTokens = normalizeSimpleKey(stripped, 200)
+    .split(" ")
+    .filter((t) => t.length >= 2 && !NOISE_CONTEXT_WORDS.has(t) && !/^\d+$/.test(t));
+  if (normTokens.length === 0) return "";
+  const compactPhrase = normTokens.slice(0, 4).join(" ");
+  return compactPhrase.length >= 3 ? compactPhrase : "";
+}
+
+/**
+ * Normalizes an explicit `supplier_phrase_to_target` rule input (e.g. "SEO retainer",
+ * "Channel 4", "The Body Shop", or "YG-2607") into the exact `context_key` matched
+ * at runtime by `extractSupplierStemAndContext`.
+ * @param {any} rawContextDisplay
+ * @returns {string}
+ */
+export function normalizeSupplierContextRuleKey(rawContextDisplay) {
+  const s = String(rawContextDisplay ?? "").slice(0, 300).trim();
+  if (!s) return "";
+  const uuidStripped = s.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, " ");
+  const codeRe = /\b([A-Za-z]{2,5})[-_](\d{2,6})(?:[-_](\d{1,4}))?\b/g;
+  let cm;
+  while ((cm = codeRe.exec(uuidStripped)) !== null) {
+    const pfxUpper = cm[1].toUpperCase();
+    const numPart = cm[2] || "";
+    const trailingChar = uuidStripped[cm.index + cm[0].length] || "";
+    if (trailingChar === "-" || trailingChar === "_") continue;
+    if (/^20\d{2}$/.test(numPart) && !cm[3]) continue;
+    if (NON_CODE_PREFIXES.has(pfxUpper)) continue;
+    return `prefix:${pfxUpper.toLowerCase()}`;
+  }
+  const compactPhrase = normalizeBracketContextPhrase_(s);
+  if (!compactPhrase) return "";
+  const key = `phrase:${compactPhrase}`.slice(0, 100);
+  return PROTOTYPE_KEYS.has(key) ? "" : key;
 }
 
 /**
@@ -208,20 +253,10 @@ export function extractSupplierStemAndContext(supplierRaw, descriptionRaw, refer
   while ((bm = bracketRe.exec(descText)) !== null) {
     const innerRaw = String(bm[1] || "").trim();
     if (!innerRaw) continue;
-    const stripped = stripPoInvTokens_(innerRaw
-      .replace(DATE_DMY_TEXT_RE, " ")
-      .replace(DATE_NUMERIC_RE, " ")
-      .replace(HOURS_DAYS_RE, " ")
-      .replace(MONTH_WORDS_RE, " ")
-      .replace(YEAR_RE, " "));
-    const normTokens = normalizeSimpleKey(stripped, 200)
-      .split(" ")
-      .filter((t) => t.length >= 2 && !NOISE_CONTEXT_WORDS.has(t) && !/^\d+$/.test(t));
-    if (normTokens.length > 0) {
-      const compactPhrase = normTokens.slice(0, 4).join(" ");
-      if (compactPhrase.length >= 3) {
-        pushContext(`phrase:${compactPhrase}`, compactPhrase);
-      }
+    const compactPhrase = normalizeBracketContextPhrase_(innerRaw);
+    if (compactPhrase) {
+      pushContext(`phrase:${compactPhrase}`, compactPhrase);
+      const normTokens = compactPhrase.split(" ").filter(Boolean);
       // Also push first 2-token phrase when longer (helps match recurring client prefix inside long notes)
       if (normTokens.length >= 3) {
         const shortPhrase = normTokens.slice(0, 2).join(" ");
@@ -417,9 +452,10 @@ export function jobMatchesAffinityTarget(row, job) {
     const targetClientKey = normalizeLearningPartyKey(row.target_client_name || "");
     const targetSeriesNorm = normalizeSimpleKey(row.target_series_name || "", 80);
     if (targetClientKey && jobClientKey && targetClientKey !== jobClientKey) return false;
-    if (targetSeriesNorm && targetSeriesNorm.length >= 3) {
+    if (targetSeriesNorm) {
       const jobNorm = normalizeSimpleKey(jobName, 120);
-      if (jobNorm === targetSeriesNorm || hasTokenBoundaryMatch_(jobNorm, targetSeriesNorm)) return true;
+      if (jobNorm === targetSeriesNorm) return true;
+      if (targetSeriesNorm.length >= 3 && hasTokenBoundaryMatch_(jobNorm, targetSeriesNorm)) return true;
     }
     return false;
   }
@@ -747,14 +783,32 @@ export function buildLearnedAwareClientScorer(baseScoreFn, learnedBundle, { minT
 }
 
 function parseYmMonthIdx_(raw) {
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return raw.getFullYear() * 12 + raw.getMonth();
+  }
   const s = String(raw || "").trim();
+  if (!s) return null;
+  const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
   let m = s.match(/^(\d{4})-(\d{2})/);
   if (m) return Number(m[1]) * 12 + (Number(m[2]) - 1);
+  m = s.match(/^(\d{1,2})[-/\s](\d{1,2})[-/\s](\d{2,4})$/);
+  if (m) {
+    const mo = Number(m[2]) - 1;
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo >= 0 && mo <= 11) return y * 12 + mo;
+  }
   m = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3,9})[-/\s](\d{2,4})$/);
   if (m) {
-    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
     const mo = months[m[2].slice(0, 3).toLowerCase()];
     let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo !== undefined) return y * 12 + mo;
+  }
+  m = s.match(/^([A-Za-z]{3,9})[-/\s](\d{2,4})$/);
+  if (m) {
+    const mo = months[m[1].slice(0, 3).toLowerCase()];
+    let y = Number(m[2]);
     if (y < 100) y += y >= 70 ? 1900 : 2000;
     if (mo !== undefined) return y * 12 + mo;
   }
@@ -988,6 +1042,8 @@ export function evaluateLearnedExpenseJobMatch(bundle, billItem, job) {
         isPinned: Boolean(hit.is_pinned),
         matchedVia: "supplier_phrase",
         contextDisplay: ctx.display,
+        affinity: hit,
+        targetKind: hit.target_kind,
         reason: hit.is_pinned
           ? `Pinned rule for "${ctx.display}"`
           : `Matched previously for "${ctx.display}" (${hit.positive_count} prior)`,
@@ -1008,6 +1064,8 @@ export function evaluateLearnedExpenseJobMatch(bundle, billItem, job) {
     isPinned: Boolean(hit.is_pinned),
     matchedVia: "supplier_job",
     contextDisplay: "",
+    affinity: hit,
+    targetKind: hit.target_kind,
     reason: hit.is_pinned
       ? `Pinned supplier routing`
       : `Matched previously (${hit.positive_count} prior ${hit.positive_count === 1 ? "bill" : "bills"})`,

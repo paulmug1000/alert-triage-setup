@@ -317,6 +317,7 @@ export default async function handler(req, res) {
       tidy_up_retainers: ["retainers", "jobs", "invoices", "cash"],
       apply_retainer_split_invoice: ["retainers", "jobs", "invoices", "cash"],
       apply_retainer_move_invoice: ["retainers", "jobs", "invoices", "outgoings", "cash", "views", "dashboard"],
+      apply_retainer_alert_change_amount: ["retainers", "jobs", "invoices", "outgoings", "cash", "views", "dashboard"],
       delete_retainer: ["retainers", "jobs", "invoices", "cash"],
       update_variable_retainer_base: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
       update_variable_retainer_month: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
@@ -611,8 +612,8 @@ export default async function handler(req, res) {
       "eom_get_reporting_data",
       "get_reporting_allowlists",
       "eom_get_revenue_check",
-      "get_overdue_invoices",
-      "get_stale_pipeline_jobs"
+      "get_overdue_invoices", "get_stale_pipeline_jobs",
+      "compute_retainer_move_invoice_preview", "compute_retainer_alert_change_amount_preview",
     ]);
 
     isReadOnlyTriageRequest = READ_ONLY_ACTIONS.has(action);
@@ -745,13 +746,10 @@ export default async function handler(req, res) {
       "clear_ui_client_crashes",
       "rerun_health_checks",
       "get_reporting_allowlists",
-      "get_overdue_invoices",
-      "get_stale_pipeline_jobs",
-      "get_contractor_related_expenses",
-      "compute_retainer_move_invoice_preview",
-      "apply_retainer_move_invoice",
-      "update_fixed_retainer_period_revenue",
-      "update_fixed_retainer_period_direct_cost",
+      "get_overdue_invoices", "get_stale_pipeline_jobs", "get_contractor_related_expenses",
+      "compute_retainer_move_invoice_preview", "apply_retainer_move_invoice",
+      "compute_retainer_alert_change_amount_preview", "apply_retainer_alert_change_amount",
+      "update_fixed_retainer_period_revenue", "update_fixed_retainer_period_direct_cost",
     ]);
 
     const SUPA_NO_SHEETS_SETTINGS_ACTIONS = new Set([
@@ -1602,6 +1600,12 @@ export default async function handler(req, res) {
     } else if (action === "apply_retainer_move_invoice") {
       const { handleApplyRetainerMoveInvoice } = await import("../../services/retainerMoveInvoiceService.js");
       return await handleApplyRetainerMoveInvoice(req, res, sheets, sessionUser);
+    } else if (action === "compute_retainer_alert_change_amount_preview") {
+      const { handleComputeRetainerAlertChangeAmountPreview } = await import("../../services/retainerAlertChangeAmountService.js");
+      return await handleComputeRetainerAlertChangeAmountPreview(req, res);
+    } else if (action === "apply_retainer_alert_change_amount") {
+      const { handleApplyRetainerAlertChangeAmount } = await import("../../services/retainerAlertChangeAmountService.js");
+      return await handleApplyRetainerAlertChangeAmount(req, res, sheets, sessionUser);
     } else if (action === "delete_retainer") {
       return await handleDeleteRetainer(req, res, sheets);
     } else if (action === "update_variable_retainer_base") {
@@ -1614,7 +1618,28 @@ export default async function handler(req, res) {
 
     } else if (action === "update_outgoing_note") {
       const _origJn = res.json.bind(res);
-      res.json = (p) => { if (p?.success && (Array.isArray(req.body?.addedBlocks) || Array.isArray(req.body?.removedBlocks))) { try { waitUntil(recordManualTriageSlotFeedback({ action, body: { ...(req.body || {}), clientName: req.body?.clientName || p?.clientName || "", clientId: req.body?.clientId || p?.clientId || "" }, userEmail: sessionUser?.email || "" })); } catch (_) {} } return _origJn(p); };
+      res.json = (p) => {
+        const diff = req._outgoingNoteDiff || {};
+        const addedBlocks = Array.isArray(req.body?.addedBlocks) ? req.body.addedBlocks : (Array.isArray(diff.addedBlocks) ? diff.addedBlocks : []);
+        const removedBlocks = Array.isArray(req.body?.removedBlocks) ? req.body.removedBlocks : (Array.isArray(diff.removedBlocks) ? diff.removedBlocks : []);
+        if (p?.success && (addedBlocks.length > 0 || removedBlocks.length > 0)) {
+          try {
+            waitUntil(recordManualTriageSlotFeedback({
+              action,
+              body: {
+                ...(req.body || {}),
+                addedBlocks,
+                removedBlocks,
+                clientName: req.body?.clientName || p?.clientName || "",
+                clientId: req.body?.clientId || p?.clientId || diff.clientId || "",
+                outgoingItemUuid: req.body?.outgoingItemUuid || diff.outgoingItemUuid || null,
+              },
+              userEmail: sessionUser?.email || "",
+            }));
+          } catch (_) {}
+        }
+        return _origJn(p);
+      };
       return await handleUpdateOutgoingNote(req, res, sheets);
     } else if (action === "update_outgoing_notes_batch") {
       return await handleUpdateOutgoingNotesBatch(req, res, sheets);

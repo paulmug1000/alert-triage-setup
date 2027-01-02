@@ -1106,7 +1106,7 @@ test("Cat267.9: checkRetainerInvoicesFromEntities_, getProactiveCardTitle, and b
         { a: -500, d: "Credit - SMS issue", r: false },
       ],
     }),
-    now: new Date("2026-12-30T12:00:00Z"),
+    now: new Date("2026-12-31T12:00:00Z"),
   });
   assert.equal(creditAlerts.length, 1);
   assert.equal(creditAlerts[0].possibleMatchCase, "credit_adjusted");
@@ -1135,7 +1135,7 @@ test("Cat267.9: checkRetainerInvoicesFromEntities_, getProactiveCardTitle, and b
         { a: 750, d: "Strategy workshop", r: false },
       ],
     }),
-    now: new Date("2026-12-30T12:00:00Z"),
+    now: new Date("2026-12-31T12:00:00Z"),
   });
   assert.equal(mixedAlerts.length, 1);
   assert.equal(mixedAlerts[0].possibleMatchCase, "mixed_extra");
@@ -1160,7 +1160,7 @@ test("Cat267.9: checkRetainerInvoicesFromEntities_, getProactiveCardTitle, and b
       attached: false,
       lineItems: [{ a: 2000, d: "Monthly retainer", r: false }],
     }),
-    now: new Date("2026-12-30T12:00:00Z"),
+    now: new Date("2026-12-31T12:00:00Z"),
   });
   assert.equal(changedAlerts.length, 1);
   assert.equal(changedAlerts[0].possibleMatchCase, "changed");

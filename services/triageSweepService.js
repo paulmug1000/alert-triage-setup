@@ -27,7 +27,7 @@ import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { setTriageRefreshStatus, PRECOMPUTED_KEY, readPrecomputedCache, writePrecomputedClientShard, buildInvCompSummary, classifyExpenseCategory, buildDirCompSummary, readAutoUpdatesClientRows_, getExcludedClientNamesSet, AUTOLOG_TYPE_PATTERNS, isValidFrequency, FLAG_NAMES, writePrecomputedCache, isMissingExpenseDiscrepancyAlert } from "./triageShared.js";
 import { handleRunFlagSweep } from "./triageFlagSweepRunnerService.js";
-import { deduplicateProactiveJobAlerts_ } from "./utils/proactiveJobAlertSuperseding.js";
+import { deduplicateProactiveJobAlerts_, isFinishedUninvoicedNewJobAlert } from "./utils/proactiveJobAlertSuperseding.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/triageSweepService.js must never run in browser code.");
@@ -2917,7 +2917,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
               const metaFields = ["jobName", "endClientName", "confirmedRow", "revenue", "startDate", "endDate",
                 "frequencyDays", "lastInvoiceDate", "expectedByDate", "timestamp", "sequenceType", "summary", "jobInfo", "detailsSnippet",
                 "childRowNum", "clientJobStr", "pipelineRow", "likelihood", "copiedToConf", "jobType",
-                "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase", "possibleMatchRetainerFeeAmount", "possibleMatchAdjustmentAmount", "possibleMatchAdjustmentSummary",
+                "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchParentRow", "possibleMatchJobUuid", "possibleMatchJobClient", "possibleMatchJobName", "possibleMatchJobProjectCode", "possibleMatchRetainerSeriesId", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase", "possibleMatchRetainerFeeAmount", "possibleMatchAdjustmentAmount", "possibleMatchAdjustmentSummary",
                 "uninvoicedAmount", "projectCode", "draftCount", "draftTotal", "stableJobKey", "isRetainer", "tab", "jobUuid",
                 "isFixedRetainerPeriod", "isVariableRetainer", "periodIndex", "rowOffset", "periodYm", "periodLabel", "rechargedOnlyMismatch",
                 "baseMonthlyRevenue", "baseMonthlyDirectCosts", "recognitionSource", "recognisedRevenue", "recognisedDirectCosts",
@@ -3010,7 +3010,9 @@ export async function handleStorePrecomputed(req, res, sheets) {
         );
 
         // Precedence rule: "uninvoiced_revenue" and "retainer_invoice" take precedence over "uninvoiced_new_job" (and "uninvoiced_revenue" suppresses shortfall "revenue_mismatch")
-        finalProactiveAlerts = deduplicateProactiveJobAlerts_(newProactiveFromMemory);
+        finalProactiveAlerts = deduplicateProactiveJobAlerts_(newProactiveFromMemory).filter(
+          (a) => !isFinishedUninvoicedNewJobAlert(a)
+        );
 
         finalClientsWithFlags = reconciledClients.map(c => {
           const extra = extraFlagsByClient.get(c.clientName);

@@ -24,14 +24,15 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
-import { buildAccountingInvoicePaymentSummary_ } from "./pureInvoiceAutomatorHelpers.js";
+import {
+  applyPlaceholderTimingToInv_,
+  buildAccountingInvoicePaymentSummary_,
+  ensureRepoCustomerPaymentStats_,
+  resolveRepoExpectedUseHist_,
+} from "./pureInvoiceAutomatorHelpers.js";
 import { buildLearnedAwareClientScorer, evaluateLearnedInvoiceClientMatch, evaluateLearnedPartyVatDefault } from "../../utils/matchingLearningEngine.js";
 import { compileAccountingPaymentsToTranches } from "../../utils/paymentTranchesEngine.js";
-import {
-  loadClientCustomerPaymentStats,
-  lookupCustomerPaymentStat,
-} from "../customerPaymentStatsService.js";
-import { getSupabaseAdmin } from "../supabaseClient.js";
+import { lookupCustomerPaymentStat } from "../customerPaymentStatsService.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
 import { buildMasterComparisonSeedGridsFromBundle, synthesizeAccountingInvoiceRow } from "../relationalMasterService.js";
@@ -142,6 +143,8 @@ import { applyRechargedExpensesUpdateOnRepo_ } from "../utils/rechargedFeeInvoic
 export { clearInvoiceAmountFormulas_, clearInvoiceDaysToPayFormulas_, clearInvoiceSendDateFormulas_ };
 import {
   computePredictedInvoiceTiming,
+  diffDaysYmd,
+  isAutoPlaceholderInvoiceSlot,
   normalizePaymentDateYmd,
   resolveExpectedPaymentDateMode,
   resolveInvoicePaymentDates,
@@ -647,6 +650,8 @@ function rollVariableRetainerRunwaysOnRepo_(repo, { targetDay = 28, defaultDays 
       defaultDays !== undefined && defaultDays !== null && String(defaultDays).trim() !== "" && Number.isFinite(Number(defaultDays)) && Number(defaultDays) >= 0
         ? Number(defaultDays)
         : 30;
+    const useHistDaysVar = resolveRepoExpectedUseHist_(repo);
+    const statsMapVar = repo?.customerPaymentStats || null;
 
     const newJobs = [];
     for (let k = 0; k < monthsToAdd.length; k++) {
@@ -742,6 +747,7 @@ function rollVariableRetainerRunwaysOnRepo_(repo, { targetDay = 28, defaultDays 
         field_notes: {},
         semantic_formulas: {},
       };
+      applyPlaceholderTimingToInv_(phInv, newJob, { defaultDays: safeDefaultDays, useHistDays: useHistDaysVar, statsMap: statsMapVar });
       repo.syncInvoiceRawCells(phInv);
       repo.upsertInvoice(phInv);
 
@@ -797,6 +803,8 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
   const targetDay = !Number.isNaN(rawTargetDay) && rawTargetDay > 0 ? rawTargetDay : 28;
   const rawDefaultDays = parseInt(dca.getCell("B52"), 10);
   const defaultDays = !Number.isNaN(rawDefaultDays) && rawDefaultDays >= 0 ? rawDefaultDays : 30;
+  const useHistDaysRet = resolveRepoExpectedUseHist_(repo);
+  const statsMapRet = repo?.customerPaymentStats || null;
   const retainerDurMode = String(ki.getCell("F18") || "Raw date rounding").trim() || "Raw date rounding";
 
   fixesApplied += rollVariableRetainerRunwaysOnRepo_(repo, { targetDay, defaultDays, logs, nowDate });
@@ -1124,7 +1132,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
     };
     const healedInvs = periods.length > 0 ? healMissingRetainerPeriodPlaceholders({ clientId: repo.clientId, clientName: repo.clientName, job, periods, existingInvoices: repo.getInvoicesForJob(job.id), existingExpenses: repo.getExpensesForJob(job.id), rateTiers: rawSeriesTiers, intervalMonths, sendDay: childDates.length > 0 ? lastDate.getDate() : jobTargetDay, defaultDaysToPay: defaultDays, effectiveEndYmVal: effectiveEndVal, timingMonthAdjust }) : [];
     if (healedInvs.length > 0) {
-      for (const hi of healedInvs) { hi.id = hi.id || repo.newUuid(); repo.syncInvoiceRawCells(hi); repo.upsertInvoice(hi); const d = parseDateAny_(hi.send_date); childEntries.push({ rowOffset: hi.row_offset, inv: hi, allInvs: [hi], allExps: [], amt: hi.amount, netAmt: hi.amount, isStandaloneCreditRow: false, date: d }); if (d) { childDates.push(d); if (!maxChildDate || d.getTime() > maxChildDate.getTime()) { maxChildDate = d; lastDate = d; } } }
+      for (const hi of healedInvs) { hi.id = hi.id || repo.newUuid(); applyPlaceholderTimingToInv_(hi, job, { defaultDays, useHistDays: useHistDaysRet, statsMap: statsMapRet }); repo.syncInvoiceRawCells(hi); repo.upsertInvoice(hi); const d = parseDateAny_(hi.send_date); childEntries.push({ rowOffset: hi.row_offset, inv: hi, allInvs: [hi], allExps: [], amt: hi.amount, netAmt: hi.amount, isStandaloneCreditRow: false, date: d }); if (d) { childDates.push(d); if (!maxChildDate || d.getTime() > maxChildDate.getTime()) { maxChildDate = d; lastDate = d; } } }
       if (!usePeriodTimeline) { pastCount = childDates.filter((d) => d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust <= currentMonthVal).length; }
       repo.markJobTabDirty("Confirmed"); fixesApplied++; logs.push(`[Retainers - Confirmed] Restored ${healedInvs.length} missing period placeholder invoice(s) for ${job.customer_name} | ${job.job_name}`);
     }
@@ -1271,6 +1279,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
                 defaultDaysToPay: defaultDays, slotOrder: periodIdx, intervalMonths: effInterval,
               });
               ph.id = ph.id || repo.newUuid();
+              applyPlaceholderTimingToInv_(ph, job, { defaultDays, useHistDays: useHistDaysRet, statsMap: statsMapRet });
               repo.syncInvoiceRawCells(ph);
               repo.upsertInvoice(ph);
             }
@@ -1584,6 +1593,7 @@ export function auditInvoiceGapsOnRepo(
               clearInvoiceSendDateFormulas_(created);
               clearInvoiceDaysToPayFormulas_(created);
             }
+            applyPlaceholderTimingToInv_(created, ownerJob, { defaultDays, useHistDays, statsMap });
             repo.syncInvoiceRawCells(created);
             repo.upsertInvoice(created);
             repo.markJobTabDirty(tabName);
@@ -1658,6 +1668,7 @@ export function auditInvoiceGapsOnRepo(
               field_notes: {},
               semantic_formulas: {},
             };
+            applyPlaceholderTimingToInv_(created, lastJob, { defaultDays, useHistDays, statsMap });
             repo.syncInvoiceRawCells(created);
             repo.upsertInvoice(created);
           }
@@ -1787,6 +1798,7 @@ export function auditInvoiceGapsOnRepo(
                 if (dateChanged || isNewCreation) clearInvoiceSendDateFormulas_(nextInv);
                 if (!slot1HasValidDays || isNewCreation) clearInvoiceDaysToPayFormulas_(nextInv);
               }
+              if (!slot1 || isNewCreation) applyPlaceholderTimingToInv_(nextInv, job, { defaultDays, useHistDays, statsMap });
               repo.syncInvoiceRawCells(nextInv);
               repo.upsertInvoice(nextInv);
               repo.markJobTabDirty(tabName);
@@ -1942,6 +1954,7 @@ export function auditInvoiceGapsOnRepo(
             semantic_formulas: {},
           };
           nextAutoIds.add(created.id);
+          applyPlaceholderTimingToInv_(created, job, { defaultDays, useHistDays, statsMap });
           repo.syncInvoiceRawCells(created);
           repo.upsertInvoice(created);
           jobChanged = true;
@@ -2175,6 +2188,7 @@ export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         const resolved = resolveInvoicePaymentDates({
           status: statusRaw,
           isCreditNote: false,
+          isPlaceholder: isAutoPlaceholderInvoiceSlot(inv),
           sendDateYmd: normalizePaymentDateYmd(linkedAcct?.issue_date || sendYmd),
           termsDueDateYmd: existingMeta.termsDueDate,
           termsDays: existingMeta.termsDaysToPay,
@@ -2189,6 +2203,7 @@ export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
           stalePushDays: effectivePushDays,
           rollPastDueToFuture: effectivePushDays > 0,
           existingDaysToPay: isBlankDays ? null : curDays,
+          storedPaymentDateSource: existingMeta.paymentDateSource,
         });
 
         const nextDays = resolved.effectiveDaysToPay;
@@ -2284,7 +2299,8 @@ export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
 // 4. PART-PAID INVOICE SPLIT & FULL-PAYMENT RESOLUTION ON REPO
 // ============================================================================
 
-function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date() } = {}) {
+function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
+  const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   const logs = [];
   let updateCount = 0;
   const invMap = buildAccountingInvoicePaymentSummary_(repo);
@@ -2467,7 +2483,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             overrideNote: prevBalMeta.overrideNote,
             overrideStatus: prevBalMeta.overrideStatus,
             todayYmd: nowYmdStr,
-            stalePushDays: DEFAULT_STALE_PUSH_DAYS,
+            stalePushDays: effectivePushDays,
             rollPastDueToFuture: true,
             existingDaysToPay: existingBalInv?.days_to_pay ?? null,
           });
@@ -2514,7 +2530,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             overrideNote: prevBalMeta.overrideNote,
             overrideStatus: prevBalMeta.overrideStatus,
             todayYmd: nowYmdStr,
-            stalePushDays: DEFAULT_STALE_PUSH_DAYS,
+            stalePushDays: effectivePushDays,
             rollPastDueToFuture: true,
             existingDaysToPay: existingBalInv?.days_to_pay ?? null,
           });
@@ -2563,7 +2579,12 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           }));
 
           const targetFullNet = round2_(effectiveTargetNetTotal);
-          const balDays = resolvedBal.effectiveDaysToPay ?? fallbackBaseDays;
+          const syncedOpenYmd = normalizePaymentDateYmd(compiled.nextOpenDateYmd || "");
+          const syncedOpenDays = syncedOpenYmd && sendYmdStr ? diffDaysYmd(sendYmdStr, syncedOpenYmd) : null;
+          const balDays =
+            syncedOpenDays !== null && syncedOpenDays >= 0
+              ? syncedOpenDays
+              : (resolvedBal.effectiveDaysToPay ?? fallbackBaseDays);
           let parentDirty = false;
           if (Math.abs(parseMoneyLocal_(primaryInv.amount) - targetFullNet) > 0.02) {
             primaryInv.amount = targetFullNet;
@@ -3710,10 +3731,17 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
           const strongAllocations = (splitRec?.splitAllocations || []).filter(
             (a) => a.matchedBy === "project_code" || a.matchedBy === "job_name_and_slot" || a.matchedBy === "job_name" || a.matchedBy === "learned_line_mapping"
           );
-          const slotOnlyCount = (splitRec?.splitAllocations || []).filter((a) => a.matchedBy === "slot_amount").length;
+          const strongClientKeys = new Set(
+            strongAllocations.map((a) => normalizeClientMatchText_(a.clientName)).filter(Boolean)
+          );
+          const slotOnlyAllocs = (splitRec?.splitAllocations || []).filter((a) => a.matchedBy === "slot_amount");
           const corroborated =
             Boolean(splitRec) &&
-            (slotOnlyCount === 0 || (slotOnlyCount === 1 && strongAllocations.length >= 1));
+            (slotOnlyAllocs.length === 0 || (
+              slotOnlyAllocs.length === 1 &&
+              strongAllocations.length >= 1 &&
+              strongClientKeys.has(normalizeClientMatchText_(slotOnlyAllocs[0].clientName))
+            ));
 
           const eligibleForAutoSplit =
             Boolean(splitRec) &&
@@ -3789,10 +3817,12 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
 
         maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef);
         const _learnedInvVat = repo.matchingLearningBundle?.enabled ? evaluateLearnedPartyVatDefault(repo.matchingLearningBundle, "inv_contact", srcClient) : null;
-        if (_learnedInvVat?.tier === "confirmed" && _learnedInvVat.vatApplicable && !job.vat_applicable) {
+        const _actualInvVat = Math.abs(srcVat) > 0.01 ? "Yes" : (Math.abs(srcNet) > 0.01 ? "No" : "");
+        if (_learnedInvVat?.tier === "confirmed" && _learnedInvVat.vatApplicable && !job.vat_applicable && (!_actualInvVat || _learnedInvVat.vatApplicable === _actualInvVat)) {
           job.vat_applicable = _learnedInvVat.vatApplicable;
           repo.syncJobRawScalars?.(job, { vat_applicable: job.vat_applicable });
           repo.upsertJob?.("Confirmed", job);
+          repo.markJobTabDirty?.("Confirmed");
         }
 
         const placedInv = upsertSlotInvoiceOnJob_(repo, job, rowOffset, slotIdx, (inv) => {
@@ -4160,17 +4190,7 @@ async function resolveContextAndGrids_(ctx) {
     includeOutgoings: false,
     includeMasterTables: ["invoices"],
   });
-  if (repo?.clientId) {
-    repo.keyInfoExtra = repo.tenantKeyInfo?.key_info_extra || {};
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb) {
-        repo.customerPaymentStats = await loadClientCustomerPaymentStats(sb, { clientId: repo.clientId });
-      }
-    } catch {
-      repo.customerPaymentStats = null;
-    }
-  }
+  await ensureRepoCustomerPaymentStats_(repo);
   return resolvePureAutomatorConfig(repo, { domain: "invoices" });
 }
 
@@ -4246,11 +4266,11 @@ export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun =
 }
 
 export async function runPureUpdatePartPaidInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
-  const { repo, keyInfoGrid } = repoOverride
+  const { repo, keyInfoGrid, stalePushDays } = repoOverride
     ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
     : await resolveContextAndGrids_(ctx);
 
-  const res = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
+  const res = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: stalePushDays });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
     const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, { dryRun });
@@ -4538,6 +4558,7 @@ export async function runPureInvoiceSequenceDirect(
     if (invLockHeld) await releaseSequenceLock(ctx, "invoice", nowDate, { lockToken: invLockToken }).catch(() => {});
     throw loadErr;
   }
+  await ensureRepoCustomerPaymentStats_(repo, { skipLoad: Boolean(repoOverride) });
   const { keyInfoGrid, alertGrid, stalePushDays: staleInvoicePushDays } = resolvePureAutomatorConfig(repo, { domain: "invoices" });
   const dca = makeMatrixAccessor_(alertGrid);
   dca.setCell("B4", "YES");
@@ -4594,7 +4615,7 @@ export async function runPureInvoiceSequenceDirect(
     }
 
     // Step 3b: Pre-match Part-Paid Invoices
-    const prePartPaidRes = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
+    const prePartPaidRes = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: staleInvoicePushDays });
     if (prePartPaidRes.count > 0) {
       updateCount += prePartPaidRes.count;
       msg += ` | Part-paid: ${prePartPaidRes.count}`;
@@ -4650,7 +4671,7 @@ export async function runPureInvoiceSequenceDirect(
 
     // Step 7: Post-match Part-Paid Invoices
     await progress("Processing part-paid invoices in Confirmed...");
-    const postPartPaidRes = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
+    const postPartPaidRes = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: staleInvoicePushDays });
     if (postPartPaidRes.count > 0) {
       updateCount += postPartPaidRes.count;
       msg += ` | Part-paid: ${postPartPaidRes.count}`;
@@ -4700,7 +4721,7 @@ export async function runPureInvoiceSequenceDirect(
         updateCount += stO.count;
         const ovO = updateOverdueInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: staleInvoicePushDays, enforceGate: true });
         updateCount += ovO.count;
-        const ppO = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
+        const ppO = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: staleInvoicePushDays });
         updateCount += ppO.count;
         const gapO = auditInvoiceGapsOnRepo(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: staleInvoicePushDays });
         updateCount += gapO.count;

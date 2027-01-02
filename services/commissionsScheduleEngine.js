@@ -43,7 +43,10 @@ export function resolveRetainerCommissionPassthroughCosts({ period = null, retai
     if (!dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) return round2(Math.max(0, toNum(allDirectCosts, 0)));
     let ptVal = null;
     if (hasVal(period?.passthrough_costs)) ptVal = round2(Math.max(0, toNum(period.passthrough_costs, 0)));
-    else if (hasVal(retainerSeries?.base_passthrough_costs)) ptVal = round2(Math.max(0, toNum(retainerSeries.base_passthrough_costs, 0)));
+    else if (hasVal(period?.metadata?.passthroughCosts)) ptVal = round2(Math.max(0, toNum(period.metadata.passthroughCosts, 0)));
+    else if (hasVal(period?.metadata?.passthrough_costs)) ptVal = round2(Math.max(0, toNum(period.metadata.passthrough_costs, 0)));
+    else if (hasVal(job?.jc_external_costs)) ptVal = round2(Math.max(0, toNum(job.jc_external_costs, 0)));
+    else if (hasVal(retainerSeries?.base_passthrough_costs) && (toNum(retainerSeries.base_passthrough_costs, 0) > 0 || !hasVal(srcJob?.jc_external_costs))) ptVal = round2(Math.max(0, toNum(retainerSeries.base_passthrough_costs, 0)));
     else if (hasVal(srcJob?.jc_external_costs)) ptVal = round2(Math.max(0, toNum(srcJob.jc_external_costs, 0)));
     if (ptVal === null) return 0;
     if (allDirectCosts >= 0 && hasVal(period?.direct_costs)) {

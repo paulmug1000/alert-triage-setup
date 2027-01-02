@@ -77,6 +77,10 @@ export default function FleetClientSettingsMatrixView({
   const [bulkScope, setBulkScope] = useState("visible");
   const [bulkDrafts, setBulkDrafts] = useState({});
   const [stagedByClient, setStagedByClient] = useState({});
+  const stagedByClientRef = useRef(stagedByClient);
+  useEffect(() => {
+    stagedByClientRef.current = stagedByClient;
+  }, [stagedByClient]);
   const [cellTextDrafts, setCellTextDrafts] = useState({});
 
   const [showReviewModal, setShowReviewModal] = useState(false);
@@ -305,6 +309,9 @@ export default function FleetClientSettingsMatrixView({
         if (!matchesCompiledSearchQuery([field.label, field.group, field.section, field.keywords], parsedSettingSearch)) return false;
       }
       if (showDiffsOnly) {
+        if (clientFilter === "templates" && !field.newClientDefaultPath && !field.kpiDefaultPath) {
+          return false;
+        }
         const comparedCols =
           field.newClientDefaultPath || field.kpiDefaultPath
             ? [...visibleTemplates, ...visibleClients]
@@ -318,6 +325,7 @@ export default function FleetClientSettingsMatrixView({
     });
   }, [
     activeSectionFilter,
+    clientFilter,
     settingSearch,
     showDiffsOnly,
     showStagedOnly,
@@ -384,24 +392,44 @@ export default function FleetClientSettingsMatrixView({
     [isReadOnly, getEffectiveValue]
   );
 
-  const revertSingleCell = useCallback((clientId, settingId) => {
-    setStagedByClient((prev) => {
-      if (!prev[clientId]) return prev;
-      const nextClient = { ...prev[clientId] };
-      delete nextClient[settingId];
-      const next = { ...prev };
-      if (Object.keys(nextClient).length === 0) delete next[clientId];
-      else next[clientId] = nextClient;
-      return next;
-    });
-    setCellTextDrafts((prev) => {
-      const k = `${clientId}:${settingId}`;
-      if (!(k in prev)) return prev;
-      const next = { ...prev };
-      delete next[k];
-      return next;
-    });
-  }, []);
+  const revertSingleCell = useCallback(
+    (clientId, settingId) => {
+      const col = columnById.get(clientId);
+      if (col) {
+        const baseVal = col.values?.[settingId] ?? "";
+        const stageWarn = getDirectCostsStageWarning(
+          settingId,
+          baseVal,
+          {
+            effectiveRevenueFocus: getEffectiveValue(col, "customisation.revenueFocus"),
+            effectiveJobCostingPct: getEffectiveValue(col, "jobs.jobCostingPct"),
+          },
+          col.clientName
+        );
+        if (stageWarn) {
+          toast.warning(stageWarn, { id: "fleet-matrix-guard", duration: 5000 });
+          return;
+        }
+      }
+      setStagedByClient((prev) => {
+        if (!prev[clientId]) return prev;
+        const nextClient = { ...prev[clientId] };
+        delete nextClient[settingId];
+        const next = { ...prev };
+        if (Object.keys(nextClient).length === 0) delete next[clientId];
+        else next[clientId] = nextClient;
+        return next;
+      });
+      setCellTextDrafts((prev) => {
+        const k = `${clientId}:${settingId}`;
+        if (!(k in prev)) return prev;
+        const next = { ...prev };
+        delete next[k];
+        return next;
+      });
+    },
+    [columnById, getEffectiveValue]
+  );
 
   const handleStageBulk = useCallback(
     (field, overrideRawVal = undefined) => {
@@ -431,49 +459,49 @@ export default function FleetClientSettingsMatrixView({
                   : field.options[0]
                 : "";
 
+      const nextMap = { ...(stagedByClientRef.current || {}) };
       let stagedCount = 0;
       let skippedCount = 0;
       let sampleNorm = "";
 
-      setStagedByClient((prev) => {
-        const next = { ...prev };
-        for (const c of targets) {
-          const normVal = normalizeFleetSettingValueForColumn(field, raw, undefined, {
-            isTemplate: Boolean(c.isTemplate),
-          });
-          if (!sampleNorm) sampleNorm = normVal;
-          const effRevFocus = next[c.clientId]?.["customisation.revenueFocus"] ?? c.values?.["customisation.revenueFocus"];
-          const effJobPct = next[c.clientId]?.["jobs.jobCostingPct"] ?? c.values?.["jobs.jobCostingPct"];
-          if (
-            getDirectCostsStageWarning(
-              field.id,
-              normVal,
-              { effectiveRevenueFocus: effRevFocus, effectiveJobCostingPct: effJobPct },
-              c.clientName
-            )
-          ) {
-            skippedCount++;
-            continue;
-          }
-          const baseVal = c.values?.[field.id] ?? "";
-          const prevCol = next[c.clientId] ? { ...next[c.clientId] } : {};
-          if (String(normVal) === String(baseVal)) {
-            if (Object.prototype.hasOwnProperty.call(prevCol, field.id)) delete prevCol[field.id];
-          } else {
-            prevCol[field.id] = normVal;
-            stagedCount++;
-          }
-          if (field.id === "customisation.revenueFocus" && normVal === "Income") {
-            applyIncomeModeCoercionsToDraft(prevCol, c.values);
-          }
-          if (field.id === "jobs.jobCostingPct") {
-            applyJobCostingPctCoercionToDraft(prevCol, normVal, c.values);
-          }
-          if (Object.keys(prevCol).length === 0) delete next[c.clientId];
-          else next[c.clientId] = prevCol;
+      for (const c of targets) {
+        const normVal = normalizeFleetSettingValueForColumn(field, raw, undefined, {
+          isTemplate: Boolean(c.isTemplate),
+        });
+        if (!sampleNorm) sampleNorm = normVal;
+        const effRevFocus = nextMap[c.clientId]?.["customisation.revenueFocus"] ?? c.values?.["customisation.revenueFocus"];
+        const effJobPct = nextMap[c.clientId]?.["jobs.jobCostingPct"] ?? c.values?.["jobs.jobCostingPct"];
+        if (
+          getDirectCostsStageWarning(
+            field.id,
+            normVal,
+            { effectiveRevenueFocus: effRevFocus, effectiveJobCostingPct: effJobPct },
+            c.clientName
+          )
+        ) {
+          skippedCount++;
+          continue;
         }
-        return next;
-      });
+        const baseVal = c.values?.[field.id] ?? "";
+        const prevCol = nextMap[c.clientId] ? { ...nextMap[c.clientId] } : {};
+        if (String(normVal) === String(baseVal)) {
+          if (Object.prototype.hasOwnProperty.call(prevCol, field.id)) delete prevCol[field.id];
+        } else {
+          prevCol[field.id] = normVal;
+          stagedCount++;
+        }
+        if (field.id === "customisation.revenueFocus" && normVal === "Income") {
+          applyIncomeModeCoercionsToDraft(prevCol, c.values);
+        }
+        if (field.id === "jobs.jobCostingPct") {
+          applyJobCostingPctCoercionToDraft(prevCol, normVal, c.values);
+        }
+        if (Object.keys(prevCol).length === 0) delete nextMap[c.clientId];
+        else nextMap[c.clientId] = prevCol;
+      }
+
+      stagedByClientRef.current = nextMap;
+      setStagedByClient(nextMap);
 
       if (skippedCount > 0) {
         toast.warning(
@@ -498,28 +526,46 @@ export default function FleetClientSettingsMatrixView({
         if (bulkScope === "selfServe") return c.isSelfServe;
         return true;
       });
+      const nextMap = { ...(stagedByClientRef.current || {}) };
       let stagedCount = 0;
-      setStagedByClient((prev) => {
-        const next = { ...prev };
-        for (const c of targetClients) {
-          const defVal = getClientDefaultValue(c, field);
-          if (defVal === null) continue;
-          const baseVal = c.values?.[field.id] ?? "";
-          const prevClient = next[c.clientId] ? { ...next[c.clientId] } : {};
-          if (String(defVal) === String(baseVal)) {
-            delete prevClient[field.id];
-          } else {
-            prevClient[field.id] = defVal;
-            stagedCount++;
-          }
-          if (field.id === "customisation.revenueFocus" && defVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, c.values);
-          if (field.id === "jobs.jobCostingPct") applyJobCostingPctCoercionToDraft(prevClient, defVal, c.values);
-          if (Object.keys(prevClient).length === 0) delete next[c.clientId];
-          else next[c.clientId] = prevClient;
+      let skippedCount = 0;
+      for (const c of targetClients) {
+        const defVal = getClientDefaultValue(c, field);
+        if (defVal === null) continue;
+        const effRevFocus = nextMap[c.clientId]?.["customisation.revenueFocus"] ?? c.values?.["customisation.revenueFocus"];
+        const effJobPct = nextMap[c.clientId]?.["jobs.jobCostingPct"] ?? c.values?.["jobs.jobCostingPct"];
+        if (
+          getDirectCostsStageWarning(
+            field.id,
+            defVal,
+            { effectiveRevenueFocus: effRevFocus, effectiveJobCostingPct: effJobPct },
+            c.clientName
+          )
+        ) {
+          skippedCount++;
+          continue;
         }
-        return next;
-      });
-      if (stagedCount > 0) {
+        const baseVal = c.values?.[field.id] ?? "";
+        const prevClient = nextMap[c.clientId] ? { ...nextMap[c.clientId] } : {};
+        if (String(defVal) === String(baseVal)) {
+          delete prevClient[field.id];
+        } else {
+          prevClient[field.id] = defVal;
+          stagedCount++;
+        }
+        if (field.id === "customisation.revenueFocus" && defVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, c.values);
+        if (field.id === "jobs.jobCostingPct") applyJobCostingPctCoercionToDraft(prevClient, defVal, c.values);
+        if (Object.keys(prevClient).length === 0) delete nextMap[c.clientId];
+        else nextMap[c.clientId] = prevClient;
+      }
+      stagedByClientRef.current = nextMap;
+      setStagedByClient(nextMap);
+      if (skippedCount > 0) {
+        toast.warning(
+          `Staged ${stagedCount} default value(s). Skipped ${skippedCount} item(s) protected by direct costs rules.`,
+          { id: "fleet-matrix-bulk", duration: 6000 }
+        );
+      } else if (stagedCount > 0) {
         toast.success(`Staged default value for ${stagedCount} ${stagedCount === 1 ? "client" : "clients"}.`, {
           id: "fleet-matrix-bulk",
           duration: 4000,
@@ -586,7 +632,28 @@ export default function FleetClientSettingsMatrixView({
         setNewClientDefaults(nextDefaults);
         setDefaultKpiColourRules(nextKpi);
       }
-      setStagedByClient({});
+      const failedList = Array.isArray(data.failedClients) ? data.failedClients : [];
+      if (failedList.length > 0) {
+        const failedIds = new Set(failedList.map((f) => f?.clientId).filter(Boolean));
+        const failedNames = new Set(
+          failedList.map((f) => String(f?.clientName || "").trim().toLowerCase()).filter(Boolean)
+        );
+        const retained = {};
+        for (const g of stagedGroups) {
+          if (g.isTemplate) continue;
+          if (
+            failedIds.has(g.clientId) ||
+            failedNames.has(String(g.clientName || "").trim().toLowerCase())
+          ) {
+            retained[g.clientId] = Object.fromEntries(g.diffs.map((d) => [d.settingId, d.newValue]));
+          }
+        }
+        stagedByClientRef.current = retained;
+        setStagedByClient(retained);
+      } else {
+        stagedByClientRef.current = {};
+        setStagedByClient({});
+      }
       setCellTextDrafts({});
       setShowReviewModal(false);
       if ((data.updatedClients || 0) > 0) {
@@ -605,17 +672,20 @@ export default function FleetClientSettingsMatrixView({
         );
       }
       const msg = `Saved ${parts.join(" and ") || "0 changes"}.`;
-      if (Array.isArray(data.failedClients) && data.failedClients.length > 0) {
-        toast.warning(
-          `${msg} Failed: ${data.failedClients.map((f) => f.clientName).join(", ")}.`,
-          { id: "fleet-matrix-save", duration: 0 }
-        );
+      if (failedList.length > 0) {
+        const detail = failedList
+          .map((f) => `${f.clientName || f.clientId}: ${f.error || "Failed"}`)
+          .join("; ");
+        setErrorMsg(`${msg} Failed: ${detail}`);
+        toast.warning(`${msg} Failed: ${detail}`, { id: "fleet-matrix-save", duration: 0 });
       } else if (Array.isArray(data.skipped) && data.skipped.length > 0) {
+        setErrorMsg("");
         toast.warning(`${msg} Skipped ${data.skipped.length} rule-protected field(s).`, {
           id: "fleet-matrix-save",
           duration: 7000,
         });
       } else {
+        setErrorMsg("");
         toast.success(msg, { id: "fleet-matrix-save", duration: 6000 });
       }
     } catch (err) {
@@ -737,10 +807,25 @@ export default function FleetClientSettingsMatrixView({
                 const f = FLEET_SETTINGS_BY_ID[k.slice(sep + 1)];
                 if (!c || !f) return;
                 if (c.isTemplate && !isFleetTemplateEditableField(f)) return;
-                stageClientValue(c, f, raw);
                 const nv = normalizeFleetSettingValueForColumn(f, raw, c.values?.[f.id], {
                   isTemplate: Boolean(c.isTemplate),
                 });
+                const effRevFocus =
+                  flushed[c.clientId]?.["customisation.revenueFocus"] ??
+                  c.values?.["customisation.revenueFocus"];
+                const effJobPct =
+                  flushed[c.clientId]?.["jobs.jobCostingPct"] ?? c.values?.["jobs.jobCostingPct"];
+                const stageWarn = getDirectCostsStageWarning(
+                  f.id,
+                  nv,
+                  { effectiveRevenueFocus: effRevFocus, effectiveJobCostingPct: effJobPct },
+                  c.clientName
+                );
+                if (stageWarn) {
+                  toast.warning(stageWarn, { id: "fleet-matrix-guard", duration: 5000 });
+                  return;
+                }
+                stageClientValue(c, f, raw);
                 const bv = c.values?.[f.id] ?? "";
                 if (!flushed[c.clientId]) flushed[c.clientId] = {};
                 if (String(nv) === String(bv)) delete flushed[c.clientId][f.id];

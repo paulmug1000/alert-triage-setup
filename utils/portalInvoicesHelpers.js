@@ -21,6 +21,7 @@ import {
 import { parseMoney } from "../services/deepDiveHelper.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
 import {
+  isAutoPlaceholderInvoiceSlot,
   lookupCustomerPaymentStatPure,
   resolveExpectedPaymentDateMode,
   resolveInvoicePaymentDates,
@@ -1285,6 +1286,15 @@ export function assembleUnifiedPortalInvoices({
     const timing = resolveInvoicePaymentDates({
       status,
       isCreditNote,
+      isPlaceholder: Boolean(
+        isPlaceholder &&
+          isAutoPlaceholderFlag &&
+          isAutoPlaceholderInvoiceSlot({
+            invoice_ref: rawInvoiceNo,
+            status,
+            accounting_invoice_id: matchedAcct?.id || null,
+          })
+      ),
       sendDateYmd: sendDate,
       termsDueDateYmd: timingSlot?.termsDueDate || "",
       termsDays:

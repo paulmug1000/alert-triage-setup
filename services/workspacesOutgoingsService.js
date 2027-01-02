@@ -8,7 +8,7 @@ import {
   getSheetGid,
   applySheetFontFormat,
 } from "./sheetsClient.js";
-import { toSheetDateFormat, sanitizeSpreadsheetTerms, formatSafeApiError } from "../utils/helpers.js";
+import { toSheetDateFormat, sanitizeSpreadsheetTerms, formatSafeApiError, isPlaceholderExpense } from "../utils/helpers.js";
 import {
   sanitizeFormulaInput,
   formatTextForSheetUserEntered,
@@ -1178,6 +1178,12 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
           : Promise.resolve(),
       ]);
 
+      req._outgoingNoteDiff = {
+        addedBlocks: Array.isArray(req.body?.addedBlocks) ? req.body.addedBlocks : (Array.isArray(directOut.addedBlocks) ? directOut.addedBlocks : []),
+        removedBlocks: Array.isArray(req.body?.removedBlocks) ? req.body.removedBlocks : (Array.isArray(directOut.removedBlocks) ? directOut.removedBlocks : []),
+        outgoingItemUuid: directOut.outgoingItemUuid || outgoingItemUuid || null,
+        clientId: directOut.clientId || "",
+      };
       return res.status(200).json({
         success: true,
         ...(sessionUser?.isAdmin ? { cellRef: directOut.cellRef } : {}),
@@ -1188,6 +1194,7 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
     }
 
     let finalTopNote = typeof topNote === "string" ? topNote.trim() : "";
+    let prevLegacyNoteBlocks = [];
     let prevLegacyNoteAppIds = [];
     if (topNote === undefined || blocks !== undefined) {
       try {
@@ -1209,7 +1216,8 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
           }
         }
         if (blocks !== undefined && curNote) {
-          prevLegacyNoteAppIds = (parseOutgoingsNoteParts_(curNote).blocks || [])
+          prevLegacyNoteBlocks = parseOutgoingsNoteParts_(curNote).blocks || [];
+          prevLegacyNoteAppIds = prevLegacyNoteBlocks
             .map((b) => String(b?.appId || "").trim())
             .filter(Boolean);
         }
@@ -1446,6 +1454,25 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
       invalidatePmaClientCache(sheetIdClean, targetMasterId || null, ["outgoings", "views", "cash"]).catch(() => { }),
     ]);
 
+    const prevLegacyLower = new Set(prevLegacyNoteAppIds.map((id) => id.toLowerCase()));
+    const legacyAddedBlocks = blocks !== undefined
+      ? resolvedBlocks.filter((b) => {
+        const aid = String(b?.appId || b?.transactionId || "").trim();
+        return aid && !prevLegacyLower.has(aid.toLowerCase()) && !isPlaceholderExpense(aid, b?.description || "", b?.status || "");
+      })
+      : [];
+    const legacyRemovedBlocks = blocks !== undefined
+      ? prevLegacyNoteBlocks.filter((b) => {
+        const aid = String(b?.appId || b?.transactionId || "").trim();
+        return aid && !noteAssignedLower.has(aid.toLowerCase()) && !isPlaceholderExpense(aid, b?.description || "", b?.status || "");
+      })
+      : [];
+    req._outgoingNoteDiff = {
+      addedBlocks: Array.isArray(req.body?.addedBlocks) ? req.body.addedBlocks : legacyAddedBlocks,
+      removedBlocks: Array.isArray(req.body?.removedBlocks) ? req.body.removedBlocks : legacyRemovedBlocks,
+      outgoingItemUuid: outgoingItemUuid || null,
+      clientId: req.body?.clientId || "",
+    };
     return res.status(200).json({
       success: true,
       ...(sessionUser?.isAdmin ? { cellRef } : {}),

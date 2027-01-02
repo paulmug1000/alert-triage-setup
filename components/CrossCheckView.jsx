@@ -2384,7 +2384,7 @@ export default function CrossCheckView({
                                     )}
                                   </td>
                                   <td style={{ padding: "5px 6px", color: "#64748b" }}>{ai.issueDate}</td>
-                                  <td style={{ padding: "5px 6px" }}>{ai.contactName}</td>
+                                  <td style={{ padding: "5px 6px" }}>{formatClientNameDisplay(ai.contactName)}</td>
                                   <td style={{ padding: "5px 6px", color: "#64748b" }}>{ai.status}</td>
                                   <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
                                     {fmtMoney(ai.amountHome, currency)}
@@ -2454,7 +2454,7 @@ export default function CrossCheckView({
                               {amtMismatch.map((mm, idx) => (
                                 <tr key={`${mm.invoiceNumber}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
                                   <td style={{ padding: "5px 6px", fontWeight: 600 }}>{mm.invoiceNumber}</td>
-                                  <td style={{ padding: "5px 6px" }}>{mm.contactName}</td>
+                                  <td style={{ padding: "5px 6px" }}>{formatClientNameDisplay(mm.contactName)}</td>
                                   <td style={{ padding: "5px 6px", textAlign: "right" }}>{fmtMoney(mm.pulseAmount, currency)}</td>
                                   <td style={{ padding: "5px 6px", textAlign: "right" }}>{fmtMoney(mm.accountingAmount, currency)}</td>
                                   <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600 }}>{fmtMoney(mm.variance, currency)}</td>

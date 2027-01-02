@@ -67,6 +67,17 @@ export function AppGlobalsProvider({ children }) {
           localStorage.removeItem("pma_managed_client");
           return null;
         }
+        const isFullAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
+        if (sessionUser && !isFullAdmin) {
+          const assignedSet = Array.isArray(sessionUser?.assignedClients)
+            ? new Set(sessionUser.assignedClients.map((n) => String(n || "").trim().toLowerCase()))
+            : null;
+          const hasWildcard = Boolean(assignedSet?.has("*"));
+          if (!hasWildcard && !assignedSet?.has(parsed.clientName.trim().toLowerCase())) {
+            localStorage.removeItem("pma_managed_client");
+            return null;
+          }
+        }
         return parsed;
       } catch { return null; }
     }
@@ -95,15 +106,20 @@ export function AppGlobalsProvider({ children }) {
     });
   }, [user]);
 
-  // Keep managedClient UUID, directCostsMode, and Wave 10 dual direct-cost flags in sync with allClientsMap
+  // Keep managedClient UUID, name, directCostsMode, and Wave 10 dual direct-cost flags in sync with allClientsMap
   useEffect(() => {
-    if (managedClient?.clientName && allClientsMap) {
-      const targetName = managedClient.clientName.toLowerCase();
+    if ((managedClient?.clientName || managedClient?.clientId) && allClientsMap) {
+      const targetId = String(managedClient.clientId || "").trim();
+      const targetName = String(managedClient.clientName || "").toLowerCase();
       const match =
-        (Object.prototype.hasOwnProperty.call(allClientsMap, managedClient.clientName)
+        (managedClient.clientName && Object.prototype.hasOwnProperty.call(allClientsMap, managedClient.clientName)
           ? allClientsMap[managedClient.clientName]
           : null) ||
-        Object.values(allClientsMap).find((c) => c.clientName?.toLowerCase() === targetName);
+        Object.values(allClientsMap).find(
+          (c) =>
+            (targetId && String(c?.clientId || "").trim() === targetId) ||
+            (targetName && c?.clientName?.toLowerCase() === targetName)
+        );
       if (match) {
         const w10Changed =
           typeof match.wave10DirectCostsActive === "boolean" &&
@@ -119,6 +135,7 @@ export function AppGlobalsProvider({ children }) {
           match.useDirectPassthroughCosts !== managedClient.useDirectPassthroughCosts;
         if (
           match.clientId !== managedClient.clientId ||
+          (match.clientName && match.clientName !== managedClient.clientName) ||
           (match.directCostsMode && match.directCostsMode !== managedClient.directCostsMode) ||
           w10Changed ||
           dualV2Changed ||
@@ -390,6 +407,7 @@ export function AppGlobalsProvider({ children }) {
   }, []);
 
   // Keep AppGlobalsProvider user state synced with useAuth across both /pma and /pulse
+  const prevUserScopeRef = useRef(null);
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
     const onSessionStateChanged = (event) => {
@@ -397,10 +415,13 @@ export function AppGlobalsProvider({ children }) {
       const nextUser = detail.authenticated && detail.user && typeof detail.user === "object"
         ? detail.user
         : null;
-      if (!detail.authenticated || !nextUser) {
+      const nextEmail = String(nextUser?.email || "").trim().toLowerCase();
+      const prevEmail = String(prevUserScopeRef.current || "").split("::")[0];
+      if (!detail.authenticated || !nextUser || (prevEmail && nextEmail !== prevEmail)) {
         purgeClientCacheStore();
         setManagedClientState(null);
         setAllClientsMap({});
+        try { localStorage.removeItem("pma_managed_client"); } catch { }
         try { localStorage.removeItem("pulse_assignedAppIds"); } catch { }
       }
       setUser(nextUser);
@@ -409,7 +430,15 @@ export function AppGlobalsProvider({ children }) {
       const nextUser = event?.detail?.user && typeof event.detail.user === "object"
         ? event.detail.user
         : null;
+      const nextEmail = String(nextUser?.email || "").trim().toLowerCase();
+      const prevEmail = String(prevUserScopeRef.current || "").split("::")[0];
       purgeClientCacheStore();
+      if (!nextUser || (prevEmail && nextEmail !== prevEmail)) {
+        setManagedClientState(null);
+        setAllClientsMap({});
+        try { localStorage.removeItem("pma_managed_client"); } catch { }
+        try { localStorage.removeItem("pulse_assignedAppIds"); } catch { }
+      }
       setUser(nextUser);
     };
     window.addEventListener("pulse:session-state-changed", onSessionStateChanged);
@@ -421,7 +450,6 @@ export function AppGlobalsProvider({ children }) {
   }, [purgeClientCacheStore]);
 
   // Clear all cached client data whenever the authenticated user changes or logs out
-  const prevUserScopeRef = useRef(null);
   useEffect(() => {
     const nextScope = user?.email ? `${String(user.email).trim().toLowerCase()}::${String(user.role || "")}` : "";
     if (prevUserScopeRef.current !== null && prevUserScopeRef.current !== nextScope) {

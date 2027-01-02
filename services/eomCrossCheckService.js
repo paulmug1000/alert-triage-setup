@@ -23,7 +23,7 @@ import { checkPhase12Stage2SchemaStatus } from "./phase12SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
-import { formatClientNameDisplay } from "../utils/noClientNameHelpers.js";
+import { formatClientNameDisplay, isNoClientNamePlaceholder } from "../utils/noClientNameHelpers.js";
 import { normalizeDirectCostAppIdKey } from "../utils/portalDirectCostsHelpers.js";
 import { toHomeCurrencyFromStoredDbColumn } from "../utils/accountingFx.js";
 import { normalizePlCategoryKey } from "./utils/plCategoryHelpers.js";
@@ -121,6 +121,7 @@ function sanitizeForRole_(text, isSysAdmin) {
 }
 
 function cleanRevClientName_(str) {
+  if (isNoClientNamePlaceholder(str)) return "";
   return String(str || "")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "")
@@ -1193,7 +1194,7 @@ export async function evaluateEomSingleMonthCrossCheck(
         bd[mIdx].confirmedItems.forEach((it, idx) => {
           const client = String(it?.customerName || "").trim();
           const sales = round2_(toNum_(it?.revenue));
-          if (!client || Math.abs(sales) <= 0.005) return;
+          if (Math.abs(sales) <= 0.005) return;
           const job = confirmedJobs.find((j) => j.id === it.jobId || (j.customer_name === client && j.job_name === it.jobName)) || null;
           targetPulseItems.push({
             id: `pulse-${idx}`,
@@ -1221,7 +1222,6 @@ export async function evaluateEomSingleMonthCrossCheck(
   for (const job of confirmedJobs) {
     const curClient = String(job.customer_name || "").trim();
     const curJob = String(job.job_name || "").trim();
-    if (!curClient) continue;
     const jInvs = jobInvoicesByJob.get(job.id) || [];
     for (const inv of jInvs) {
       const rechAmt = round2_(toNum_(inv.of_which_recharged));

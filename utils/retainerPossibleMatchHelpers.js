@@ -392,3 +392,55 @@ export function resolveEffectiveRetainerMatchCase(alert, metadata = null) {
   }
   return "matches";
 }
+
+/**
+ * Builds canonical `possibleMatch*` alert fields (including attached job identity
+ * for display & deep-linking) from a candidate invoice match and classification.
+ *
+ * @param {Record<string, any> | null | undefined} possibleMatch
+ * @param {RetainerMatchClassification | null | undefined} classification
+ * @returns {Record<string, string>}
+ */
+export function buildPossibleRetainerMatchAlertFields(possibleMatch, classification) {
+  /** @type {Partial<RetainerMatchClassification>} */
+  const mInfo = classification || {};
+  return {
+    possibleMatchInvoiceNo: possibleMatch?.invoiceNo || "",
+    possibleMatchAmount: String(possibleMatch?.amount || ""),
+    possibleMatchSentDate: possibleMatch?.sentDate || "",
+    possibleMatchVatAmount: String(possibleMatch?.vatAmount || 0),
+    possibleMatchStatus: possibleMatch?.status || "",
+    possibleMatchConfidence: possibleMatch?.confidence || "",
+    possibleMatchConfirmedRow: possibleMatch?.attachedToRow ? String(possibleMatch.attachedToRow) : "",
+    ...(possibleMatch?.attachedParentRow ? { possibleMatchParentRow: String(possibleMatch.attachedParentRow) } : {}),
+    ...(possibleMatch?.attachedJobUuid ? { possibleMatchJobUuid: String(possibleMatch.attachedJobUuid) } : {}),
+    ...(possibleMatch?.attachedJobClient ? { possibleMatchJobClient: String(possibleMatch.attachedJobClient) } : {}),
+    ...(possibleMatch?.attachedJobName ? { possibleMatchJobName: String(possibleMatch.attachedJobName) } : {}),
+    ...(possibleMatch?.attachedJobProjectCode ? { possibleMatchJobProjectCode: String(possibleMatch.attachedJobProjectCode) } : {}),
+    ...(possibleMatch?.attachedRetainerSeriesId ? { possibleMatchRetainerSeriesId: String(possibleMatch.attachedRetainerSeriesId) } : {}),
+    possibleMatchCase: mInfo.possibleMatchCase || "",
+    ...(mInfo.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(mInfo.retainerFeeAmount) } : {}),
+    ...(mInfo.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(mInfo.adjustmentAmount) } : {}),
+    ...(mInfo.adjustmentSummary ? { possibleMatchAdjustmentSummary: mInfo.adjustmentSummary } : {}),
+  };
+}
+
+/**
+ * Formats an attached job label for a retainer invoice possible-match notice,
+ * e.g. `"Growth Society - Stellar Retainer (Jan 2027-)"`.
+ *
+ * @param {{ jobClient?: string, jobName?: string, fallbackEndClient?: string }} [params]
+ * @returns {string}
+ */
+export function formatAttachedRetainerMatchJobLabel({
+  jobClient = "",
+  jobName = "",
+  fallbackEndClient = "",
+} = {}) {
+  const name = String(jobName || "").trim();
+  if (!name) return "";
+  const client = String(jobClient || fallbackEndClient || "").trim();
+  if (!client) return name;
+  if (name.toLowerCase().startsWith(`${client.toLowerCase()} - `)) return name;
+  return `${client} - ${name}`;
+}

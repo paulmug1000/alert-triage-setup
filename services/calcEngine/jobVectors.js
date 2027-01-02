@@ -150,16 +150,25 @@ export function parseDateToExcelSerial(val) {
     const yr = y < 100 ? y + (y >= 70 ? 1900 : 2000) : y;
     return mo >= 1 && mo <= 12 && d >= 1 && d <= daysInUtcMonth(yr, mo) ? utcYmdToSerial(yr, mo, d) : null;
   };
-  let m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:[T\s].*)?$/);
+  let m = s.match(/^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/i);
+  if (m) {
+    const d = new Date(Number(m[1]));
+    return Number.isNaN(d.getTime()) ? null : utcYmdToSerial(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
+  m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:[T\s].*)?$/);
   if (m) return toSerialIfValid(Number(m[1]), Number(m[2]), Number(m[3]));
-  m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  m = s.match(/^(\d{4})[-\/](\d{1,2})$/);
+  if (m) return toSerialIfValid(Number(m[1]), Number(m[2]), 1);
+  m = s.match(/^(\d{1,2})[\/\-](\d{4})$/);
+  if (m) return toSerialIfValid(Number(m[2]), Number(m[1]), 1);
+  m = s.match(UK_DATE_TIME_RE);
   if (m) return toSerialIfValid(Number(m[3]), Number(m[2]), Number(m[1]));
-  m = s.match(/^(\d{1,2})[\s\-\/]+([A-Za-z]{3,9})[\s\-\/]+(\d{2,4})$/);
+  m = s.match(DMY_ALPHA_TIME_RE);
   if (m) {
     const mo = MONTH_INDEX_BY_ABBR.get(m[2].slice(0, 3).toLowerCase());
     return mo ? toSerialIfValid(Number(m[3]), mo, Number(m[1])) : null;
   }
-  m = s.match(/^([A-Za-z]{3,9})[\s\-\/]+(\d{2,4})$/);
+  m = s.match(/^([A-Za-z]{3,9})\.?[\s\-\/]+(\d{2,4})$/);
   if (m) {
     const mo = MONTH_INDEX_BY_ABBR.get(m[1].slice(0, 3).toLowerCase());
     return mo ? toSerialIfValid(Number(m[2]), mo, 1) : null;
@@ -185,9 +194,11 @@ export function parseDateToExcelSerial(val) {
 
 const EN_MO_RE_SRC = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?";
 const EN_WD_RE_SRC = "(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)";
-const EN_TIME_TAIL_SRC = "(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:AM|PM|Z|GMT|UTC|[+-]\\d{2}:?\\d{2}))?)?";
-const STRICT_EN_DATE_US_RE = new RegExp(`^(${EN_MO_RE_SRC})\\s+(\\d{1,2}),?\\s+(\\d{4}|\\d{2})${EN_TIME_TAIL_SRC}$`, "i");
-const STRICT_EN_DATE_RFC_RE = new RegExp(`^${EN_WD_RE_SRC},?\\s+(\\d{1,2})\\s+(${EN_MO_RE_SRC})\\s+(\\d{4})${EN_TIME_TAIL_SRC}$`, "i");
+const EN_TIME_TAIL_SRC = "(?:[T\\s]+\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:AM|PM))?(?:\\s*(?:Z|GMT|UTC)?\\s*(?:[+-]\\d{2}:?\\d{2})?)?(?:\\s*\\([^)]{1,80}\\))?)?";
+const UK_DATE_TIME_RE = new RegExp(`^(\\d{1,2})[\\/\\-](\\d{1,2})[\\/\\-](\\d{2,4})${EN_TIME_TAIL_SRC}$`, "i");
+const DMY_ALPHA_TIME_RE = new RegExp(`^(\\d{1,2})[\\s\\-\\/]+([A-Za-z]{3,9})\\.?[\\s\\-\\/]+(\\d{2,4})${EN_TIME_TAIL_SRC}$`, "i");
+const STRICT_EN_DATE_US_RE = new RegExp(`^(?:${EN_WD_RE_SRC},?\\s+)?(${EN_MO_RE_SRC})\\s+(\\d{1,2}),?\\s+(\\d{4}|\\d{2})${EN_TIME_TAIL_SRC}$`, "i");
+const STRICT_EN_DATE_RFC_RE = new RegExp(`^(?:${EN_WD_RE_SRC},?\\s+)?(\\d{1,2})\\s+(${EN_MO_RE_SRC})\\s+(\\d{4})${EN_TIME_TAIL_SRC}$`, "i");
 const STRICT_EN_DATE_WD_RE = new RegExp(`^${EN_WD_RE_SRC}\\s+(${EN_MO_RE_SRC})\\s+(\\d{1,2})\\s+(\\d{4})${EN_TIME_TAIL_SRC}$`, "i");
 
 // ============================================================================

@@ -63,9 +63,11 @@ import {
   resolveExpensePaymentDates,
 } from "../utils/expensePaymentDateEngine.js";
 import {
+  isAutoPlaceholderInvoiceSlot,
   lookupCustomerPaymentStatPure,
   resolveExpectedPaymentDateMode,
   resolveInvoicePaymentDates,
+  resolveTenantDefaultDaysToPay,
 } from "../utils/invoicePaymentDateEngine.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import {
@@ -669,16 +671,19 @@ export function extractUpcomingUnpaidInvoices({
       let payMs;
       let dtp;
       let resolvedTiming = null;
+      let resolvedTermsTiming = null;
+      let resolvedPredTiming = null;
+      const isAutoPh = isAutoPlaceholderInvoiceSlot(inv);
       if (hasTimingIntel) {
-        resolvedTiming = resolveInvoicePaymentDates({
+        const commonTimingArgs = {
           status: inv.status,
           isCreditNote: amt < 0,
+          isPlaceholder: isAutoPh,
           sendDateYmd: occSendYmd,
           termsDueDateYmd: mOffset === 0 ? invMeta.termsDueDate : "",
           termsDays: invMeta.termsDaysToPay,
           acctDueDateYmd: mOffset === 0 ? (acct?.due_date || "") : "",
           defaultDaysToPay,
-          expectedPaymentDateMode,
           customerStat: customerPaymentStats
             ? lookupCustomerPaymentStatPure(customerPaymentStats, acct?.contact_name || j.customer_name)
             : null,
@@ -691,7 +696,17 @@ export function extractUpcomingUnpaidInvoices({
           existingDaysToPay: inv.days_to_pay,
           storedPredictedDateYmd: mOffset === 0 ? invMeta.predictedPaymentDate : "",
           storedPredictedDaysToPay: invMeta.predictedDaysToPay,
+          storedPaymentDateSource: mOffset === 0 ? invMeta.paymentDateSource : "",
+        };
+        resolvedTermsTiming = resolveInvoicePaymentDates({
+          ...commonTimingArgs,
+          expectedPaymentDateMode: "terms",
         });
+        resolvedPredTiming = resolveInvoicePaymentDates({
+          ...commonTimingArgs,
+          expectedPaymentDateMode: "predicted",
+        });
+        resolvedTiming = expectedPaymentDateMode === "terms" ? resolvedTermsTiming : resolvedPredTiming;
         payMs = parseYmdUtcMs(resolvedTiming.effectivePaymentDateYmd);
         dtp = resolvedTiming.effectiveDaysToPay;
       } else {
@@ -730,7 +745,8 @@ export function extractUpcomingUnpaidInvoices({
         for (let ti = 0; ti < sortedTr.length; ti++) {
           const tr = sortedTr[ti];
           if (isSettledTranche(tr)) continue;
-          const tRawYmd = resolveEffectiveTrancheDateYmd(tr) || (useCanonicalBaselineDates ? canonicalMonthlyDateYmd : expectedDateYmd);
+          const explicitTrDateYmd = resolveEffectiveTrancheDateYmd(tr);
+          const tRawYmd = explicitTrDateYmd || (useCanonicalBaselineDates ? canonicalMonthlyDateYmd : expectedDateYmd);
           const tMonthlyYm = tRawYmd.slice(0, 7);
           let tWeeklyYmd = tRawYmd;
           if (useCanonicalBaselineDates && tMonthlyYm === startYm && tWeeklyYmd < startYmd) {
@@ -763,6 +779,13 @@ export function extractUpcomingUnpaidInvoices({
             termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : outAssumedDtp,
             termsDueDateYmd: resolvedTiming ? resolvedTiming.termsDueDateYmd : "",
             predictedPaymentDateYmd: resolvedTiming ? resolvedTiming.predictedPaymentDateYmd : "",
+            ...(!explicitTrDateYmd
+              ? {
+                  termsEffectiveDateYmd: resolvedTermsTiming?.effectivePaymentDateYmd || "",
+                  predictedEffectiveDateYmd: resolvedPredTiming?.effectivePaymentDateYmd || "",
+                  hasCustomerPrediction: Boolean(resolvedPredTiming?.hasPrediction),
+                }
+              : {}),
             paymentDateSource: tr.override_payment_date ? "override" : (resolvedTiming ? resolvedTiming.paymentDateSource : "terms"),
             hasActiveOverride: Boolean(tr.override_payment_date || resolvedTiming?.hasActiveOverride),
             hasLapsedOverride: Boolean(resolvedTiming?.hasLapsedOverride),
@@ -800,6 +823,9 @@ export function extractUpcomingUnpaidInvoices({
         termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : outAssumedDtp,
         termsDueDateYmd: resolvedTiming ? resolvedTiming.termsDueDateYmd : "",
         predictedPaymentDateYmd: resolvedTiming ? resolvedTiming.predictedPaymentDateYmd : "",
+        termsEffectiveDateYmd: resolvedTermsTiming?.effectivePaymentDateYmd || "",
+        predictedEffectiveDateYmd: resolvedPredTiming?.effectivePaymentDateYmd || "",
+        hasCustomerPrediction: Boolean(resolvedPredTiming?.hasPrediction),
         paymentDateSource: resolvedTiming ? resolvedTiming.paymentDateSource : "terms",
         hasActiveOverride: Boolean(resolvedTiming?.hasActiveOverride),
         hasLapsedOverride: Boolean(resolvedTiming?.hasLapsedOverride),
@@ -2882,6 +2908,7 @@ export function compileWeeklyCashflowModel({
         resolvedTiming = resolveInvoicePaymentDates({
           status: inv.status,
           isCreditNote: amt < 0,
+          isPlaceholder: isAutoPlaceholderInvoiceSlot(inv),
           sendDateYmd: occSendYmd,
           termsDueDateYmd: mOffset === 0 ? invMeta.termsDueDate : "",
           termsDays: invMeta.termsDaysToPay,
@@ -2900,6 +2927,7 @@ export function compileWeeklyCashflowModel({
           existingDaysToPay: inv.days_to_pay,
           storedPredictedDateYmd: mOffset === 0 ? invMeta.predictedPaymentDate : "",
           storedPredictedDaysToPay: invMeta.predictedDaysToPay,
+          storedPaymentDateSource: mOffset === 0 ? invMeta.paymentDateSource : "",
         });
         payMs = parseYmdUtcMs(resolvedTiming.effectivePaymentDateYmd);
         dtp = resolvedTiming.effectiveDaysToPay;
@@ -4328,7 +4356,7 @@ export async function buildClientWeeklyCashflow(
       })),
     },
     vatRate: Number.isFinite(Number(tki?.vat_rate)) ? Number(tki.vat_rate) : 0.2,
-    defaultDaysToPay: Number.isFinite(Number(tki?.default_days_to_pay)) ? Number(tki.default_days_to_pay) : 30,
+    defaultDaysToPay: resolveTenantDefaultDaysToPay(tki, 30),
     expectedPaymentDateMode,
     stalePushDays,
     customerPaymentStats,

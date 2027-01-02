@@ -639,10 +639,17 @@ export default function SettingsView({
             onRegisterNavGuard?.(guardFn);
           }}
           onOpenClientSetting={(cName, sec, setId) => {
-            onSelectClient?.(cName || "");
-            if (sec) onSelectSection?.(sec);
-            setLocalHighlightSettingId(setId || "");
-            setSettingsMode("client");
+            const proceed = () => {
+              onSelectClient?.(cName || "");
+              if (sec) onSelectSection?.(sec);
+              setLocalHighlightSettingId(setId || "");
+              setSettingsMode("client");
+            };
+            if (matrixNavGuardRef.current) {
+              matrixNavGuardRef.current(proceed);
+            } else {
+              proceed();
+            }
           }}
           onOpenGlobalDefaults={(profileKey) => {
             const targetProfile = profileKey === "selfServe" ? "selfServe" : "standard";

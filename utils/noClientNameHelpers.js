@@ -49,10 +49,20 @@ export function normalizeJobClientFieldsForSave(job) {
   if (!job || typeof job !== "object") return job;
   const hasClient = job.client !== undefined;
   const hasOrigClient = job.originalClient !== undefined;
-  if (!hasClient && !hasOrigClient) return job;
+  const hasVarMonths = Array.isArray(job.varSeriesMonths);
+  if (!hasClient && !hasOrigClient && !hasVarMonths) return job;
   return {
     ...job,
     ...(hasClient ? { client: normalizeEditableClientName(job.client) } : {}),
     ...(hasOrigClient ? { originalClient: normalizeEditableClientName(job.originalClient) } : {}),
+    ...(hasVarMonths
+      ? {
+          varSeriesMonths: job.varSeriesMonths.map((m) =>
+            m && typeof m === "object" && m.client !== undefined
+              ? { ...m, client: normalizeEditableClientName(m.client) }
+              : m
+          ),
+        }
+      : {}),
   };
 }

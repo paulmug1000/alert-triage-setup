@@ -360,7 +360,7 @@ async function autoPromoteCopiedPipelineCommissions_({
 
     if (codeNorm) {
       matchedSeries = confirmedSeries.find((s) => normText(s.project_code) === codeNorm) || null;
-      matchedJob = confirmedJobs.find((j) => normText(j.project_code) === codeNorm) || null;
+      matchedJob = confirmedJobs.find((j) => !j.is_child_row && normText(j.project_code) === codeNorm) || null;
     }
     if (!matchedSeries && custNorm && nameNorm) {
       matchedSeries =
@@ -369,7 +369,7 @@ async function autoPromoteCopiedPipelineCommissions_({
     }
     if (!matchedJob && custNorm && nameNorm) {
       matchedJob =
-        confirmedJobs.find((j) => normText(j.customer_name) === custNorm && normText(j.job_name) === nameNorm) || null;
+        confirmedJobs.find((j) => !j.is_child_row && normText(j.customer_name) === custNorm && normText(j.job_name) === nameNorm) || null;
     }
 
     if (!matchedJob && !matchedSeries) continue;
@@ -377,7 +377,7 @@ async function autoPromoteCopiedPipelineCommissions_({
     const nextPatch = {
       tab_type: "confirmed",
       job_id: matchedJob ? matchedJob.id : null,
-      retainer_series_id: matchedSeries ? matchedSeries.id : matchedJob?.retainer_series_id || agr.retainer_series_id,
+      retainer_series_id: matchedSeries ? matchedSeries.id : (matchedJob?.retainer_series_id || null),
     };
 
     const { error: updErr } = await supabase

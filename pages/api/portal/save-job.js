@@ -528,7 +528,7 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
-  const {
+  let {
     action: bodyAction,
     clientId: reqClientId = "",
     clientSheetId: rawClientSheetId = "",
@@ -874,8 +874,9 @@ export default async function handler(req, res) {
       }
     }
     const normalizedJob = normalizeJobClientFieldsForSave(normalizeJobMoneyFieldsForSave(job, tenantThousandsSeparator));
-    if (normalizedJob && typeof normalizedJob === "object" && req.body) {
-      req.body.job = normalizedJob;
+    if (normalizedJob && typeof normalizedJob === "object") {
+      job = normalizedJob;
+      if (req.body) req.body.job = normalizedJob;
     }
 
     const canEnterFormulasDirect = isPortalAdmin;

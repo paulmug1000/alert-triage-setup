@@ -120,6 +120,7 @@ const ruleBadgeStyle = (variant = "neutral") => {
 export default function AutomationSettingsPanel({
   automation = /** @type {any} */ ({}),
   onUpdateAutomation,
+  onSyncPersistedAutomationField = null,
   isAdmin = false,
   showCellRefs = false,
   showHeader = true,
@@ -619,7 +620,7 @@ export default function AutomationSettingsPanel({
       >
         <div style={{ flex: "1 1 280px" }}>
           <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "3px" }}>
-            Smart matching and learning
+            Smart matching and learning{renderAdminNote("automation.smartMatchingEnabled")}
           </div>
           <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>
             Automatically learns from resolved alerts and manual assignments to boost suggestions and automate confirmed matches.
@@ -682,7 +683,11 @@ export default function AutomationSettingsPanel({
           onClose={() => setLearnedDrawerOpen(false)}
           onChanged={(res) => {
             if (typeof res?.smartMatchingEnabled === "boolean") {
-              onUpdateAutomation?.((prev) => ({ ...prev, smartMatchingEnabled: res.smartMatchingEnabled }));
+              if (typeof onSyncPersistedAutomationField === "function") {
+                onSyncPersistedAutomationField("smartMatchingEnabled", res.smartMatchingEnabled);
+              } else {
+                onUpdateAutomation?.((prev) => ({ ...prev, smartMatchingEnabled: res.smartMatchingEnabled }), { persisted: true });
+              }
             }
           }}
         />
@@ -787,7 +792,7 @@ export default function AutomationSettingsPanel({
           )}
         </div>
         <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748B", marginTop: "6px", lineHeight: "1.45" }}>
-          Applies to completed jobs, overdue project milestones, completed retainer billing periods (uninvoiced fees and unreceived direct costs), and past-month contractor gaps. Default: 5 days.
+          Applies to completed jobs, overdue project milestones, expected recurring retainer invoices, completed retainer billing periods (uninvoiced fees and unreceived direct costs), and past-month contractor gaps. Default: 5 days.
         </div>
       </div>
 

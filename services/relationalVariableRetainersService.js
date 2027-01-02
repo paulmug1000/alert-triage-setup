@@ -1,6 +1,7 @@
 // Split module from services/relationalRetainersService.js — verbatim extraction (no logic changes).
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { normalizeEditableClientName } from "../utils/noClientNameHelpers.js";
 import { colLetterToNum, extractSheetIdFromUrl } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
@@ -1892,9 +1893,10 @@ export async function saveVariableRetainerSeriesDirect({
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
   return await withDeferredClientCommit(sbCtx, async () => {
   const retMod = await import("./retainers.js");
-  const newClient = String(job.client || "").trim();
+  const newClient = normalizeEditableClientName(job.client);
   const newSeriesName = String(job.jobName || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
-  if (!newClient || !newSeriesName) {
+  const allowBlank = Boolean(job.retainerSeriesId || job.jobUuid || (!normalizeEditableClientName(job.originalClient) && (job.originalJobName || job.sheetRow || job.varSeriesMonths?.some((m) => m?.jobUuid || m?.sheetRow))));
+  if ((!newClient && !allowBlank) || !newSeriesName) {
     return { handled: true, statusCode: 400, success: false, error: "Client name and job name are required." };
   }
 

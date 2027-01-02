@@ -21,6 +21,7 @@ import { canUserOverrideCrm } from "../utils/crmSyncPermissions.js";
 import { resolveMasterSheetIdForClient_, resolveFullJobRowGroup_, generateAutoPlaceholderRef_, hasNonZeroMoney_, resetInvoiceSlotFormatting_, calculateRevenueSplit, getAllClients, runAdjustAndNormalizeJobSlots_, mergeSlotBatchWrites_, ungroupTrailingEmptyProjectRows_, ungroupClearedProjectRowsIfNeeded_, applySlotNoteAndFormattingRelocations_ } from "./workspacesShared.js";
 import { isClientUnevenSplitEnabled_ } from "./workspacesJobsService.js";
 import { recordVatResolutionFeedback, recordInvoicePlacementFeedback } from "./matchingLearningFeedbackHooks.js";
+import { normalizeEditableClientName } from "../utils/noClientNameHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/workspacesJobsCreationAndLifecycleService.js must never run in browser code.");
@@ -38,8 +39,11 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
         try {
           const cName = _resolvedCjiClient || p?.clientName || "";
           const cId = _resolvedCjiClientId || p?.clientId || "";
-          if (vatYesNo) waitUntil(recordVatResolutionFeedback({ clientId: cId, clientName: cName, partyScope: "inv_contact", partyName: invoice.client, vatApplicable: vatYesNo, userEmail: getSessionUser(req)?.email || "" }));
-          waitUntil(recordInvoicePlacementFeedback({ clientId: cId, clientName: cName, invoice, targetJob: { id: p?.jobUuid || null, client: invoice.client, jobName: jobName || invoice.job || "" }, userEmail: getSessionUser(req)?.email || "" }));
+          const cleanInvClient = normalizeEditableClientName(invoice.client);
+          if (cleanInvClient) {
+            if (vatYesNo) waitUntil(recordVatResolutionFeedback({ clientId: cId, clientName: cName, partyScope: "inv_contact", partyName: cleanInvClient, vatApplicable: vatYesNo, userEmail: getSessionUser(req)?.email || "" }));
+            waitUntil(recordInvoicePlacementFeedback({ clientId: cId, clientName: cName, invoice: { ...invoice, client: cleanInvClient }, targetJob: { id: p?.jobUuid || null, client: cleanInvClient, jobName: jobName || invoice.job || "" }, userEmail: getSessionUser(req)?.email || "" }));
+          }
         } catch (_) {}
       }
       return _origJsonCji(p);

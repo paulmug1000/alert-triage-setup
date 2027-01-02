@@ -22,6 +22,7 @@
 import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
 import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
 import { auditInvoiceGapsOnRepo } from "./pureInvoiceAutomatorService.js";
+import { ensureRepoCustomerPaymentStats_ } from "./pureInvoiceAutomatorHelpers.js";
 import { auditAllOutgoingsGapsOnRepo } from "./pureExpenseAutomatorService.js";
 import {
   readNonNegIntOpt,
@@ -3683,6 +3684,7 @@ export async function runPureCrmSequenceDirect(
         await progress("Auditing invoice and expense gaps for updated jobs...");
 
         if (requiresInvGapAudit) {
+          await ensureRepoCustomerPaymentStats_(repo);
           const staleInvoicePushDays = parseStalePushDays(
             repo.tenantKeyInfo?.automation_config?.invoices?.stalePushDays,
             DEFAULT_STALE_PUSH_DAYS

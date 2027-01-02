@@ -487,7 +487,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     sectionLabel: "Automations",
     group: "Alert timing",
     label: "Days after end date / month-end before raising unbilled / unreceived alerts",
-    keywords: "post month end job end project milestone alert grace delay days unbilled unreceived",
+    keywords: "post month end job end project milestone alert grace delay days unbilled unreceived retainer invoice",
     adminOnly: true,
   },
   {

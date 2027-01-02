@@ -6,7 +6,8 @@ import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
-import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { getActiveModalEscapeCount } from "../utils/modalEscapeManager";
 import {
   useMobileVisualViewport,
   getSafeAreaOverlayPadding,
@@ -203,7 +204,7 @@ export default function TriageAnalysisView({
       return undefined;
     }
     const onKeyDown = (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || getActiveModalEscapeCount() > 0 || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target;
       const tag = String(target?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
@@ -248,6 +249,8 @@ export default function TriageAnalysisView({
     clientInfo = allClientsMap[selectedClient?.clientName] || selectedClient || {};
   }
   const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+  React.useEffect(() => { setSmartMatchingEnabled(true); }, [targetClientId]);
+  React.useEffect(() => { if (typeof alert?.smartMatchingEnabled === "boolean") setSmartMatchingEnabled(alert.smartMatchingEnabled); }, [alert?.smartMatchingEnabled]);
   React.useEffect(() => {
     if (!canManageLearnedMappings || !targetClientId) return undefined;
     const ctrl = new AbortController();
@@ -420,6 +423,7 @@ export default function TriageAnalysisView({
               });
               const resData = await r.json();
               if (regenController.signal.aborted || activeClientNameRef.current !== regenClientName) break;
+              if (resData?.success && typeof resData.smartMatchingEnabled === "boolean") setSmartMatchingEnabled(resData.smartMatchingEnabled);
               if (resData?.success && Array.isArray(resData.options)) {
                 setClientAlerts((prev) =>
                   prev.map((item) =>
@@ -745,7 +749,7 @@ export default function TriageAnalysisView({
       });
       const data = await res.json();
       if (!data.success) {
-        await acceptOption({ ...option, rememberMapping }, "add_alongside");
+        await acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, "add_alongside");
         return;
       }
 
@@ -763,10 +767,10 @@ export default function TriageAnalysisView({
         return;
       }
 
-      await acceptOption({ ...option, rememberMapping }, "add_alongside");
+      await acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, "add_alongside");
     } catch (e) {
       console.error("check_outgoings_cell failed:", e);
-      await acceptOption({ ...option, rememberMapping }, "add_alongside");
+      await acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, "add_alongside");
     } finally {
       setIsCheckingCell(false);
     }
@@ -821,7 +825,7 @@ export default function TriageAnalysisView({
             jobName: placementPrompt.jobName,
             invoiceClient: placementPrompt.invoiceClient || alert?.summary?.client || alert?.data?.accounting?.[0] || "",
             lineItems: alert?.summary?.lineItems || alert?.invoiceLineItems || [],
-            rememberMapping: Boolean(confirmObj.rememberMapping ?? rememberMapping),
+            rememberMapping: smartMatchingEnabled !== false && Boolean(confirmObj.rememberMapping ?? rememberMapping),
             updateClientName: shouldSyncClient,
             newClientName: confirmObj.newClientName || placementPrompt.invoiceClient || "",
             updateJobRevenue: Boolean(confirmObj.updateJobRevenue),
@@ -895,8 +899,8 @@ export default function TriageAnalysisView({
             createNewRow: Boolean(placementPrompt.createNewRow),
             jobClient: placementPrompt.jobClient,
             jobName: placementPrompt.jobName,
-            supplierName: alert?.summary?.supplier || alert?.data?.accounting?.[0] || "",
-            rememberMapping: Boolean(placementPrompt.rememberMapping ?? rememberMapping),
+            supplierName: alert?.summary?.supplier || "",
+            rememberMapping: smartMatchingEnabled !== false && Boolean(placementPrompt.rememberMapping ?? rememberMapping),
             ...(placementPrompt.retainerDcEval
               ? placementPrompt.retainerBudgetChoice === "update"
                 ? placementPrompt.retainerDcEval.retainerKind === "fixed"
@@ -968,7 +972,7 @@ export default function TriageAnalysisView({
             sheetRow: placementPrompt.sheetRow,
             colLetter: placementPrompt.colLetter,
             blocks: updatedBlocks,
-            rememberMapping: Boolean(placementPrompt.rememberMapping ?? rememberMapping),
+            rememberMapping: smartMatchingEnabled !== false && Boolean(placementPrompt.rememberMapping ?? rememberMapping),
           })
         });
         const data = await res.json();
@@ -2516,9 +2520,10 @@ export default function TriageAnalysisView({
                               isAdmin={isAdmin}
                               effectiveUser={effectiveUser}
                               isAccepting={isAccepting || isCheckingCell}
+                              smartMatchingEnabled={smartMatchingEnabled !== false}
                               onApplySplit={async (payloadOption) => {
                                 setActiveOptionIdx("split-0");
-                                const res = await acceptOption({ ...payloadOption, rememberMapping: Boolean(payloadOption?.rememberMapping || rememberMapping) });
+                                const res = await acceptOption({ ...payloadOption, rememberMapping: smartMatchingEnabled !== false && Boolean(payloadOption?.rememberMapping || rememberMapping) });
                                 if (res?.partialSplit && res?.message) {
                                   toast.fromMessage(res.message, {
                                     id: "triage-analysis-feedback",
@@ -2543,10 +2548,11 @@ export default function TriageAnalysisView({
                                 isAdmin={isAdmin}
                                 effectiveUser={effectiveUser}
                                 isAccepting={isAccepting || isCheckingCell}
+                                smartMatchingEnabled={smartMatchingEnabled !== false}
                                 onCollapse={() => setManualSplitExpandedByAlert((prev) => ({ ...prev, [splitAlertKey]: false }))}
                                 onApplySplit={async (payloadOption) => {
                                   setActiveOptionIdx("split-manual");
-                                  const res = await acceptOption({ ...payloadOption, rememberMapping: Boolean(payloadOption?.rememberMapping || rememberMapping) });
+                                  const res = await acceptOption({ ...payloadOption, rememberMapping: smartMatchingEnabled !== false && Boolean(payloadOption?.rememberMapping || rememberMapping) });
                                   if (res?.partialSplit && res?.message) {
                                     toast.fromMessage(res.message, {
                                       id: "triage-analysis-feedback",
@@ -3072,7 +3078,7 @@ export default function TriageAnalysisView({
                                       } else if (hasRevenueDelta) {
                                         setRevenueMatchPromptModal({ option, idx, prompt: rmp });
                                       } else {
-                                        acceptOption({ ...option, rememberMapping });
+                                        acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping });
                                       }
                                     }
                                   }}
@@ -3443,6 +3449,7 @@ export default function TriageAnalysisView({
                 const d = await res.json();
                 if (rerunSeqRef.current !== seq) return;
                 if (d.success) {
+                  if (typeof d.smartMatchingEnabled === "boolean") setSmartMatchingEnabled(d.smartMatchingEnabled);
                   const pir = d.previousIgnoreReason;
                   setPreviousIgnoreReason(pir && typeof pir === "object" ? pir : pir ? { ignoreReason: pir, changeReason: null } : null);
                   setClaudeAnalysis(JSON.stringify(d.options || [], null, 2));
@@ -3794,7 +3801,7 @@ export default function TriageAnalysisView({
                     className="triage-btn"
                     onClick={() => {
                       setOutgoingsOptionPrompt(null);
-                      acceptOption({ ...option, rememberMapping }, "add_alongside");
+                      acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, "add_alongside");
                     }}
                     style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1d4ed8" }}
                   >
@@ -3806,7 +3813,7 @@ export default function TriageAnalysisView({
                       className="triage-btn"
                       onClick={() => {
                         setOutgoingsOptionPrompt(null);
-                        acceptOption({ ...option, rememberMapping }, "use_up");
+                        acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, "use_up");
                       }}
                       style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#166534" }}
                     >
@@ -3818,7 +3825,7 @@ export default function TriageAnalysisView({
                     className="triage-btn"
                     onClick={() => {
                       setOutgoingsOptionPrompt(null);
-                      acceptOption({ ...option, rememberMapping }, "replace");
+                      acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, "replace");
                     }}
                     style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
@@ -3917,7 +3924,7 @@ export default function TriageAnalysisView({
                     disabled={isAccepting}
                     onClick={() => {
                       setRevenueMatchPromptModal(null);
-                      acceptOption({ ...option, rememberMapping }, null, { keepJobRevenue: true, updateJobRevenue: false });
+                      acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, null, { keepJobRevenue: true, updateJobRevenue: false });
                     }}
                     style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155" }}
                   >
@@ -3929,7 +3936,7 @@ export default function TriageAnalysisView({
                     disabled={isAccepting}
                     onClick={() => {
                       setRevenueMatchPromptModal(null);
-                      acceptOption({ ...option, rememberMapping }, null, { updateJobRevenue: true, keepJobRevenue: false });
+                      acceptOption({ ...option, rememberMapping: smartMatchingEnabled !== false && rememberMapping }, null, { updateJobRevenue: true, keepJobRevenue: false });
                     }}
                     style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >

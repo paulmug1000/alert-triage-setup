@@ -362,7 +362,7 @@ test("Cat264.4: checkRetainerInvoicesFromEntities_ keeps lastInvoiceDate < expec
 
   const alerts = await checkRetainerInvoicesFromEntities_("Incredibble", {
     relationalBundle: bundle,
-    now: new Date(2026, 11, 30, 12, 0, 0),
+    now: new Date(2027, 0, 3, 12, 0, 0),
   });
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0].expectedByDate, "28-Dec-26");

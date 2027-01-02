@@ -1085,6 +1085,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         getClientInfoForAlert={getClientInfoForAlert}
                                         freqLabel={freqLabel}
                                         onViewInvoiceDetails={openInvoiceDetailsFromAlert}
+                                        onViewAttachedJob={handleViewJobOrExpense}
                                         setRetainerMoveInvoice={setRetainerMoveInvoice}
                                         setRetainerAlertResolution={setRetainerAlertResolution}
                                         setRetainerSplitInvoice={setRetainerSplitInvoice}

@@ -18,7 +18,7 @@ import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesSe
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
-import { recordOutgoingsContractorBillFeedback } from "../../../services/matchingLearningFeedbackHooks.js";
+import { recordManualTriageSlotFeedback } from "../../../services/matchingLearningFeedbackHooks.js";
 
 function colLetterToIdx0_(letters) {
   const clean = String(letters || "").trim().toUpperCase();
@@ -362,7 +362,6 @@ export default async function handler(req, res) {
         });
         if (addedBlocks.length > 0 || removedBlocks.length > 0) {
           try {
-            const { recordManualTriageSlotFeedback } = await import("../../../services/matchingLearningFeedbackHooks.js");
             waitUntil(recordManualTriageSlotFeedback({
               action: "update_outgoing_note",
               body: {

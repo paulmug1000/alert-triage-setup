@@ -25,6 +25,7 @@ import {
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
 import { invalidateClientSettingsCaches_ } from "../../../services/clientSettingsService.js";
+import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
 import {
   listClientMatchingAffinities,
@@ -216,8 +217,8 @@ export default async function handler(req, res) {
       await invalidateClientSettingsCaches_({
         clientName,
         clientId,
-        masterSheetId: reqMasterSheetId,
-        clientSheetId: reqClientSheetId,
+        masterSheetId: auth.masterSheetId || reqMasterSheetId,
+        clientSheetId: auth.clientSheetId || reqClientSheetId,
       }).catch(() => {});
       await logPmaActivity(null, {
         clientName,
@@ -237,6 +238,7 @@ export default async function handler(req, res) {
         body.rule || body,
         { userEmail: sessionUser.email || "" }
       );
+      await invalidatePmaClientCache(auth.clientSheetId || clientId, auth.masterSheetId || null, ["invoices", "outgoings", "jobs"]).catch(() => {});
       return res.status(200).json({
         success: true,
         affinity: scrubRowForRole_(row, isSysAdmin),
@@ -255,6 +257,7 @@ export default async function handler(req, res) {
           userEmail: sessionUser.email || "",
         }
       );
+      await invalidatePmaClientCache(auth.clientSheetId || clientId, auth.masterSheetId || null, ["invoices", "outgoings", "jobs"]).catch(() => {});
       return res.status(200).json({
         success: true,
         affinity: scrubRowForRole_(row, isSysAdmin),
@@ -264,6 +267,7 @@ export default async function handler(req, res) {
     if (action === "delete_affinity") {
       const id = String(body.id || "").trim();
       const out = await deleteMatchingAffinity(supabase, { clientId }, id);
+      await invalidatePmaClientCache(auth.clientSheetId || clientId, auth.masterSheetId || null, ["invoices", "outgoings", "jobs"]).catch(() => {});
       return res.status(200).json({ success: true, ...out });
     }
 
@@ -275,6 +279,9 @@ export default async function handler(req, res) {
         dryRun,
         userEmail: sessionUser.email || "pma:seed",
       });
+      if (!dryRun) {
+        await invalidatePmaClientCache(auth.clientSheetId || clientId, auth.masterSheetId || null, ["invoices", "outgoings", "jobs"]).catch(() => {});
+      }
       return res.status(200).json({
         success: true,
         applied: result.applied,

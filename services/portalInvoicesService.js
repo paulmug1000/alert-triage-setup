@@ -35,7 +35,10 @@ import {
   isJobCostingStyle,
   parseStalePushDays,
 } from "../utils/helpers.js";
-import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
+import {
+  resolveExpectedPaymentDateMode,
+  resolveTenantDefaultDaysToPay,
+} from "../utils/invoicePaymentDateEngine.js";
 import {
   assembleUnifiedPortalInvoices,
   computeCurrentFyBounds,
@@ -274,9 +277,7 @@ export async function buildPortalInvoicesPayload({
   const fyBounds = computeCurrentFyBounds(tki?.fy_start_date || tki?.sheet_fy_start_date || "", todayYmd);
 
   const expectedPaymentDateMode = resolveExpectedPaymentDateMode(tki);
-  const defaultDaysToPay = Number.isFinite(Number(tki?.default_days_to_pay))
-    ? Number(tki.default_days_to_pay)
-    : 30;
+  const defaultDaysToPay = resolveTenantDefaultDaysToPay(tki, 30);
   const stalePushDays = parseStalePushDays(
     tki?.automation_config?.invoices?.stalePushDays,
     DEFAULT_STALE_PUSH_DAYS

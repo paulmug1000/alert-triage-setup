@@ -14,7 +14,10 @@ import {
 } from "../../../services/customerPaymentStatsService.js";
 import { loadTenantKeyInfo, upsertTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { reconcileClientUnpaidInvoiceEffectiveDates } from "../../../services/invoicePaymentDateService.js";
-import { resolveExpectedPaymentDateMode } from "../../../utils/invoicePaymentDateEngine.js";
+import {
+  resolveExpectedPaymentDateMode,
+  resolveTenantDefaultDaysToPay,
+} from "../../../utils/invoicePaymentDateEngine.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
@@ -100,7 +103,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         success: true,
         statsByCustomer: statsByCustomer || {},
-        defaultDaysToPay: Number.isFinite(Number(tki?.default_days_to_pay)) ? Number(tki.default_days_to_pay) : 30,
+        defaultDaysToPay: resolveTenantDefaultDaysToPay(tki, 30),
         expectedPaymentDateMode: mode,
         useHistoricalCustomerDaysOnPlaceholders: mode === "predicted",
       });

@@ -30,6 +30,7 @@ import {
   normalizeInvoiceLineStem,
   normalizeLearningPartyKey,
   normalizeSimpleKey,
+  normalizeSupplierContextRuleKey,
 } from "../utils/matchingLearningEngine.js";
 import { scoreClientMatch_ } from "./nativeInvoiceAutomatorService.js";
 import { isFuzzyMatch_ } from "./nativeExpenseAutomatorService.js";
@@ -480,7 +481,8 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
   if (!sourceDisplay) throw httpError_("Source name is required.", 400);
 
   let sourceKey = normalizeLearningPartyKey(sourceDisplay);
-  let contextKey = contextDisplay ? `phrase:${normalizeSimpleKey(contextDisplay, 80)}` : "";
+  if (!sourceKey) throw httpError_("Please enter a valid source name.", 400);
+  let contextKey = "";
   let targetKind = String(payload?.target_kind || payload?.targetKind || "").trim();
   let targetKey = "";
   let targetClientName = cleanText_(payload?.target_client_name || payload?.targetClientName || "", 160);
@@ -502,12 +504,20 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
 
   if (affinityKind === AFFINITY_KINDS.INVOICE_CONTACT_TO_CLIENT) {
     targetKind = TARGET_KINDS.PULSE_CLIENT;
-    targetKey = normalizeLearningPartyKey(targetDisplay);
+    const targetNorm = normalizeLearningPartyKey(targetDisplay);
+    if (!targetNorm) throw httpError_("Please enter a valid client name.", 400);
+    targetKey = targetNorm;
     targetClientName = targetDisplay;
     contextKey = "";
   } else if (affinityKind === AFFINITY_KINDS.SUPPLIER_TO_CONTRACTOR) {
     targetKind = TARGET_KINDS.OUTGOING_CONTRACTOR;
-    targetKey = targetOutgoingItemId ? `contractor:${targetOutgoingItemId}` : `contractor_name:${normalizeLearningPartyKey(targetDisplay)}`;
+    if (targetOutgoingItemId) {
+      targetKey = `contractor:${targetOutgoingItemId}`;
+    } else {
+      const contractorNorm = normalizeLearningPartyKey(targetDisplay);
+      if (!contractorNorm) throw httpError_("Please enter a valid contractor name.", 400);
+      targetKey = `contractor_name:${contractorNorm}`;
+    }
     contextKey = "";
   } else if (affinityKind === AFFINITY_KINDS.SUPPLIER_TO_DESTINATION) {
     targetKind = TARGET_KINDS.EXPENSE_DESTINATION;
@@ -526,8 +536,20 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
             ? TARGET_KINDS.PULSE_CLIENT_JOB
             : TARGET_KINDS.PULSE_CLIENT_JOB;
     }
+    if (affinityKind === AFFINITY_KINDS.SUPPLIER_PHRASE_TO_TARGET) {
+      contextKey = normalizeSupplierContextRuleKey(contextDisplay);
+      if (!contextKey) throw httpError_("Please enter a distinguishing supplier phrase or project code.", 400);
+    } else {
+      contextKey = "";
+    }
     if (targetKind === TARGET_KINDS.OUTGOING_CONTRACTOR) {
-      targetKey = targetOutgoingItemId ? `contractor:${targetOutgoingItemId}` : `contractor_name:${normalizeLearningPartyKey(targetDisplay)}`;
+      if (targetOutgoingItemId) {
+        targetKey = `contractor:${targetOutgoingItemId}`;
+      } else {
+        const contractorNorm = normalizeLearningPartyKey(targetDisplay);
+        if (!contractorNorm) throw httpError_("Please enter a valid contractor name.", 400);
+        targetKey = `contractor_name:${contractorNorm}`;
+      }
     } else if (targetKind === TARGET_KINDS.RETAINER_SERIES && targetRetainerSeriesId) {
       targetKey = `retainer_series:${targetRetainerSeriesId}`;
     } else if (targetKind === TARGET_KINDS.PULSE_CLIENT_JOB && targetJobId) {
@@ -538,6 +560,8 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
       const effSeries = targetSeriesName || (parts.length >= 2 ? parts.slice(1).join(" | ") : targetDisplay);
       const cNorm = normalizeLearningPartyKey(effClient);
       const sNorm = normalizeSimpleKey(effSeries, 80);
+      if (effClient && !cNorm) throw httpError_("Please enter a valid client name.", 400);
+      if (!sNorm) throw httpError_("Please enter a valid job or series name.", 400);
       if (targetKind === TARGET_KINDS.VAR_RETAINER_SERIES) targetKey = `var_series:${cNorm}||${sNorm}`;
       else if (targetKind === TARGET_KINDS.RETAINER_SERIES) targetKey = `retainer_name:${cNorm}||${sNorm}`;
       else targetKey = `job_name:${cNorm}||${sNorm}`;
@@ -545,7 +569,6 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
       targetSeriesName = effSeries;
       targetDisplay = effClient && effSeries ? `${effClient} | ${effSeries}` : effSeries;
     }
-    if (affinityKind === AFFINITY_KINDS.SUPPLIER_TO_JOB_TARGET) contextKey = "";
   } else if (affinityKind === AFFINITY_KINDS.INVOICE_LINE_TO_TARGET) {
     contextKey = normalizeInvoiceLineStem(contextDisplay);
     if (!contextKey) throw httpError_("Line description phrase is required for line-item mappings.", 400);
@@ -557,19 +580,23 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
       targetKey = `job:${targetJobId}`;
     } else if (targetRetainerSeriesId) {
       targetKey = `retainer_series:${targetRetainerSeriesId}`;
-    } else if (targetKind === TARGET_KINDS.VAR_RETAINER_SERIES) {
-      targetKey = `var_series:${normalizeLearningPartyKey(effClient)}||${normalizeSimpleKey(effSeries, 80)}`;
-    } else if (targetKind === TARGET_KINDS.RETAINER_SERIES) {
-      targetKey = `retainer_name:${normalizeLearningPartyKey(effClient)}||${normalizeSimpleKey(effSeries, 80)}`;
     } else {
-      targetKey = `job_name:${normalizeLearningPartyKey(effClient)}||${normalizeSimpleKey(effSeries, 80)}`;
+      const cNorm = normalizeLearningPartyKey(effClient);
+      const sNorm = normalizeSimpleKey(effSeries, 80);
+      if (effClient && !cNorm) throw httpError_("Please enter a valid client name.", 400);
+      if (!sNorm) throw httpError_("Please enter a valid job or series name.", 400);
+      if (targetKind === TARGET_KINDS.VAR_RETAINER_SERIES) targetKey = `var_series:${cNorm}||${sNorm}`;
+      else if (targetKind === TARGET_KINDS.RETAINER_SERIES) targetKey = `retainer_name:${cNorm}||${sNorm}`;
+      else targetKey = `job_name:${cNorm}||${sNorm}`;
     }
     targetClientName = effClient;
     targetSeriesName = effSeries;
     targetDisplay = effClient && effSeries ? `${effClient} | ${effSeries}` : effSeries;
   } else if (affinityKind === AFFINITY_KINDS.PARTY_VAT_DEFAULT) {
     const scope = String(payload?.party_scope || payload?.partyScope || "exp_supplier").trim() === "inv_contact" ? "inv_contact" : "exp_supplier";
-    sourceKey = `${scope}:${normalizeLearningPartyKey(sourceDisplay)}`;
+    const partyNorm = normalizeLearningPartyKey(sourceDisplay);
+    if (!partyNorm) throw httpError_("Please enter a valid supplier or contact name.", 400);
+    sourceKey = `${scope}:${partyNorm}`;
     targetKind = TARGET_KINDS.VAT_APPLICABLE;
     const vatLower = String(targetDisplay).trim().toLowerCase();
     if (vatLower !== "yes" && vatLower !== "no") {
@@ -581,8 +608,16 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
   } else if (affinityKind === AFFINITY_KINDS.RECURRING_ALERT_IGNORE) {
     const ignoreScope = String(payload?.ignore_scope || payload?.ignoreScope || "crm_pipe").trim();
     const prefix = ignoreScope === "crm_conf" ? "crm_conf" : ignoreScope === "inv_draft_contact" ? "inv_draft_contact" : "crm_pipe";
-    sourceKey = `${prefix}:${normalizeLearningPartyKey(sourceDisplay)}`;
-    contextKey = contextDisplay && prefix !== "inv_draft_contact" ? `job:${normalizeSimpleKey(contextDisplay, 80)}` : "";
+    const partyNorm = normalizeLearningPartyKey(sourceDisplay);
+    if (!partyNorm) throw httpError_("Please enter a valid client or contact name.", 400);
+    sourceKey = `${prefix}:${partyNorm}`;
+    if (contextDisplay && prefix !== "inv_draft_contact") {
+      const jobContextNorm = normalizeSimpleKey(contextDisplay, 80);
+      if (!jobContextNorm) throw httpError_("Please enter a valid job name.", 400);
+      contextKey = `job:${jobContextNorm}`;
+    } else {
+      contextKey = "";
+    }
     targetKind = TARGET_KINDS.IGNORE_POLICY;
     targetKey = "auto_ignore";
     metadataPatch = { ignoreReason: cleanText_(targetDisplay, 200) };

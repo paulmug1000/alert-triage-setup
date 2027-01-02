@@ -860,7 +860,7 @@ export default function CashflowBreakdownView({
       (invoicesSentData?.confirmed || []).forEach((inv) => {
         rows.push([
           DeepDiveEngine.formatShortDate(inv.sendDate),
-          inv.client,
+          formatClientNameDisplay(inv.client),
           inv.jobName,
           inv.type,
           inv.ref,
@@ -876,7 +876,7 @@ export default function CashflowBreakdownView({
       (invoicesSentData?.pipeline || []).forEach((inv) => {
         rows.push([
           DeepDiveEngine.formatShortDate(inv.sendDate),
-          inv.client,
+          formatClientNameDisplay(inv.client),
           inv.jobName,
           inv.type,
           inv.ref,
@@ -938,7 +938,7 @@ export default function CashflowBreakdownView({
           rows.push([
             DeepDiveEngine.formatShortDate(item.payDate),
             item.vendor || item.name || "",
-            item.client || "",
+            formatClientNameDisplay(item.client),
             item.name || "",
             item.type,
             item.billDesc || "",
@@ -955,7 +955,7 @@ export default function CashflowBreakdownView({
         listData.forEach((item) => {
           rows.push([
             DeepDiveEngine.formatShortDate(item.payDate),
-            item.client,
+            formatClientNameDisplay(item.client),
             item.name,
             item.type,
             item.desc,
@@ -1993,12 +1993,12 @@ export default function CashflowBreakdownView({
               </div>
             ) : (
               listData.map((item, idx) => {
-                const primaryName = activeCategory === "cashDirCosts" ? (item.vendor || item.name || "") : (item.client || "");
+                const primaryName = activeCategory === "cashDirCosts" ? (item.vendor || item.name || "") : formatClientNameDisplay(item.client);
                 const jobDisplay = activeCategory === "cashDirCosts"
                   ? (item.jobLabel || (item.client ? `${item.client} – ${item.name || ""}` : (item.name || "")))
                   : (item.name || "");
                 const detailDesc = activeCategory === "cashDirCosts" ? item.billDesc : item.desc;
-                const slowStat = activeCategory !== "cashDirCosts" ? matchCustomerPaymentStat(statsByCustomer, item.client) : null;
+                const slowStat = activeCategory !== "cashDirCosts" ? matchCustomerPaymentStat(statsByCustomer, normalizeEditableClientName(item.client)) : null;
                 const isSlow = Boolean(
                   slowStat &&
                   slowStat.sampleCount >= 2 &&

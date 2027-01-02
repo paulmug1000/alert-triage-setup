@@ -394,6 +394,7 @@ export async function analyzeExpenseDiscrepancyBranch({
             options,
             alertId: alert.rowNumber,
             previousIgnoreReason,
+            smartMatchingEnabled: Boolean(learnedBundle?.enabled),
             ...(expAccountingTool1 ? { accountingTool: expAccountingTool1 } : {}),
             ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
           });
@@ -607,6 +608,7 @@ export async function analyzeExpenseDiscrepancyBranch({
               options,
               alertId: alert.rowNumber,
               previousIgnoreReason,
+              smartMatchingEnabled: Boolean(learnedBundle?.enabled),
               ...(expAccountingTool2 ? { accountingTool: expAccountingTool2 } : {}),
               ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
             });
@@ -661,6 +663,7 @@ export async function analyzeExpenseDiscrepancyBranch({
             options,
             alertId: alert.rowNumber,
             previousIgnoreReason,
+            smartMatchingEnabled: Boolean(learnedBundle?.enabled),
             ...(expAccountingTool3 ? { accountingTool: expAccountingTool3 } : {}),
             ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
           });
@@ -713,6 +716,7 @@ export async function analyzeExpenseDiscrepancyBranch({
           options,
           alertId: alert.rowNumber,
           previousIgnoreReason,
+          smartMatchingEnabled: Boolean(learnedBundle?.enabled),
           ...(expAccountingTool4 ? { accountingTool: expAccountingTool4 } : {}),
           ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
         });
@@ -870,6 +874,7 @@ export async function analyzeExpenseDiscrepancyBranch({
         { d: 89, a: 90, dt: 92, s: 94, id: 95 },
       ];
 
+      const jobsBundleForExp = await relLoader.getJobsBundle().catch(() => null);
       const candidateJobs = [];
       let ci = 1;
       while (ci < activeConfirmedData.length) {
@@ -949,8 +954,12 @@ export async function analyzeExpenseDiscrepancyBranch({
               // Universal gate: exclude jobs whose direct costs are already fully received
               if (remainingBudget <= 0.01) continue;
 
+              const parentRelJob = jobsBundleForExp?.relLookup?.jobsByTabAndRow?.get(`confirmed:${parentIdx + 1}`) || null;
               candidateJobs.push({
                 parentRow: parentIdx + 1, parentClient, parentJob,
+                jobUuid: parentRelJob?.id || null,
+                retainerSeriesId: parentRelJob?.retainer_series_id || null,
+                unevenSplit: String(row[30] || '').trim(),
                 projectCode: row[2] || '',
                 revenue: row[32] !== undefined ? row[32] : '',
                 projType, isRetainer: true,
@@ -988,8 +997,12 @@ export async function analyzeExpenseDiscrepancyBranch({
             const remainingBudget = budget - totalAllocated;
             // Universal gate: exclude jobs whose direct costs are already fully received
             if (remainingBudget > 0.01) {
+              const parentRelJob = jobsBundleForExp?.relLookup?.jobsByTabAndRow?.get(`confirmed:${parentIdx + 1}`) || null;
               candidateJobs.push({
                 parentRow: parentIdx + 1, parentClient, parentJob,
+                jobUuid: parentRelJob?.id || null,
+                retainerSeriesId: parentRelJob?.retainer_series_id || null,
+                unevenSplit: String(row[30] || '').trim(),
                 projectCode: row[2] || '',
                 revenue: row[32] !== undefined ? row[32] : '',
                 projType, isRetainer: false,
@@ -1100,7 +1113,7 @@ export async function analyzeExpenseDiscrepancyBranch({
           await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: resolvedExpAlertType, clientName: alert.clientName || "", alertSummary: expSummary1, cachedOptionsJSON: JSON.stringify([tier1ExpOption]), status: "cached" });
         }
         await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, [tier1ExpOption]);
-        return res.status(200).json({ success: true, options: [tier1ExpOption], alertId: alert.rowNumber, previousIgnoreReason });
+        return res.status(200).json({ success: true, options: [tier1ExpOption], alertId: alert.rowNumber, previousIgnoreReason, smartMatchingEnabled: Boolean(learnedBundle?.enabled) });
       }
 
       // ── TIER 2: System-generated options (ambiguous or no exact match) ──────
@@ -1161,7 +1174,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const aiExpSummary = alert.summary?.summary || `Expense ${expRef2} £${expAmount2}`;
         if (memoryRow) { await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, { ...memoryRow, cachedOptionsJSON: JSON.stringify(aiExpOptions) }); }
         else { await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: "expense", clientName: alert.clientName || "", alertSummary: aiExpSummary, cachedOptionsJSON: JSON.stringify(aiExpOptions), status: "cached" }); }
-        return res.status(200).json({ success: true, options: aiExpOptions, alertId: alert.rowNumber, previousIgnoreReason });
+        return res.status(200).json({ success: true, options: aiExpOptions, alertId: alert.rowNumber, previousIgnoreReason, smartMatchingEnabled: Boolean(learnedBundle?.enabled) });
       }
       // Noise-word stripping for fuzzy matching
       const EXP_NOISE = new Set(["ltd", "limited", "plc", "inc", "llc", "llp", "the", "and", "&",
@@ -1172,7 +1185,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         .split(" ").filter(w => w.length > 1 && !EXP_NOISE.has(w));
 
       const expDescWords = normExpWords(expenseDescription || expenseRef);
-      const { learnedBillObj, effectiveExpVatDefault, learnedExpDest } = resolveExpenseLearnedSignals_(learnedBundle, alert, expenseDescription, expenseRef, vatYesNo);
+      const { learnedBillObj, effectiveExpVatDefault, learnedVatApplicable, learnedExpDest } = resolveExpenseLearnedSignals_(learnedBundle, alert, expenseDescription, expenseRef, vatYesNo);
 
       // Build job matches first (prioritised), then vendor matches, new vendor, fallback
       const jobSysOptions = [];
@@ -1524,7 +1537,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             status: alert.summary?.status || "",
             recDate: expenseDate,
             payDate: "",
-            vatCharged: vatYesNo,
+            vatCharged: vatAmountRaw > 0 ? vatYesNo : (learnedVatApplicable || vatYesNo),
           },
           recommendedActions: [
             `Create new Outgoings vendor "${guessedVendorName}"`,
@@ -1544,6 +1557,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       const existingVendorOpts = filteredVendorSysOptions.filter((o) => !o?.isNewVendor);
       const newVendorOpts = filteredVendorSysOptions.filter((o) => Boolean(o?.isNewVendor));
       const preferOutgoings =
+        expCategoryType !== "passthrough" &&
         learnedExpDest?.preferredDestination === "outgoings_contractor" &&
         (learnedExpDest.tier === "high" || learnedExpDest.tier === "confirmed");
       const sysOptions = (preferOutgoings
@@ -1645,7 +1659,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         options,
         alertId: alert.rowNumber,
         pipelineChecked: expPipelineChecked,
-        previousIgnoreReason
+        previousIgnoreReason,
+        smartMatchingEnabled: Boolean(learnedBundle?.enabled),
       });
     }
 }
@@ -1654,7 +1669,7 @@ export async function analyzeCrmDiscrepancyBranch({
   alert,
   automationCommanderSheetId,
   fingerprintHash,
-  learnedBundle: _learnedBundle = null,
+  learnedBundle = null,
   learnedIgnoreHint = null,
   memoryRow,
   previousIgnoreReason,
@@ -2309,7 +2324,7 @@ export async function analyzeCrmDiscrepancyBranch({
           });
         }
 
-        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}) });
+        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, smartMatchingEnabled: Boolean(learnedBundle?.enabled), ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}) });
       }
 
       // ── Field mismatch handler (no Claude needed) ──────────────────────
@@ -2578,7 +2593,7 @@ export async function analyzeCrmDiscrepancyBranch({
           });
         }
 
-        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}) });
+        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, smartMatchingEnabled: Boolean(learnedBundle?.enabled), ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}) });
       }
 
       // ── System-generated options for CRM dashboard not_found ──────────────
@@ -2631,7 +2646,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         const aiCrmSummary = `CRM ${alert.alertType || ""} ${crmSrcAI[0] || ""} ${crmSrcAI[1] || ""}`.trim();
         if (memoryRow) { await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, { ...memoryRow, cachedOptionsJSON: JSON.stringify(aiCrmOptions) }); }
         else { await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: alert.alertType || "crm", clientName: alert.clientName || "", alertSummary: aiCrmSummary, cachedOptionsJSON: JSON.stringify(aiCrmOptions), status: "cached" }); }
-        return res.status(200).json({ success: true, options: aiCrmOptions, alertId: alert.rowNumber, previousIgnoreReason });
+        return res.status(200).json({ success: true, options: aiCrmOptions, alertId: alert.rowNumber, previousIgnoreReason, smartMatchingEnabled: Boolean(learnedBundle?.enabled) });
       }
       // A job exists in CRM but is absent from Pipeline/Confirmed.
       // Options: Ignore, or Create new job in the sheet.
@@ -2769,6 +2784,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         options: dashOptions,
         alertId: alert.rowNumber,
         previousIgnoreReason,
+        smartMatchingEnabled: Boolean(learnedBundle?.enabled),
         ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}),
       });
     }

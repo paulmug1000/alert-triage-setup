@@ -3,6 +3,7 @@ import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.j
 import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
+import { normalizeEditableClientName } from "../utils/noClientNameHelpers.js";
 import {
   applyMovedInvoiceSlotMetadataDirect,
   checkInvoiceLineAllocationsSchemaStatus,
@@ -805,7 +806,7 @@ export async function moveInvoiceToJobDirect({
       entityTable: "pulse_job_invoices",
       rowNum: sourceRowNum,
       slotNum: sourceSlotNum,
-      jobClient: sourceJobClient,
+      jobClient: normalizeEditableClientName(sourceJobClient),
       jobName: sourceJobName,
       allowFallbackByNames: true,
     }),
@@ -818,7 +819,7 @@ export async function moveInvoiceToJobDirect({
       entityTable: "pulse_job_invoices",
       rowNum: targetRowNum,
       slotNum: targetSlotNum,
-      jobClient: targetJobClient,
+      jobClient: normalizeEditableClientName(targetJobClient),
       jobName: targetJobName,
       allowFallbackByNames: true,
     }),
@@ -1242,7 +1243,7 @@ export async function moveExpenseToJobDirect({
       entityTable: "pulse_job_expenses",
       rowNum: sourceRowNum,
       slotNum: sourceSlotNum,
-      jobClient: sourceJobClient,
+      jobClient: normalizeEditableClientName(sourceJobClient),
       jobName: sourceJobName,
       allowFallbackByNames: true,
     }),
@@ -1255,7 +1256,7 @@ export async function moveExpenseToJobDirect({
       entityTable: "pulse_job_expenses",
       rowNum: targetRowNum,
       slotNum: targetSlotNum,
-      jobClient: targetJobClient,
+      jobClient: normalizeEditableClientName(targetJobClient),
       jobName: targetJobName,
       allowFallbackByNames: true,
     }),
@@ -1717,7 +1718,7 @@ export async function createJobFromInvoiceDirect({
   const effRow = bridgeOff ? 2 : newRow;
   const r0 = effRow - 1;
 
-  const cleanCust = sanitizeFormulaInput(String(invoice.client || "").trim());
+  const cleanCust = sanitizeFormulaInput(normalizeEditableClientName(invoice.client));
   const cleanJob = sanitizeFormulaInput(String(jobName || invoice.job || "").trim());
   const cleanCode = sanitizeFormulaInput(String(projectCode || "").trim());
   const cleanVat = sanitizeFormulaInput(vatYesNo || (invoice.vatAmount > 0 ? "Yes" : "No"));
@@ -2139,7 +2140,7 @@ export async function markPipelineAlreadyConfirmedDirect({
       if (Object.keys(lockedFieldValues).length > 0) {
         await recordCrmFieldOverrides({
           clientId: sbCtx.clientId,
-          clientName: sbCtx.clientName,
+      clientName: sbCtx.clientName,
           job: reconcRes.job || job,
           tabName: "Pipeline",
           fieldValues: lockedFieldValues,
@@ -2347,7 +2348,7 @@ function matchCatalogTargetJobDirect_(jobsList, targetJob) {
     return ["", "-", "n/a", "none", "—"].includes(k) ? "" : k;
   };
   const targetCode = cleanCode(targetJob.projectCode);
-  const targetClient = norm(targetJob.client);
+  const targetClient = norm(normalizeEditableClientName(targetJob.client));
   const targetName = norm(targetJob.jobName);
   const reqRowNum = parseInt(targetJob.rowNum || targetJob.rowNumber, 10);
   const matchesRow = (j) => {
@@ -2362,7 +2363,7 @@ function matchCatalogTargetJobDirect_(jobsList, targetJob) {
   }
   if (targetClient && targetName) {
     const matches = jobsList.filter(
-      (j) => norm(j.customer_name) === targetClient && norm(j.job_name) === targetName
+      (j) => norm(normalizeEditableClientName(j.customer_name)) === targetClient && norm(j.job_name) === targetName
     );
     if (matches.length === 1) return matches[0];
     if (matches.length > 1) {
@@ -3453,6 +3454,8 @@ export async function moveAccountingItemToJobDirect({
       updatedDirectExpenses: updatedArrays.directExpenses,
       ...(tgtReconcRes.mutRes?.updatedDirectCosts !== undefined ? { updatedDirectCosts: tgtReconcRes.mutRes.updatedDirectCosts } : {}),
       ...(keepJobBudget ? { keptJobBudget: true } : {}),
+      clientId: sbCtx.clientId,
+      outgoingItemId: firstMatch.outgoingItemId || firstMatch.item?.id || null,
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
       didInvalidateCache: Boolean(moveOutgCommitRes?.didInvalidateCache),

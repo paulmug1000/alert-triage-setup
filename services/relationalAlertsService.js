@@ -2002,6 +2002,17 @@ export async function reconcileClientPulseAlerts(
         ).conditionHash
       : "";
 
+    let execModeNow = String(
+      clientMeta?.alerts_exec_mode ||
+      clientMeta?.alertsExecMode ||
+      clientMeta?._sbCtx?.alerts_exec_mode ||
+      clientMeta?._sbCtx?.alertsExecMode ||
+      ""
+    ).trim().toLowerCase();
+    if (!execModeNow && clientId) {
+      execModeNow = String((await loadClientsAlertsExecModeMap(sb).catch(() => null))?.byClientId?.get(clientId)?.mode || "").trim().toLowerCase();
+    }
+
     for (const { alert, derived, existing: preMatched, fpSet } of derivedAlerts) {
       const compositeKey = `${derived.alertType}|${derived.subjectKey}`;
       const existing = preMatched || byTypeSubject.get(compositeKey) || null;
@@ -2018,27 +2029,12 @@ export async function reconcileClientPulseAlerts(
       }
 
       if (!existing) {
-        let initialStatus = evaluatePulseAlertAutomationStatus_(
-          derived.alertType,
-          derived.category,
-          clientMeta,
-          nowMs,
-          null,
-          nowMs
-        );
+        let initialStatus = evaluatePulseAlertAutomationStatus_(derived.alertType, derived.category, clientMeta, nowMs, null, nowMs);
         const derivedFpKey = derived.legacyFingerprintHash ? String(derived.legacyFingerprintHash).trim() : "";
-        const isLegacyCachedInitial = Boolean(
-          derivedFpKey && legacyCachedFingerprints instanceof Set && legacyCachedFingerprints.has(derivedFpKey)
-        );
-        const isLegacyPendingInitial = Boolean(
-          derivedFpKey && legacyPendingFingerprints instanceof Set && legacyPendingFingerprints.has(derivedFpKey)
-        );
-        if (initialStatus === "pending_automation" && isLegacyCachedInitial) {
-          initialStatus = "active";
-        } else if (initialStatus === "active" && isLegacyPendingInitial && !isLegacyCachedInitial) {
-          initialStatus = "pending_automation";
-        }
-        const execModeNow = String(clientMeta?.alerts_exec_mode || clientMeta?.alertsExecMode || "").trim().toLowerCase();
+        const isLegacyCachedInitial = Boolean(derivedFpKey && legacyCachedFingerprints instanceof Set && legacyCachedFingerprints.has(derivedFpKey));
+        const isLegacyPendingInitial = Boolean(derivedFpKey && legacyPendingFingerprints instanceof Set && legacyPendingFingerprints.has(derivedFpKey));
+        if (initialStatus === "pending_automation" && isLegacyCachedInitial) initialStatus = "active";
+        else if (initialStatus === "active" && isLegacyPendingInitial && !isLegacyCachedInitial) initialStatus = "pending_automation";
         const ignMeta = (execModeNow === "shadow" || execModeNow === "legacy")
           ? { initialStatus, ignoreReason: "", historyEntry: { at: nowIso, event: "created", status: initialStatus } }
           : resolveLearnedAutoIgnoreForNewAlert(learnedBundle, derived, snapshotClean, initialStatus, nowIso);
@@ -2046,13 +2042,8 @@ export async function reconcileClientPulseAlerts(
         const newRow = buildRowFromDerived_(derived, {
           status: initialStatus,
           ...(ignMeta.ignoreReason ? { ignore_reason: ignMeta.ignoreReason, handled_condition_hash: derived.conditionHash, actioned_at: nowIso, action_kind: "acknowledged", action_taken: "Auto-ignored (learned rule)" } : {}),
-          alert_summary: summary,
-          beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap),
-          payload: snapshotClean,
-          first_seen_at: nowIso,
-          last_seen_at: nowIso,
-          last_rechecked_at: nowIso,
-          history: [ignMeta.historyEntry],
+          alert_summary: summary, beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap), payload: snapshotClean,
+          first_seen_at: nowIso, last_seen_at: nowIso, last_rechecked_at: nowIso, history: [ignMeta.historyEntry],
         });
         applyCachedOptionsToPulseRow_(newRow, "", Boolean(schema.cachedOptionsReady));
         byTypeSubject.set(compositeKey, newRow);
@@ -2070,11 +2061,7 @@ export async function reconcileClientPulseAlerts(
           existing.auto_resolved_reason = "";
           existing.further_notes = [
             ...(Array.isArray(existing.further_notes) ? existing.further_notes : []),
-            {
-              timestamp: nowIso,
-              text: "[Auto-reopened] Underlying alert condition detected again.",
-              system: true,
-            },
+            { timestamp: nowIso, text: "[Auto-reopened] Underlying alert condition detected again.", system: true },
           ];
           migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
           existing.alert_summary = summary;
@@ -2092,28 +2079,25 @@ export async function reconcileClientPulseAlerts(
 
       // Case 2: Auto-resolved regular alert returning (never revive alerts with an ignore reason)
       if (existing.status === "auto_resolved" && !existing.ignore_reason) {
-        let revivedStatus = evaluatePulseAlertAutomationStatus_(
-          derived.alertType,
-          derived.category,
-          clientMeta,
-          nowMs,
-          null,
-          nowMs
-        );
+        let revivedStatus = evaluatePulseAlertAutomationStatus_(derived.alertType, derived.category, clientMeta, nowMs, null, nowMs);
         const revivedFpKey = derived.legacyFingerprintHash ? String(derived.legacyFingerprintHash).trim() : "";
-        const isLegacyCachedRevived = Boolean(
-          revivedFpKey && legacyCachedFingerprints instanceof Set && legacyCachedFingerprints.has(revivedFpKey)
-        );
-        const isLegacyPendingRevived = Boolean(
-          revivedFpKey && legacyPendingFingerprints instanceof Set && legacyPendingFingerprints.has(revivedFpKey)
-        );
-        if (revivedStatus === "pending_automation" && isLegacyCachedRevived) {
-          revivedStatus = "active";
-        } else if (revivedStatus === "active" && isLegacyPendingRevived && !isLegacyCachedRevived) {
-          revivedStatus = "pending_automation";
-        }
+        const isLegacyCachedRevived = Boolean(revivedFpKey && legacyCachedFingerprints instanceof Set && legacyCachedFingerprints.has(revivedFpKey));
+        const isLegacyPendingRevived = Boolean(revivedFpKey && legacyPendingFingerprints instanceof Set && legacyPendingFingerprints.has(revivedFpKey));
+        if (revivedStatus === "pending_automation" && isLegacyCachedRevived) revivedStatus = "active";
+        else if (revivedStatus === "active" && isLegacyPendingRevived && !isLegacyCachedRevived) revivedStatus = "pending_automation";
+        const revivedIgnMeta = (execModeNow === "relational_read" || execModeNow === "relational_only")
+          ? resolveLearnedAutoIgnoreForNewAlert(learnedBundle, derived, snapshotClean, revivedStatus, nowIso)
+          : { initialStatus: revivedStatus, ignoreReason: "", historyEntry: { at: nowIso, event: "revived", status: revivedStatus } };
+        revivedStatus = revivedIgnMeta.initialStatus;
         migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
         existing.status = revivedStatus;
+        if (revivedIgnMeta.ignoreReason) {
+          existing.ignore_reason = revivedIgnMeta.ignoreReason;
+          existing.handled_condition_hash = derived.conditionHash;
+          existing.actioned_at = nowIso;
+          existing.action_kind = "acknowledged";
+          existing.action_taken = "Auto-ignored (learned rule)";
+        }
         existing.auto_resolved_reason = "";
         existing.alert_summary = summary;
         existing.condition_hash = derived.conditionHash;
@@ -2127,7 +2111,7 @@ export async function reconcileClientPulseAlerts(
             : {}),
         };
         applyCachedOptionsToPulseRow_(existing, "", Boolean(schema.cachedOptionsReady));
-        existing.history = appendHistoryEntry_(existing.history, {
+        existing.history = appendHistoryEntry_(existing.history, revivedIgnMeta.ignoreReason ? revivedIgnMeta.historyEntry : {
           at: nowIso,
           event: "revived",
           status: revivedStatus,
@@ -2542,6 +2526,10 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
         ? (alert.summary.summary || "")
         : String(alert.summary || alert.heading || alert.detail || existing?.alert_summary || "");
 
+      const rawTypeIg = String(alert?.flagType || alert?.alertType || alert?.type || "");
+      const isCrmIg = alert?.type === "crm" || rawTypeIg.startsWith("crm");
+      const isMissingDiscrepancyIg = !isCrmIg && Array.isArray(alert?.data?.flags) && String(alert.data.flags[0] || "").trim() === "1";
+
       const rowPayload = buildRowFromDerived_(derived, {
         status: "ignored",
         handled_condition_hash: derived.conditionHash,
@@ -2549,7 +2537,7 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
         ignore_reason: String(ignoreReason || ""),
         review_after_date: reviewAfterDate || "",
         beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap ?? existing?.beyond_legacy_grid_cap),
-        permanently_ignored_in_inbox: Boolean(permanentlyIgnoredInInbox),
+        permanently_ignored_in_inbox: Boolean(permanentlyIgnoredInInbox && isMissingDiscrepancyIg),
         payload: { ...safeJsonParse_(alert.dataSnapshot, alert), ignoreReason },
         first_seen_at: existing?.first_seen_at || nowIso,
         actioned_at: nowIso,

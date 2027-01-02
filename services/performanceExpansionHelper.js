@@ -13,7 +13,7 @@ import {
   resolveJobDirectCostBreakdownForMonth_,
 } from "./deepDiveHelper.js";
 import { isEmployeeCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
-import { formatClientNameDisplay } from "../utils/noClientNameHelpers.js";
+import { formatClientNameDisplay, isNoClientNamePlaceholder, NO_CLIENT_NAME_LABEL } from "../utils/noClientNameHelpers.js";
 import { resolveNbMonthlyDualDirectCosts, resolveScenarioDualFlags } from "../utils/scenarioDualDirectCostsHelper.js";
 import {
   COMMISSION_PHASING_TOOLTIP,
@@ -50,7 +50,15 @@ export const PIPELINE_LIKELIHOOD_BUCKETS = Object.freeze([
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const sumArr = (arr = []) => arr.reduce((s, v) => s + (Number(v) || 0), 0);
 const hasNonZero = (arr = [], eps = 0.005) => arr.some((v) => Math.abs(Number(v) || 0) >= eps);
-const isUnassignedLabel = (lbl) => String(lbl || "").trim().toLowerCase() === "unassigned";
+export const isUnassignedLabel = (lbl) => {
+  const s = String(lbl || "").trim();
+  return (
+    s.toLowerCase() === "unassigned" ||
+    isNoClientNamePlaceholder(s) ||
+    s.startsWith(`${NO_CLIENT_NAME_LABEL} – `) ||
+    s.startsWith(`${NO_CLIENT_NAME_LABEL} - `)
+  );
+};
 
 function compareAlphaWithUnassignedLast(aLabel, bLabel) {
   const aUn = isUnassignedLabel(aLabel);

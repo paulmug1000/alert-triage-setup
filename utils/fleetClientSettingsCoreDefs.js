@@ -662,7 +662,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     id: "customisation.makingUpCostOfSalePercent",
     section: "customisation",
     group: "Cost of sale",
-    label: "Making up Cost of Sale %",
+    label: "Making up cost of sale %",
     cellRef: "Outgoings!A112",
     kind: "percent",
     tier: 2,

@@ -360,6 +360,55 @@ export function cloneNewClientDefaultsProfile(profile) {
 }
 
 /**
+ * Derives Wave 10 dual direct-cost percentages (`directContractorCostsPct`,
+ * `directPassthroughCostsPct`) from the total `directCostsPct`, mode flags, and
+ * any existing split (preserving ratios when both buckets are enabled).
+ * @param {{ directCostsPct?: any, useDirectContractorCosts?: any, useDirectPassthroughCosts?: any, revenueOrIncomeMode?: any, existingContractorPct?: any, existingPassthroughPct?: any }} [opts]
+ * @returns {{ directContractorCostsPct: string, directPassthroughCostsPct: string }}
+ */
+export function deriveWave10NbDualDirectCostsPcts({
+  directCostsPct = "0%",
+  useDirectContractorCosts = "No",
+  useDirectPassthroughCosts = "No",
+  revenueOrIncomeMode = "Revenue",
+  existingContractorPct = undefined,
+  existingPassthroughPct = undefined,
+} = {}) {
+  const totalRatio = parseDecimalRatio_(directCostsPct, 0);
+  const totalPct100 = Math.round(totalRatio * 10000) / 100;
+  const totalStr = `${totalPct100}%`;
+  const isIncome = String(revenueOrIncomeMode || "Revenue").trim().toLowerCase() === "income";
+  const useContr =
+    useDirectContractorCosts === true ||
+    String(useDirectContractorCosts || "").trim().toLowerCase() === "yes";
+  const usePt =
+    isIncome ||
+    useDirectPassthroughCosts === true ||
+    String(useDirectPassthroughCosts || "").trim().toLowerCase() === "yes";
+
+  if (totalPct100 <= 0) {
+    return { directContractorCostsPct: "0%", directPassthroughCostsPct: "0%" };
+  }
+  if (isIncome || (!useContr && usePt)) {
+    return { directContractorCostsPct: "0%", directPassthroughCostsPct: totalStr };
+  }
+  if (useContr && !usePt) {
+    return { directContractorCostsPct: totalStr, directPassthroughCostsPct: "0%" };
+  }
+  if (useContr && usePt) {
+    const prevC = parseDecimalRatio_(existingContractorPct, 0);
+    const prevP = parseDecimalRatio_(existingPassthroughPct, 0);
+    if (prevC + prevP > 0) {
+      const cPct100 = Math.round(totalPct100 * (prevC / (prevC + prevP)) * 100) / 100;
+      const pPct100 = Math.round((totalPct100 - cPct100) * 100) / 100;
+      return { directContractorCostsPct: `${cPct100}%`, directPassthroughCostsPct: `${pPct100}%` };
+    }
+    return { directContractorCostsPct: totalStr, directPassthroughCostsPct: "0%" };
+  }
+  return { directContractorCostsPct: "0%", directPassthroughCostsPct: "0%" };
+}
+
+/**
  * @param {any} rawProfile
  * @param {any} [fallbackProfile]
  */
@@ -814,24 +863,42 @@ export function normalizeNewClientDefaultsProfile(
 
   const srcNb = safeObj_(getOwn_(src, "nbToFind"));
   const fbNb = safeObj_(getOwn_(fb, "nbToFind"));
+  const nbDirectCostsPct = parsePercentString_(
+    getOwn_(srcNb, "directCostsPct"),
+    fbNb.directCostsPct || "0%"
+  );
+  const rawNbContrPct = parsePercentString_(
+    getOwn_(srcNb, "directContractorCostsPct"),
+    fbNb.directContractorCostsPct || "0%"
+  );
+  const rawNbPtPct = parsePercentString_(
+    getOwn_(srcNb, "directPassthroughCostsPct"),
+    fbNb.directPassthroughCostsPct || "0%"
+  );
+  const shouldDeriveNbDual =
+    parseDecimalRatio_(nbDirectCostsPct, 0) > 0 &&
+    parseDecimalRatio_(rawNbContrPct, 0) === 0 &&
+    parseDecimalRatio_(rawNbPtPct, 0) === 0;
+  const derivedNbDual = shouldDeriveNbDual
+    ? deriveWave10NbDualDirectCostsPcts({
+        directCostsPct: nbDirectCostsPct,
+        useDirectContractorCosts: main.useDirectContractorCosts,
+        useDirectPassthroughCosts: main.useDirectPassthroughCosts,
+        revenueOrIncomeMode: main.revenueOrIncomeMode,
+        existingContractorPct: rawNbContrPct,
+        existingPassthroughPct: rawNbPtPct,
+      })
+    : { directContractorCostsPct: rawNbContrPct, directPassthroughCostsPct: rawNbPtPct };
+
   const nbToFind = {
     useTargets: pickYesNo_(getOwn_(srcNb, "useTargets"), fbNb.useTargets || "No"),
     useBudgetForTargets: pickYesNo_(
       getOwn_(srcNb, "useBudgetForTargets"),
       fbNb.useBudgetForTargets || "Yes"
     ),
-    directCostsPct: parsePercentString_(
-      getOwn_(srcNb, "directCostsPct"),
-      fbNb.directCostsPct || "0%"
-    ),
-    directContractorCostsPct: parsePercentString_(
-      getOwn_(srcNb, "directContractorCostsPct"),
-      fbNb.directContractorCostsPct || "0%"
-    ),
-    directPassthroughCostsPct: parsePercentString_(
-      getOwn_(srcNb, "directPassthroughCostsPct"),
-      fbNb.directPassthroughCostsPct || "0%"
-    ),
+    directCostsPct: nbDirectCostsPct,
+    directContractorCostsPct: derivedNbDual.directContractorCostsPct,
+    directPassthroughCostsPct: derivedNbDual.directPassthroughCostsPct,
     perFyListsEnabled:
       typeof getOwn_(srcNb, "perFyListsEnabled") === "boolean"
         ? getOwn_(srcNb, "perFyListsEnabled")

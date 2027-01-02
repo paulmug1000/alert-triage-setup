@@ -417,7 +417,7 @@ export default function PortalJobsView({
       tabType: String(jobObj?.type || "").toLowerCase() === "pipeline" ? "pipeline" : "confirmed",
       isRetainer: isRet,
       isVariableRetainer: Boolean(jobObj?.isVariableRetainerSeries || jobObj?.isVariableRetainer),
-      customerName: jobObj?.client || "",
+      customerName: normalizeEditableClientName(jobObj?.client),
       jobName: jobObj?.seriesName || jobObj?.jobName || "",
       projectCode: jobObj?.projectCode || "",
       startDate: jobObj?.startDate || "",
@@ -802,14 +802,14 @@ export default function PortalJobsView({
             sourceJob: {
               jobUuid: editingJob.jobUuid || null,
               rowNum: editingJob.rowNumber || null,
-              client: editingJob.client || "",
+              client: normalizeEditableClientName(editingJob.client),
               jobName: editingJob.jobName || "",
               invoiceUuid: inv.invoiceUuid || null,
             },
             targetJob: {
               jobUuid: targetJob.jobUuid || null,
               rowNum: targetJob.rowNumber,
-              client: targetJob.client || "",
+              client: normalizeEditableClientName(targetJob.client),
               jobName: targetJob.jobName || "",
             },
           }),
@@ -850,14 +850,14 @@ export default function PortalJobsView({
             sourceJob: {
               jobUuid: editingJob.jobUuid,
               rowNumber: inv.monthRowNumber || editingJob.rowNumber,
-              client: editingJob.client || "",
+              client: normalizeEditableClientName(editingJob.client),
               jobName: editingJob.jobName || "",
             },
             targetJob: {
               jobUuid: targetJob.jobUuid,
               rowNumber: targetJob.rowNumber,
               lastRowNumber: targetJob.lastRowNumber || targetJob.rowNumber,
-              client: targetJob.client || "",
+              client: normalizeEditableClientName(targetJob.client),
               jobName: targetJob.jobName || "",
             },
             invoice: {
@@ -1064,7 +1064,7 @@ export default function PortalJobsView({
             targetJob: {
               jobUuid: targetJob.jobUuid || null,
               rowNum: targetJob.rowNumber,
-              client: targetJob.client || "",
+              client: normalizeEditableClientName(targetJob.client),
               jobName: targetJob.jobName || "",
             },
           }),
@@ -1089,14 +1089,14 @@ export default function PortalJobsView({
             sourceJob: {
               jobUuid: editingJob.jobUuid || null,
               rowNumber: exp.monthRowNumber || editingJob.rowNumber,
-              client: editingJob.client || "",
+              client: normalizeEditableClientName(editingJob.client),
               jobName: editingJob.jobName || "",
             },
             targetJob: {
               jobUuid: targetJob.jobUuid || null,
               rowNumber: targetJob.rowNumber,
               lastRowNumber: targetJob.lastRowNumber || targetJob.rowNumber,
-              client: targetJob.client || "",
+              client: normalizeEditableClientName(targetJob.client),
               jobName: targetJob.jobName || "",
             },
             expense: {
@@ -3220,7 +3220,7 @@ export default function PortalJobsView({
       childRowNumbers: [],
       type: "",
       likelihood: "",
-      client: job.client || "",
+      client: normalizeEditableClientName(job.client),
       jobName: newJobName,
       projectRetainer: job.projectRetainer || "Project",
       isVariableRetainer: Boolean(job.isVariableRetainer),
@@ -3288,7 +3288,7 @@ export default function PortalJobsView({
       childRowNumbers: [],
       type: "Pipeline",
       likelihood: "50%",
-      client: job.client || "",
+      client: normalizeEditableClientName(job.client),
       jobName: renewalJobName,
       projectRetainer: "Retainer",
       invoiceFrequency: detectRetainerCadence(job).intervalMonths === 3 ? "quarterly" : "monthly",
@@ -3745,7 +3745,7 @@ export default function PortalJobsView({
               targetJob: {
                 jobUuid: bulkMoveTargetJob.jobUuid || null,
                 rowNum: bulkMoveTargetJob.rowNumber,
-                client: bulkMoveTargetJob.client || "",
+                client: normalizeEditableClientName(bulkMoveTargetJob.client),
                 jobName: bulkMoveTargetJob.jobName || "",
               },
             }),
@@ -3769,7 +3769,7 @@ export default function PortalJobsView({
           rowNumber: targetJob.rowNumber,
           ...(targetJob.jobUuid ? { jobUuid: targetJob.jobUuid } : {}),
           jobName: targetJob.jobName || "",
-          endClientName: targetJob.client || "",
+          endClientName: normalizeEditableClientName(targetJob.client),
           isVariableRetainerSeries: Boolean(targetJob.isVariableRetainerSeries),
           seriesName: targetJob.seriesName || targetJob.jobName || "",
           ...(isSysAdmin && adminDeleteCrmOverride ? { crmOverride: true } : {}),
@@ -3834,7 +3834,7 @@ export default function PortalJobsView({
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (isReadOnly) return;
     const allowBlankClient = Boolean(isPersistedEditingJob && !normalizeEditableClientName(editingJob.originalClient));
-    if ((!allowBlankClient && !editingJob.client?.trim()) || !editingJob.jobName?.trim()) {
+    if ((!allowBlankClient && !normalizeEditableClientName(editingJob.client)) || !editingJob.jobName?.trim()) {
       setSaveError(allowBlankClient ? "Job name is required." : "Client name and job name are required.");
       return;
     }

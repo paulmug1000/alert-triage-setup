@@ -18,7 +18,7 @@ import PaymentTranchesSection from "./PaymentTranchesSection";
 import BillLineSplitterPanel from "./directCosts/BillLineSplitterPanel";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { PushedDateText } from "../PushedDateIndicator";
-import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
+import { formatClientNameDisplay, normalizeEditableClientName } from "../../utils/noClientNameHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { resolveEffectiveContractorMonthState } from "../outgoings/ContractorsRoleExtensions";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
@@ -668,7 +668,7 @@ export default function PortalDirectCostDetailModal({
       const targetPayload = {
         jobUuid: targetJobObj.jobUuid || null,
         rowNumber: targetJobObj.rowNumber,
-        client: targetJobObj.client,
+        client: normalizeEditableClientName(targetJobObj.client),
         jobName: targetJobObj.jobName,
         projectCode: targetJobObj.projectCode || "",
       };
@@ -1022,7 +1022,7 @@ export default function PortalDirectCostDetailModal({
             targetJob: {
               jobUuid: rawJob.jobUuid || null,
               rowNumber: rawJob.rowNumber,
-              client: rawJob.client,
+              client: normalizeEditableClientName(rawJob.client),
               jobName: rawJob.jobName,
               projectCode: rawJob.projectCode || "",
             },
@@ -2717,7 +2717,7 @@ export default function PortalDirectCostDetailModal({
                           )}
                         </div>
                         <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
-                          Client: <strong style={{ color: "#334155" }}>{attJob.client}</strong>
+                          Client: <strong style={{ color: "#334155" }}>{formatClientNameDisplay(attJob.client)}</strong>
                           {(attJob.dateRangeLabel || attJob.startDate) && (
                             <span>
                               {" "}·{" "}
@@ -2805,7 +2805,7 @@ export default function PortalDirectCostDetailModal({
                                 setShowContractorPicker(false);
                                 setPickerMode("move");
                                 setPickerSourceJob(attJob);
-                                setPickerSearch(attJob.client || "");
+                                setPickerSearch(normalizeEditableClientName(attJob.client));
                                 setOverrunPrompt(null);
                               }}
                               style={{

@@ -3426,6 +3426,13 @@ export async function applyExternalSheetJobUpdatesDirect({
       delete fieldFormulasInput.direct_costs;
       clearSemanticField_("direct_costs");
     }
+    const effectiveContr = upd.jcContractorCosts !== undefined ? upd.jcContractorCosts : job.jc_contractor_costs;
+    if ((effectiveContr === null || effectiveContr === undefined) && (upd.revenue !== undefined || upd.jcExternalCosts !== undefined)) {
+      if (semanticFormulas._computed) delete semanticFormulas._computed.jc_contractor_costs;
+      if (semanticFormulas._exact) delete semanticFormulas._exact.jc_contractor_costs;
+      if (semanticFormulas._computed && Object.keys(semanticFormulas._computed).length === 0) delete semanticFormulas._computed;
+      if (semanticFormulas._exact && Object.keys(semanticFormulas._exact).length === 0) delete semanticFormulas._exact;
+    }
 
     const sp = splitEntityFormulasAndNotes({
       entityType: "job",

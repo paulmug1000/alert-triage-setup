@@ -1849,13 +1849,26 @@ export function evaluateRelationalInvDomain({
     })();
     const BP = BO === 1 ? "" : Math.abs(rightSiblingSum - toNumOrZero(BI)) > 0.02 ? 1 : "";
     const BQ = BO === 1 ? "" : Math.floor(gsN(toSerialOrNull(AZ) ?? AZ)) !== Math.floor(gsN(toSerialOrNull(BL) ?? BL)) ? 1 : "";
-    const BR =
-      BO === 1 || !gsEq(BN, "Paid") || gsEq(BN, "Draft")
-        ? ""
-        : Math.floor(gsN(toSerialOrNull(BA) ?? BA)) !== Math.floor(gsN(toSerialOrNull(BM) ?? BM))
-          ? 1
-          : "";
-    const BS = BO === 1 ? "" : !gsEq(BN, BB) ? 1 : "";
+    const hasMatchingRightArTrancheDate_ = (invId, targetSerialInt) => {
+      if (!invId || !Array.isArray(entityInputs?.paymentTranches)) return false;
+      for (const tr of entityInputs.paymentTranches) {
+        if (!tr || tr.domain !== "ar_invoice" || tr.job_invoice_id !== invId) continue;
+        const trDate = tr.override_payment_date || tr.expected_or_paid_date || "";
+        if (trDate && Math.floor(gsN(toSerialOrNull(trDate) ?? 0)) === targetSerialInt) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const BR = (() => {
+      if (BO === 1 || !gsEq(BN, "Paid") || gsEq(BN, "Draft")) return "";
+      const baInt = Math.floor(gsN(toSerialOrNull(BA) ?? BA));
+      const bmInt = Math.floor(gsN(toSerialOrNull(BM) ?? BM));
+      if (baInt === bmInt) return "";
+      return hasMatchingRightArTrancheDate_(rObj?.jobInvoiceId, bmInt) ? "" : 1;
+    })();
+    const bbPartPaid = String(BB ?? "").toLowerCase().includes("part-paid");
+    const BS = BO === 1 ? "" : !gsEq(BN, BB) && !(gsEq(BN, "Sent") && bbPartPaid) ? 1 : "";
 
     const rFlagSum = toNumOrZero(BO) + toNumOrZero(BP) + toNumOrZero(BQ) + toNumOrZero(BR) + toNumOrZero(BS);
     const BW = rFlagSum === 0 ? "" : AT;

@@ -979,18 +979,22 @@ export function buildTriageSplitInvoiceRecommendation_({
   const nonZeroLines = getNonZeroLineItems_(lineItems);
   if (nonZeroLines.length < 2) return null;
 
-  const clientJobs = (candidateJobs || []).filter((job) => {
+  const clientJobs = [];
+  for (const job of candidateJobs || []) {
     const jobClient = String(job.client || "").trim();
     if (!jobClient) {
-      return isValidProjectCode_(job.projectCode);
+      if (isValidProjectCode_(job.projectCode)) clientJobs.push({ ...job, isUmbrellaAliasOnly: false });
+      continue;
     }
     const baseMatch = typeof scoreClientMatchFn === "function"
       ? scoreClientMatchFn(invoiceClient, jobClient).score > 0
       : normalizeTextFn(invoiceClient) === normalizeTextFn(jobClient);
     const lc = learnedBundle?.enabled ? evaluateLearnedInvoiceClientMatch(learnedBundle, invoiceClient, jobClient) : null;
     const minOk = lc?.matched && (learnedLineMinTier !== "confirmed" || lc.tier === "confirmed");
-    return baseMatch || Boolean(minOk);
-  });
+    if (baseMatch || Boolean(minOk)) {
+      clientJobs.push({ ...job, isUmbrellaAliasOnly: Boolean(!baseMatch && lc?.isUmbrellaCandidate) });
+    }
+  }
 
   if (clientJobs.length === 0) return null;
 
@@ -1008,11 +1012,11 @@ export function buildTriageSplitInvoiceRecommendation_({
       if (hasExactCodeMatch) return true;
       const pClient = String(pj?.client || "").trim();
       if (!invoiceClient || !pClient) return true;
-      if (typeof scoreClientMatchFn === "function") {
-        return scoreClientMatchFn(invoiceClient, pClient).score > 0;
-      }
+      const baseMatch = typeof scoreClientMatchFn === "function"
+        ? scoreClientMatchFn(invoiceClient, pClient).score > 0
+        : normalizeTextFn(invoiceClient) === normalizeTextFn(pClient);
       const lcP = learnedBundle?.enabled ? evaluateLearnedInvoiceClientMatch(learnedBundle, invoiceClient, pClient) : null;
-      return Boolean(lcP?.matched && (learnedLineMinTier !== "confirmed" || lcP.tier === "confirmed"));
+      return baseMatch || Boolean(lcP?.matched && (learnedLineMinTier !== "confirmed" || lcP.tier === "confirmed"));
     };
     const buildPipeObj = (pj) => ({
       rowNum: pj.rowNum ?? null,
@@ -1104,7 +1108,7 @@ export function buildTriageSplitInvoiceRecommendation_({
           scored.push({ job, score: hint.bonus + (slotAmtMatch ? 20 : 0), matchedBy: slotAmtMatch ? "job_name_and_slot" : "job_name" });
         } else if (hint.bonus >= 10 && slotAmtMatch) {
           scored.push({ job, score: hint.bonus + 20, matchedBy: "job_name_and_slot" });
-        } else if (slotAmtMatch && hint.bonus === 0) {
+        } else if (slotAmtMatch && hint.bonus === 0 && !job.isUmbrellaAliasOnly) {
           // Exact slot amount match (within £5) if unique across client's open jobs
           const exactSlotMatch = (job.nonRealSlots || []).some(
             (s) => s.amt > 0 && Math.abs(s.amt - line.amount) <= 5

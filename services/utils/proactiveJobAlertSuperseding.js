@@ -13,7 +13,7 @@
  * ============================================================================
  */
 
-import { stripCurrency } from "../../utils/helpers.js";
+import { stripCurrency, isNoEndDateSentinel, parseSheetDate } from "../../utils/helpers.js";
 
 const UUID_EXTRACT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SUBJECT_JOB_UUID_RE = /^job(?:_period)?:([0-9a-f-]{36})(?::|$)/i;
@@ -267,4 +267,32 @@ export function filterSupersededUninvoicedNewJobSweepItems(sweepItems = [], supe
     });
     return filtered.length === (item.alerts || []).length ? item : { ...item, alerts: filtered };
   });
+}
+
+/**
+ * Returns true when an `uninvoiced_new_job` alert belongs to a finite-end
+ * non-retainer project whose end date has already passed (`endDate < today`).
+ * Completed projects are covered by `uninvoiced_revenue` once
+ * `postMonthEndAlertDays` elapses.
+ */
+export function isFinishedUninvoicedNewJobAlert(alert, now = new Date()) {
+  if (!alert || typeof alert !== "object") return false;
+  const aType = alert.alertType || alert.flagType || alert.type || "";
+  if (aType !== "uninvoiced_new_job") return false;
+  const meta = alert.metadata && typeof alert.metadata === "object" ? alert.metadata : {};
+  const rawIsRet = alert.isRetainer ?? meta.isRetainer;
+  const rawJobType = String(alert.jobType || meta.jobType || "").trim().toLowerCase();
+  const isRetainer =
+    rawIsRet === true ||
+    String(rawIsRet).toLowerCase() === "true" ||
+    String(rawIsRet).toLowerCase() === "yes" ||
+    rawJobType.includes("retainer");
+  if (isRetainer) return false;
+  const rawEnd = alert.endDate ?? meta.endDate ?? "";
+  if (!rawEnd || isNoEndDateSentinel(rawEnd)) return false;
+  const endDate = parseSheetDate(rawEnd);
+  if (!endDate || endDate.getFullYear() >= 2035) return false;
+  const today = now instanceof Date ? new Date(now) : new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((today.getTime() - endDate.getTime()) / 86400000) > 0;
 }

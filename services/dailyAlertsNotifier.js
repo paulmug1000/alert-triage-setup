@@ -28,6 +28,7 @@ import {
   readPrecomputedCache,
 } from "./triageShared.js";
 import { getOpenClientNotesForDigest } from "./pulseNotesService.js";
+import { isFinishedUninvoicedNewJobAlert } from "./utils/proactiveJobAlertSuperseding.js";
 import { verifyBridgedClientsParity } from "./clientSheetBridgeService.js";
 import { verifyRelationalJobsParity, verifyRelationalJobsReadParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity, verifyRelationalInputsReadParity } from "./relationalInputsService.js";
@@ -105,7 +106,7 @@ export function normalizeDigestAppBaseUrl_(rawUrl) {
   }
 }
 
-export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excludedClientNamesSet = new Set()) {
+export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excludedClientNamesSet = new Set(), { now = new Date() } = {}) {
   const candidates = [];
   for (const r of memoryRows || []) {
     if (!r || r.status !== "cached") continue;
@@ -148,6 +149,20 @@ export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excluded
       if (shtLikely === "0" || shtLikely === "0%" || shtCopied === "yes" || shtCopied === "true") {
         continue;
       }
+    }
+
+    if (
+      isFinishedUninvoicedNewJobAlert(
+        {
+          alertType: r.alertType,
+          endDate: snap?.endDate ?? snap?.metadata?.endDate,
+          isRetainer: snap?.isRetainer ?? snap?.metadata?.isRetainer,
+          jobType: snap?.jobType ?? snap?.metadata?.jobType,
+        },
+        now
+      )
+    ) {
+      continue;
     }
 
     const stableJobKey = String(snap?.stableJobKey || snap?.metadata?.stableJobKey || "").trim();
@@ -511,6 +526,7 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       return !st || st === "cached";
     };
     const isProactiveActiveInMemory = (pa) => {
+      if (isFinishedUninvoicedNewJobAlert(pa)) return false;
       const hash = pa?.fingerprintHash || (pa?.alertKey ? createHash("sha256").update(pa.alertKey).digest("hex").substring(0, 16) : "");
       const st = hash ? handledMap[hash] : null;
       if (st) return st === "cached";

@@ -10,8 +10,10 @@ import {
   computeOverrideGraceDeadlineYmd,
   computePredictedInvoiceTiming,
   hasOverrideDateLapsed,
+  isAutoPlaceholderInvoiceSlot,
   resolveExpectedPaymentDateMode,
   resolveInvoicePaymentDates,
+  resolveTenantDefaultDaysToPay,
   formatPaymentDateSourceShortLabel,
 } from "../../utils/invoicePaymentDateEngine.js";
 import { assembleUnifiedPortalInvoices } from "../../utils/portalInvoicesHelpers.js";
@@ -26,6 +28,7 @@ import {
 import {
   extractSandboxCandidateInvoices,
   buildTermsComparisonShiftsMap,
+  applyWhatIfSandboxToMonthly,
 } from "../../utils/cashWhatIfSandboxHelper.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -506,4 +509,178 @@ test("Cat198.6: settled Part-paid (received)/(paid) tranches resolve to actual r
   assert.equal(items.some((e) => e.id === "jexp_e-bal" && e.amount === -200), true);
   assert.equal(items.some((e) => e.id === "con_c-paid"), false);
   assert.equal(items.some((e) => e.id === "con_c-bal" && e.amount === -100), true);
+});
+
+test("Cat198.7: Auto-placeholder terms isolation, dual-mode shifts (incl. >30d & >250 items), rolled-overdue neutrality, inflow deltas, and automator stats", () => {
+  // 1) resolveTenantDefaultDaysToPay reads automation_config.invoices.defaultDaysToPay
+  assert.equal(resolveTenantDefaultDaysToPay(null, 30), 30);
+  assert.equal(resolveTenantDefaultDaysToPay({ automation_config: { invoices: { defaultDaysToPay: "21" } } }, 30), 21);
+  assert.equal(resolveTenantDefaultDaysToPay({ default_days_to_pay: 14, automation_config: { invoices: { defaultDaysToPay: "21" } } }, 30), 14);
+
+  // 2) isAutoPlaceholderInvoiceSlot protects manual blank-ref and linked/sent/paid slots
+  assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "PLACE-INV-Jan-27-1234", status: "" }), true);
+  assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "UNRECON-GAP-1", status: "" }), true);
+  assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "", status: "" }), false);
+  assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "MANUAL-INV-1", status: "" }), false);
+  assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "PLACE-INV-Jan-27-1234", status: "Sent" }), false);
+  assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "PLACE-INV-Jan-27-1234", status: "", accounting_invoice_id: "acct-1" }), false);
+
+  const stats = {
+    "riverside": {
+      key: "riverside",
+      customerName: "Riverside",
+      sampleCount: 20,
+      slippageSampleCount: 20,
+      medianDaysToPay: 63,
+      p75DaysToPay: 84,
+      medianSlippageDays: 42,
+      p75SlippageDays: 63,
+    },
+    "historemix": {
+      key: "historemix",
+      customerName: "Historemix",
+      sampleCount: 17,
+      slippageSampleCount: 17,
+      medianDaysToPay: 7,
+      p75DaysToPay: 10,
+      medianSlippageDays: -14,
+      p75SlippageDays: -11,
+    },
+  };
+
+  // 3) Auto-placeholder with existingDaysToPay = 33 must keep termsDaysToPay = 30 (no double-slippage!)
+  const autoPhPred = resolveInvoicePaymentDates({
+    status: "",
+    isPlaceholder: true,
+    sendDateYmd: "2027-02-01",
+    defaultDaysToPay: 30,
+    expectedPaymentDateMode: "predicted",
+    customerStat: stats.riverside,
+    todayYmd: "2027-01-02",
+    existingDaysToPay: 63,
+  });
+  assert.equal(autoPhPred.termsDaysToPay, 30);
+  assert.equal(autoPhPred.predictedDaysToPay, 72); // 30 + 42, NOT 63 + 42!
+  assert.equal(autoPhPred.effectiveDaysToPay, 72);
+
+  // Manual blank-ref placeholder preserves custom existingDaysToPay as terms
+  const manualPhTerms = resolveInvoicePaymentDates({
+    status: "",
+    isPlaceholder: false,
+    sendDateYmd: "2027-02-01",
+    defaultDaysToPay: 30,
+    expectedPaymentDateMode: "terms",
+    todayYmd: "2027-01-02",
+    existingDaysToPay: 45,
+  });
+  assert.equal(manualPhTerms.termsDaysToPay, 45);
+  assert.equal(manualPhTerms.effectiveDaysToPay, 45);
+
+  // 4) Dual-mode extraction + >30d shift + >250 items + overdue rolled invoice stays unshifted
+  const jobs = [
+    { id: "j-riv", tab_type: "confirmed", customer_name: "Riverside", job_name: "Retainer", vat_applicable: "No" },
+    { id: "j-his", tab_type: "confirmed", customer_name: "Historemix", job_name: "Retainer", vat_applicable: "No" },
+    { id: "j-pipe", tab_type: "pipeline", customer_name: "Riverside", job_name: "Pipeline deal", vat_applicable: "No", likelihood_pct: 0.5 },
+  ];
+  const acctMap = new Map([
+    ["acct-ovd", { id: "acct-ovd", contact_name: "Riverside", due_date: "2026-12-22", status: "AUTHORISED" }],
+  ]);
+  const invoices = [
+    // Slow payer placeholder currently stored at 72d (predicted: 2027-04-14, terms: 2027-03-03 -> -42d shift!)
+    { id: "i-riv-ph", job_id: "j-riv", invoice_ref: "PLACE-INV-Feb-27-1001", amount: 1000, send_date: "2027-02-01", days_to_pay: 72, status: "", is_placeholder: true },
+    // Early payer placeholder currently stored at 16d (predicted: 2027-02-17, terms: 2027-03-03 -> +14d shift!)
+    { id: "i-his-ph", job_id: "j-his", invoice_ref: "PLACE-INV-Feb-27-1002", amount: 1800, send_date: "2027-02-01", days_to_pay: 16, status: "", is_placeholder: true },
+    // Already-rolled overdue Sent invoice (both modes roll to 2027-01-12 -> 0d shift!)
+    { id: "i-ovd", job_id: "j-riv", accounting_invoice_id: "acct-ovd", invoice_ref: "6591", amount: 1200, send_date: "2026-12-01", days_to_pay: 42, status: "Sent", terms_due_date: "2026-12-22", terms_days_to_pay: 21, payment_date_source: "rolled" },
+    // Pipeline slow payer placeholder (currently at 72d -> terms 30d)
+    { id: "i-pipe-ph", job_id: "j-pipe", invoice_ref: "PLACE-INV-Feb-27-1003", amount: 2000, send_date: "2027-02-01", days_to_pay: 72, status: "", is_placeholder: true },
+  ];
+  // Add 260 tiny placeholders to verify extractSandboxCandidateInvoices keeps >250 items
+  for (let idx = 0; idx < 260; idx++) {
+    invoices.push({
+      id: `i-filler-${idx}`,
+      job_id: "j-riv",
+      invoice_ref: `PLACE-INV-Mar-27-${String(2000 + idx)}`,
+      amount: 10,
+      send_date: "2027-03-01",
+      days_to_pay: 72,
+      status: "",
+      is_placeholder: true,
+    });
+  }
+
+  const upcoming = extractUpcomingUnpaidInvoices({
+    todayYmd: "2027-01-02",
+    horizonDays: 400,
+    vatRate: 0.2,
+    defaultDaysToPay: 30,
+    expectedPaymentDateMode: "predicted",
+    stalePushDays: 10,
+    customerPaymentStats: stats,
+    accountingInvoicesById: acctMap,
+    jobs,
+    invoices,
+    useCanonicalBaselineDates: true,
+  });
+  const candidates = extractSandboxCandidateInvoices({
+    rawWeeklyRoot: { todayYmd: "2027-01-02", upcomingUnpaidInvoices: upcoming },
+    basisKey: "weighted",
+    statsByCustomer: stats,
+    defaultDaysToPay: 30,
+    todayYmd: "2027-01-02",
+    firstOpenMonthYm: "2027-01",
+  });
+  assert.ok(candidates.length > 250, `Expected >250 candidates, got ${candidates.length}`);
+
+  const toTerms = buildTermsComparisonShiftsMap(candidates, "terms", {
+    todayYmd: "2027-01-02",
+    openFloorYmd: "2027-01-01",
+  });
+  assert.equal(toTerms.shiftsById["inv_i-riv-ph"], -42, "Slow payer must shift full -42d (not truncated at -30d)");
+  assert.equal(toTerms.shiftsById["inv_i-his-ph"], 14, "Early payer must shift +14d from Feb 17 to Mar 3");
+  assert.equal(Object.prototype.hasOwnProperty.call(toTerms.shiftsById, "inv_i-ovd"), false, "Overdue Sent invoice rolling in both modes must not spuriously shift to today");
+
+  // 5) applyWhatIfSandboxToMonthly emits confirmedInflowDeltas & pipelineInflowDeltas summing to monthlyDeltas
+  const sbMonthly = applyWhatIfSandboxToMonthly({
+    baseOpeningNums: [0, 0, 0, 0],
+    baseNetNums: [0, 1800, 0, 2000],
+    baseClosingNums: [0, 1800, 1800, 3800],
+    windowMonthKeys: ["2027-01", "2027-02", "2027-03", "2027-04"],
+    hasActualClosingForLatest: false,
+    invoiceShiftsById: toTerms.shiftsById,
+    candidateInvoices: candidates.filter((c) => ["inv_i-riv-ph", "inv_i-his-ph", "inv_i-pipe-ph"].includes(c.id)),
+    seriesMode: "weighted",
+  });
+  assert.equal(sbMonthly.hasActiveMutations, true);
+  for (let i = 0; i < sbMonthly.monthlyDeltas.length; i++) {
+    assert.equal(
+      Math.round((sbMonthly.confirmedInflowDeltas[i] + sbMonthly.pipelineInflowDeltas[i] + sbMonthly.customDeltas[i]) * 100) / 100,
+      sbMonthly.monthlyDeltas[i]
+    );
+  }
+  assert.equal(sbMonthly.confirmedInflowDeltas[1], -1800); // Historemix leaves Feb
+  assert.equal(sbMonthly.confirmedInflowDeltas[2], 2800);  // Historemix + Riverside enter Mar
+  assert.equal(sbMonthly.confirmedInflowDeltas[3], -1000); // Riverside leaves Apr
+  assert.equal(sbMonthly.pipelineInflowDeltas[2], 1000);   // 50% weighted Riverside pipeline enters Mar
+  assert.equal(sbMonthly.pipelineInflowDeltas[3], -1000);  // 50% weighted Riverside pipeline leaves Apr
+
+  // 6) Verify ensureRepoCustomerPaymentStats_ is defined and called by runPureInvoiceSequenceDirect & pureCrmAutomatorService
+  const pureInvHelpersSrc = fs.readFileSync(path.join(APP_ROOT, "services/automators/pureInvoiceAutomatorHelpers.js"), "utf8");
+  assert.ok(
+    pureInvHelpersSrc.includes("export async function ensureRepoCustomerPaymentStats_") &&
+      pureInvHelpersSrc.includes("loadClientCustomerPaymentStats"),
+    "pureInvoiceAutomatorHelpers.js must define ensureRepoCustomerPaymentStats_ calling loadClientCustomerPaymentStats"
+  );
+  const pureInvSrc = fs.readFileSync(path.join(APP_ROOT, "services/automators/pureInvoiceAutomatorService.js"), "utf8");
+  const seqIdx = pureInvSrc.indexOf("export async function runPureInvoiceSequenceDirect");
+  assert.ok(seqIdx > 0);
+  const seqBody = pureInvSrc.slice(seqIdx, seqIdx + 6000);
+  assert.ok(seqBody.includes("ensureRepoCustomerPaymentStats_"), "runPureInvoiceSequenceDirect must call ensureRepoCustomerPaymentStats_");
+  const pureCrmSrc = fs.readFileSync(path.join(APP_ROOT, "services/automators/pureCrmAutomatorService.js"), "utf8");
+  const gapCallIdx = pureCrmSrc.indexOf("auditInvoiceGapsOnRepo(repo,");
+  assert.ok(gapCallIdx > 0 && pureCrmSrc.slice(Math.max(0, gapCallIdx - 800), gapCallIdx).includes("ensureRepoCustomerPaymentStats_"), "pureCrmAutomatorService must call ensureRepoCustomerPaymentStats_ before auditInvoiceGapsOnRepo");
+
+  // 7) Verify reconciliation CLI defaults to --dry-run
+  const cliSrc = fs.readFileSync(path.join(APP_ROOT, "scripts/reconcile-invoice-payment-timing.mjs"), "utf8");
+  assert.ok(cliSrc.includes("let apply = false;"));
 });

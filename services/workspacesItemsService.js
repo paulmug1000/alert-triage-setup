@@ -40,6 +40,7 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseShe
 import { isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { buildRetainerChildPlaceholderSlot } from "./retainers.js";
+import { recordCatalogMoveItemFeedback } from "./matchingLearningFeedbackHooks.js";
 import {
   insertChildJobRow_,
   resolveFullJobRowGroup_,
@@ -2157,8 +2158,22 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
       if (!directMoveRes.didInvalidateCache) {
         await invalidatePmaClientCache(sheetIdClean, masterSheetId || directMoveRes.masterSheetId, ["invoices", "jobs", "retainers", "cash"]).catch(() => { });
       }
+      const tenantClient = directMoveRes.clientName || req.body.clientName || "";
+      if (targetTab === "Confirmed" && !isPlaceholderInvoice(invRef, invoice?.status)) {
+        try {
+          waitUntil(recordCatalogMoveItemFeedback({
+            clientId: req.body?.clientId || directMoveRes.clientId || "",
+            clientName: tenantClient,
+            itemType: "invoice",
+            item: invoice,
+            sourceJob: { id: sourceJobUuid || null, client: sourceJobClient || "", jobName: sourceJobName || directMoveRes.sourceJobName || "" },
+            targetJob: { id: targetJobUuid || null, client: targetJobClient || "", jobName: targetJobName || directMoveRes.targetJobName || "" },
+            pinExplicit: Boolean(req.body?.rememberMapping),
+            userEmail: req._liveSessionUser?.email || "",
+          }));
+        } catch (_) { }
+      }
       const bgMoveLog = (async () => {
-        const tenantClient = directMoveRes.clientName || req.body.clientName || "";
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
           clientName: tenantClient,
@@ -2471,6 +2486,18 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
         if (tenantClient) {
           await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
         }
+        if (targetTab === "Confirmed" && !isPlaceholderInvoice(invRef, invoice?.status)) {
+          await recordCatalogMoveItemFeedback({
+            clientId: req.body?.clientId || "",
+            clientName: tenantClient,
+            itemType: "invoice",
+            item: invoice,
+            sourceJob: { id: sourceJobUuid || null, client: sourceJobClient || "", jobName: sourceJobName || "" },
+            targetJob: { id: targetJobUuid || null, client: targetJobClient || "", jobName: targetJobName || "" },
+            pinExplicit: Boolean(req.body?.rememberMapping),
+            userEmail: req._liveSessionUser?.email || "",
+          }).catch(() => { });
+        }
 
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
@@ -2662,8 +2689,18 @@ export async function handleMoveExpenseToJob(req, res, sheets) {
       if (!directMoveRes.didInvalidateCache) {
         await invalidatePmaClientCache(sheetIdClean, effectiveMasterId, ["outgoings", "jobs", "retainers", "cash", "views"]).catch(() => { });
       }
+      const tenantClient = directMoveRes.clientName || req.body.clientName || "";
+      if (targetTab === "Confirmed" && !isPlaceholderExpense(expense?.transactionId || expense?.appId || "", expense?.description || "", expense?.status || "")) {
+        try {
+          waitUntil(recordCatalogMoveItemFeedback({
+            clientId: req.body?.clientId || "", clientName: tenantClient, itemType: "directCost", item: expense,
+            sourceJob: { id: sourceJobUuid || null, client: sourceJobClient || "", jobName: sourceJobName || directMoveRes.sourceJobName || "" },
+            targetJob: { id: targetJobUuid || null, client: targetJobClient || "", jobName: targetJobName || directMoveRes.targetJobName || "" },
+            pinExplicit: Boolean(req.body?.rememberMapping), userEmail: req._liveSessionUser?.email || "",
+          }));
+        } catch (_) { }
+      }
       const bgMoveLog = (async () => {
-        const tenantClient = directMoveRes.clientName || req.body.clientName || "";
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
           clientName: tenantClient,
@@ -3039,6 +3076,18 @@ export async function handleMoveExpenseToJob(req, res, sheets) {
               recomputeClientComparisonsInSupabase(sheets, tenantClient)
             )
             .catch(() => { });
+        }
+        if (targetTab === "Confirmed" && !isPlaceholderExpense(expTxId, expDesc, expense?.status || "")) {
+          await recordCatalogMoveItemFeedback({
+            clientId: req.body?.clientId || "",
+            clientName: tenantClient,
+            itemType: "directCost",
+            item: expense,
+            sourceJob: { id: sourceJobUuid || null, client: sourceJobClient || "", jobName: sourceJobName || "" },
+            targetJob: { id: targetJobUuid || null, client: targetJobClient || "", jobName: targetJobName || "" },
+            pinExplicit: Boolean(req.body?.rememberMapping),
+            userEmail: req._liveSessionUser?.email || "",
+          }).catch(() => { });
         }
 
         await logPmaActivity(sheets, {

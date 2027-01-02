@@ -44,6 +44,15 @@ export default function ProactiveJobQuickActions({
     m.actualFeeInvoiced ?? alert?.actualFeeInvoiced ?? Math.max(0, actualTotalInvoiced - actualRechargedInvoiced)
   ) || 0;
   const hasActualRechargedDiff = Math.abs(rechargedExpenses - actualRechargedInvoiced) > 0.01;
+  const billableBudget = parseFloat(
+    m.billableBudget ?? alert?.billableBudget ?? (feeRevenue + rechargedExpenses)
+  ) || 0;
+  const targetPlaceholderTotal = Math.round((billableBudget - actualTotalInvoiced) * 100) / 100;
+  const canMatchPlaceholdersToRevenue =
+    hasManualPlaceholders &&
+    manualPlaceholderTotal > 0.01 &&
+    targetPlaceholderTotal > 0.01 &&
+    manualPlaceholderTotal > targetPlaceholderTotal + 0.01;
 
   const directCostsBudget = parseFloat(m.directCosts ?? alert?.directCosts ?? 0) || 0;
   const totalExpenses = parseFloat(m.totalExpenses ?? alert?.totalExpenses ?? 0) || 0;
@@ -440,6 +449,22 @@ export default function ProactiveJobQuickActions({
                   : hasActualRechargedDiff
                     ? `Match budget to actual invoices (${formatSignedGbp(actualTotalInvoiced, { useCommas: true })}) & remove placeholders`
                     : `Match revenue to actual invoices (${formatSignedGbp(actualFeeInvoiced, { useCommas: true })}) & remove placeholders`}
+              </button>
+            )}
+            {canMatchPlaceholdersToRevenue && (
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                title={`Reduce ${manualPlaceholderCount} manual placeholder${manualPlaceholderCount === 1 ? "" : "s"}${manualPlaceholderCount > 1 ? " proportionally" : ""} from ${formatSignedGbp(manualPlaceholderTotal, { useCommas: true })} to ${formatSignedGbp(targetPlaceholderTotal, { useCommas: true })} so total invoiced matches ${formatSignedGbp(billableBudget, { useCommas: true })}`}
+                onClick={() => submitAdjustment({ mode: "match_placeholders_to_revenue" })}
+                style={{
+                  fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#ffffff", color: "#1e40af", border: "1px solid #93c5fd", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "match_placeholders_to_revenue" ? "Updating..." : "Match placeholders to revenue"}
               </button>
             )}
           </div>

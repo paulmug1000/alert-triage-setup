@@ -26,6 +26,7 @@ import {
 import { createClientSnapshot, restoreClientSnapshot, listClientSnapshots } from "../supabaseBackupService.js";
 import { pushSupabaseClientToSheet } from "../clientSheetBridgeService.js";
 import { invalidatePmaClientCache } from "../cacheService.js";
+import { invalidateClientMatchingLearningCache } from "../matchingLearningService.js";
 import { logPmaActivity } from "../pmaLogger.js";
 import { escapeIlikeExact } from "../../utils/helpers.js";
 import {
@@ -1318,6 +1319,7 @@ export async function runDemoClientRefresh({
     ]) {
       await deleteClientScopedRows(sb, extraTbl, ctx.clientId).catch(() => {});
     }
+    invalidateClientMatchingLearningCache(ctx.clientId);
 
     await insertInChunks(sb, "pulse_employees", dataset.employees);
     await insertInChunks(sb, "pulse_outgoing_items", dataset.outgoingItems);

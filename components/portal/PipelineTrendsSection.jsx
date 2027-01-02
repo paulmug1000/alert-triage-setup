@@ -824,7 +824,7 @@ export function PipelineTrendsWeekPopover({
     const filtered = raw.filter((it) => {
       if (parsedSearch.isEmpty) return true;
       return matchesCompiledSearchQuery(
-        [it.customerName, it.jobName, it.productLineLabel, it.leadSourceLabel],
+        [formatClientNameDisplay(it.customerName), it.jobName, it.productLineLabel, it.leadSourceLabel],
         parsedSearch
       );
     });
@@ -864,7 +864,7 @@ export function PipelineTrendsWeekPopover({
       if (moveFilter !== "all" && m.status !== moveFilter) return false;
       if (parsedSearch.isEmpty) return true;
       return matchesCompiledSearchQuery(
-        [m.item?.customerName, m.item?.jobName, m.item?.productLineLabel, m.item?.leadSourceLabel],
+        [formatClientNameDisplay(m.item?.customerName), m.item?.jobName, m.item?.productLineLabel, m.item?.leadSourceLabel],
         parsedSearch
       );
     });

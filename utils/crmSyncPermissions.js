@@ -706,6 +706,8 @@ export function resolveCrmTabFieldLocks({
         projectCode: false,
         revenue: false,
         directCosts: false,
+        directContractorCosts: false,
+        directPassthroughCosts: false,
         contractorCosts: false,
         externalCosts: false,
         startDate: false,
@@ -736,12 +738,20 @@ export function resolveCrmTabFieldLocks({
     revenue: !isBothSidesAutoIgnored_(dashList, crmList, "revenue"),
     directCosts: Boolean(isJobCosting) ? false : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
     contractorCosts: Boolean(isJobCosting) ? false : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
+    directContractorCosts: Boolean(isJobCosting) ? false : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
     externalCosts: Boolean(
       isJobCosting &&
       hasExplicitCrmFieldMappings_(crmFieldMappings) &&
       hasMapping_(crmFieldMappings, "directCosts") &&
       !isBothSidesAutoIgnored_(dashList, crmList, "directCosts")
     ),
+    directPassthroughCosts: Boolean(isJobCosting)
+      ? Boolean(
+          hasExplicitCrmFieldMappings_(crmFieldMappings) &&
+          hasMapping_(crmFieldMappings, "directCosts") &&
+          !isBothSidesAutoIgnored_(dashList, crmList, "directCosts")
+        )
+      : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
     startDate: !isBothSidesAutoIgnored_(dashList, crmList, "startDate"),
     endDate: !isBothSidesAutoIgnored_(dashList, crmList, "endDate"),
     likelihood: isConfirmedTab ? false : !isBothSidesAutoIgnored_(dashList, crmList, "likelihood"),
@@ -849,15 +859,28 @@ export function isCrmJobFieldLocked(job, fieldKey, { crmTool = undefined, crmDri
   if (fieldKey === "likelihood" && tabKey === "Confirmed") return false;
 
   const lockedMap = crmFieldLocks?.[tabKey]?.lockedFields || null;
-  if (fieldKey === "contractorCosts") {
+  if (fieldKey === "contractorCosts" || fieldKey === "directContractorCosts") {
     if (Boolean(job?.isJobCosting || job?.rows?.[0]?.isJobCosting)) return false;
+    if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, fieldKey)) {
+      return Boolean(lockedMap[fieldKey]);
+    }
     if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, "contractorCosts")) {
       return Boolean(lockedMap.contractorCosts);
     }
     if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, "directCosts")) {
       return Boolean(lockedMap.directCosts);
     }
-    return true;
+    return false;
+  }
+  if (fieldKey === "directPassthroughCosts") {
+    if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, "directPassthroughCosts")) {
+      return Boolean(lockedMap.directPassthroughCosts);
+    }
+    const fallbackKey = Boolean(job?.isJobCosting || job?.rows?.[0]?.isJobCosting) ? "externalCosts" : "directCosts";
+    if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, fallbackKey)) {
+      return Boolean(lockedMap[fallbackKey]);
+    }
+    return false;
   }
   if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, fieldKey)) {
     return Boolean(lockedMap[fieldKey]);

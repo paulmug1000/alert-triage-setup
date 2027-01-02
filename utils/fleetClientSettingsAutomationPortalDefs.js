@@ -151,7 +151,7 @@ export const FLEET_AUTOMATION_PORTAL_SETTING_DEFS = Object.freeze([
     defaultValue: "5",
     jumpSection: "automation",
     jumpSettingId: "setting-automation-postMonthEndAlertDays",
-    keywords: "post month end job end project milestone alert grace days unbilled unreceived",
+    keywords: "post month end job end project milestone alert grace days unbilled unreceived retainer invoice",
   },
   {
     id: "automation.smartMatchingEnabled",

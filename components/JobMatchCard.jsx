@@ -11,7 +11,7 @@ import { resolveJobMatchCardPlacementTarget, shouldExcludeInvoiceSlotFromProject
 import { formatMoney, parseMoney } from "../utils/formatMoney";
 import { JobPushedDateText } from "./PushedDateIndicator";
 import { copyPushedDateFields } from "../utils/pipelineDateShiftHelpers";
-import { NO_CLIENT_NAME_LABEL, isNoClientNamePlaceholder } from "../utils/noClientNameHelpers";
+import { formatClientNameDisplay, NO_CLIENT_NAME_LABEL, isNoClientNamePlaceholder } from "../utils/noClientNameHelpers";
 
 /**
  * Normalizes either raw rows from fetchJobRowsForDisplay (which have isParent: true on row 0)
@@ -313,7 +313,7 @@ export default function JobMatchCard({
   const tabName = normalizedJob.tabName || parentRow.tabName || jobDetails?.tabName || "Confirmed";
   const isConfirmed = String(tabName).toLowerCase() === "confirmed";
 
-  const clientName = normalizedJob.client || parentRow.client || jobDetails?.clientName || jobDetails?.client || NO_CLIENT_NAME_LABEL;
+  const clientName = formatClientNameDisplay(normalizedJob.client || parentRow.client || jobDetails?.clientName || jobDetails?.client);
   const jobName = normalizedJob.jobName || parentRow.jobName || jobDetails?.jobName || "(No job name)";
   const projectCode = normalizedJob.projectCode || parentRow.projectCode || jobDetails?.projectCode || "";
   const jobType = isRetainer ? "Retainer" : "Project";

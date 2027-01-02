@@ -2008,6 +2008,9 @@ export function matchExpenseLearnedJob_(learnedBundle, learnedBillObj, job) {
     projectCode: j.projectCode,
     retainerSeriesId: j.retainerSeriesId || null,
     unevenSplit: j.unevenSplit || "",
+    uneven_split: j.unevenSplit || "",
+    job_type: j.projType || "",
+    projectRetainer: j.projType || "",
   });
   return res.matched ? res : null;
 }

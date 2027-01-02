@@ -1290,13 +1290,12 @@ function TriageSystemContent({
               if (!prev) return null;
               const prevId = String(prev.clientId || "").trim();
               const prevNameLower = String(prev.clientName || "").trim().toLowerCase();
-              return (
-                data.clients.find(
-                  (x) =>
-                    (prevId && String(x?.clientId || "").trim() === prevId) ||
-                    (prevNameLower && String(x?.clientName || "").trim().toLowerCase() === prevNameLower)
-                ) || prev
+              const found = data.clients.find(
+                (x) =>
+                  (prevId && String(x?.clientId || "").trim() === prevId) ||
+                  (prevNameLower && String(x?.clientName || "").trim().toLowerCase() === prevNameLower)
               );
+              return found || null;
             });
           }
           setAllClientsLoaded(true);
@@ -2675,6 +2674,9 @@ function TriageSystemContent({
           onSettingsModeChange={(m) => setActiveSettingsMode(m || "client")}
           onSelectClient={(cName) => {
             setSettingsClientName(cName || "");
+            if (managedClient && cName && managedClient.clientName !== cName) {
+              setManagedClient(cName);
+            }
             setSettingsSubsection("");
           }}
           onSelectSection={(sec) => {

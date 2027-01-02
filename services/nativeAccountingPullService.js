@@ -598,13 +598,20 @@ function getInvoiceFieldChanges_(oldRow, newRow, headersMap = INVOICE_LOG_HEADER
   return changes;
 }
 
-function compareInvoiceRowsEqual_(oldRowRead, newRowRaw) {
+function normalizePaymentsJsonCell_(rawVal) {
+  const cleaned = String(rawVal ?? "").replace(/^'/, "").trim();
+  return !cleaned || cleaned === "[]" ? "" : cleaned;
+}
+
+export function compareInvoiceRowsEqual_(oldRowRead, newRowRaw) {
   const changes = getInvoiceFieldChanges_(oldRowRead, newRowRaw, INVOICE_LOG_HEADERS_MAP, "Europe/London");
   const oldBk = String(oldRowRead?.[18] || "").replace(/^'/, "").trim();
   const newBk = String(newRowRaw?.[18] || "").replace(/^'/, "").trim();
   const oldMeta = String(oldRowRead?.[19] || "").replace(/^'/, "").trim();
   const newMeta = String(newRowRaw?.[19] || "").replace(/^'/, "").trim();
-  return changes.length === 0 && oldBk === newBk && oldMeta === newMeta;
+  const oldPay = normalizePaymentsJsonCell_(oldRowRead?.[20]);
+  const newPay = normalizePaymentsJsonCell_(newRowRaw?.[20]);
+  return changes.length === 0 && oldBk === newBk && oldMeta === newMeta && oldPay === newPay;
 }
 
 // ============================================================================
@@ -1133,10 +1140,53 @@ async function fetchQBTaxCodeRateMap_({ accessToken, realmId, fetchImpl }) {
   return map;
 }
 
+export function extractQuickBooksPaymentAllocations_(paymentDocs, targetTxnType = "Invoice") {
+  const dateMap = new Map(), amountByPaymentAndTarget = new Map();
+  const targetTypeLower = String(targetTxnType || "Invoice").trim().toLowerCase();
+  for (const p of Array.isArray(paymentDocs) ? paymentDocs : []) {
+    if (!p || typeof p !== "object") continue;
+    const pid = String(p.Id ?? "").trim();
+    if (!pid) continue;
+    if (p.TxnDate) dateMap.set(pid, p.TxnDate);
+    for (const line of Array.isArray(p.Line) ? p.Line : []) {
+      const lineAmt = Number(line?.Amount);
+      if (!Number.isFinite(lineAmt) || Math.abs(lineAmt) <= 0.005) continue;
+      const targets = (Array.isArray(line?.LinkedTxn) ? line.LinkedTxn : [])
+        .filter((lt) => String(lt?.TxnType || "").trim().toLowerCase() === targetTypeLower && String(lt?.TxnId ?? "").trim() !== "")
+        .map((lt) => String(lt.TxnId).trim());
+      if (targets.length === 0) continue;
+      const shareAmt = lineAmt / targets.length;
+      for (const tid of targets) amountByPaymentAndTarget.set(`${pid}::${tid}`, Math.round(((amountByPaymentAndTarget.get(`${pid}::${tid}`) || 0) + shareAmt) * 100) / 100);
+    }
+  }
+  return { dateMap, amountByPaymentAndTarget };
+}
+
+export function buildQuickBooksLinkedPaymentsList_({
+  linkedTxns, txnType = "Payment", targetDocId = "", dateMap = null, amountByPaymentAndTarget = null, scaleRatio = 1, currencyRate = undefined,
+}) {
+  if (!Array.isArray(linkedTxns) || linkedTxns.length === 0) return [];
+  const isBillPayment = txnType === "BillPayment", docId = String(targetDocId ?? "").trim(), seenPids = new Set(), out = [];
+  for (const txn of linkedTxns) {
+    if (!txn || typeof txn !== "object") continue;
+    const tType = String(txn.TxnType || "");
+    if (!(isBillPayment ? tType.startsWith("BillPayment") : tType === txnType)) continue;
+    const pid = String(txn.TxnId ?? "").trim();
+    if (pid) { if (seenPids.has(pid)) continue; seenPids.add(pid); }
+    const date = normalizeDateToYmd_((dateMap instanceof Map ? (dateMap.get(pid) ?? dateMap.get(txn.TxnId) ?? "") : "") || "");
+    const allocAmt = amountByPaymentAndTarget instanceof Map && pid && docId ? amountByPaymentAndTarget.get(`${pid}::${docId}`) : undefined;
+    const amount = Math.round((allocAmt !== undefined ? allocAmt : (Number(txn.Amount) || 0)) * (Number(scaleRatio) || 1) * 100) / 100;
+    if (!pid && !date && Math.abs(amount) <= 0.005) continue;
+    const entry = { paymentId: pid, date, amount };
+    if (currencyRate !== undefined) entry.currencyRate = currencyRate;
+    out.push(entry);
+  }
+  return out;
+}
+
 async function fetchQuickBooksPaymentDates_({ paymentIds, accessToken, realmId, fetchImpl, sleepImpl }) {
-  const dateMap = new Map();
-  const uniqueIds = Array.from(new Set(paymentIds || []));
-  if (uniqueIds.length === 0) return dateMap;
+  const uniqueIds = Array.from(new Set((paymentIds || []).map((id) => String(id).trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return { dateMap: new Map(), amountByPaymentAndTarget: new Map() };
   const safeRealmId = assertValidQBRealmId(realmId);
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const baseUrl = "https://quickbooks.api.intuit.com";
@@ -1145,10 +1195,11 @@ async function fetchQuickBooksPaymentDates_({ paymentIds, accessToken, realmId, 
     Accept: "application/json",
   };
 
+  const allPayments = [];
   for (let i = 0; i < uniqueIds.length; i += 30) {
     const batch = uniqueIds.slice(i, i + 30);
     const idList = batch.map((id) => `'${String(id).replace(/[^0-9a-zA-Z_-]/g, "")}'`).join(",");
-    const query = encodeURIComponent(`SELECT Id, TxnDate FROM Payment WHERE Id IN (${idList})`);
+    const query = encodeURIComponent(`SELECT * FROM Payment WHERE Id IN (${idList})`);
     const res = await fetchQuickBooksWithRetry_(
       `${baseUrl}/v3/company/${safeRealmId}/query?query=${query}`,
       { headers, fetchImpl, sleepImpl: sleeper },
@@ -1161,11 +1212,11 @@ async function fetchQuickBooksPaymentDates_({ paymentIds, accessToken, realmId, 
     }
     const payments = res.json?.QueryResponse?.Payment || [];
     for (const p of payments) {
-      if (p?.Id && p?.TxnDate) dateMap.set(p.Id, p.TxnDate);
+      if (p && typeof p === "object") allPayments.push(p);
     }
     if (i + 30 < uniqueIds.length) await sleeper(100);
   }
-  return dateMap;
+  return extractQuickBooksPaymentAllocations_(allPayments, "Invoice");
 }
 
 function isQuickBooksVoidedDoc_(doc) {
@@ -1328,7 +1379,7 @@ async function fetchQuickBooksInvoicesRows_({
     }
   }
 
-  const paymentDateMap = await fetchQuickBooksPaymentDates_({
+  const { dateMap: paymentDateMap, amountByPaymentAndTarget: paymentAmountMap } = await fetchQuickBooksPaymentDates_({
     paymentIds: paymentIdsToFetch,
     accessToken,
     realmId: safeRealmId,
@@ -1441,8 +1492,8 @@ async function fetchQuickBooksInvoicesRows_({
     if (Array.isArray(inv.LinkedTxn)) {
       let latestDate = "";
       for (const txn of inv.LinkedTxn) {
-        if (txn.TxnType === "Payment" && paymentDateMap.has(txn.TxnId)) {
-          const pDate = paymentDateMap.get(txn.TxnId);
+        if (txn.TxnType === "Payment" && paymentDateMap.has(String(txn.TxnId))) {
+          const pDate = paymentDateMap.get(String(txn.TxnId));
           if (pDate > latestDate) latestDate = pDate;
         } else if (txn.TxnType === "CreditMemo" && creditMemoDateById.has(String(txn.TxnId))) {
           const cmDate = creditMemoDateById.get(String(txn.TxnId));
@@ -1557,16 +1608,14 @@ async function fetchQuickBooksInvoicesRows_({
             lineSummary.lineBreakdownJson,
             "",
             JSON.stringify(
-              Array.isArray(inv.LinkedTxn)
-                ? inv.LinkedTxn
-                    .filter((txn) => txn?.TxnType === "Payment")
-                    .map((txn) => ({
-                      paymentId: String(txn.TxnId || "").trim(),
-                      date: normalizeDateToYmd_(paymentDateMap.get(txn.TxnId) || ""),
-                      amount: Math.round((Number(txn.Amount) || 0) * 100) / 100,
-                    }))
-                    .filter((p) => Boolean(p.paymentId || p.date || Math.abs(p.amount) > 0.005))
-                : []
+              buildQuickBooksLinkedPaymentsList_({
+                linkedTxns: inv.LinkedTxn,
+                txnType: "Payment",
+                targetDocId: inv.Id,
+                dateMap: paymentDateMap,
+                amountByPaymentAndTarget: paymentAmountMap,
+                scaleRatio: effectiveTotal > 0 ? lineTotal / effectiveTotal : 1 / validLines.length,
+              })
             ),
           ]);
         });
@@ -1601,16 +1650,14 @@ async function fetchQuickBooksInvoicesRows_({
         wholeSummary.lineBreakdownJson,
         "",
         JSON.stringify(
-          Array.isArray(inv.LinkedTxn)
-            ? inv.LinkedTxn
-                .filter((txn) => txn?.TxnType === "Payment")
-                .map((txn) => ({
-                  paymentId: String(txn.TxnId || "").trim(),
-                  date: normalizeDateToYmd_(paymentDateMap.get(txn.TxnId) || ""),
-                  amount: Math.round((Number(txn.Amount) || 0) * 100) / 100,
-                }))
-                .filter((p) => Boolean(p.paymentId || p.date || Math.abs(p.amount) > 0.005))
-            : []
+          buildQuickBooksLinkedPaymentsList_({
+            linkedTxns: inv.LinkedTxn,
+            txnType: "Payment",
+            targetDocId: inv.Id,
+            dateMap: paymentDateMap,
+            amountByPaymentAndTarget: paymentAmountMap,
+            scaleRatio: 1,
+          })
         ),
       ]);
     }
@@ -1627,8 +1674,8 @@ async function fetchQuickBooksInvoicesRows_({
     if (Array.isArray(cm.LinkedTxn)) {
       let latestDate = "";
       for (const txn of cm.LinkedTxn) {
-        if (txn?.TxnType === "Payment" && paymentDateMap.has(txn.TxnId)) {
-          const pDate = paymentDateMap.get(txn.TxnId);
+        if (txn?.TxnType === "Payment" && paymentDateMap.has(String(txn.TxnId))) {
+          const pDate = paymentDateMap.get(String(txn.TxnId));
           if (pDate > latestDate) latestDate = pDate;
         }
       }
@@ -2301,6 +2348,7 @@ export function buildQBBillDetails_({
   totalTax = null,
   creditRatio = 1,
   paymentDatesMap = null,
+  paymentAmountMap = null,
 }) {
   if (!item || !line) return {};
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -2518,20 +2566,7 @@ export function buildQBBillDetails_({
     unitPrice: curMeta.unitPrice,
     taxType: curMeta.taxType,
     hasAttachments: null,
-    payments: Array.isArray(item.LinkedTxn)
-      ? item.LinkedTxn
-          .filter((txn) => txn?.TxnType && String(txn.TxnType).startsWith("BillPayment"))
-          .map((txn) => ({
-            paymentId: String(txn.TxnId || "").trim(),
-            date:
-              paymentDatesMap instanceof Map
-                ? normalizeDateToYmd_(paymentDatesMap.get(txn.TxnId) || "")
-                : "",
-            amount: round2(Number(txn.Amount) || 0),
-            currencyRate,
-          }))
-          .filter((p) => Boolean(p.paymentId || p.date || Math.abs(p.amount) > 0.005))
-      : [],
+    payments: buildQuickBooksLinkedPaymentsList_({ linkedTxns: item.LinkedTxn, txnType: "BillPayment", targetDocId: item.Id, dateMap: paymentDatesMap, amountByPaymentAndTarget: paymentAmountMap, currencyRate }),
     parentTotals: {
       subTotal: round2(computedLineNet * effectiveCreditRatio),
       taxTotal: round2(computedTotalTax * effectiveCreditRatio),
@@ -3167,18 +3202,18 @@ async function fetchXeroCostTransactions_({
 }
 
 async function fetchQBBillPaymentDates_({ paymentIds, accessToken, realmId, fetchImpl, sleepImpl }) {
-  const dateMap = new Map();
   const safeRealmId = assertValidQBRealmId(realmId);
-  const uniqueIds = Array.from(new Set(paymentIds || []));
-  if (uniqueIds.length === 0) return dateMap;
+  const uniqueIds = Array.from(new Set((paymentIds || []).map((id) => String(id).trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return { dateMap: new Map(), amountByPaymentAndTarget: new Map() };
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const baseUrl = "https://quickbooks.api.intuit.com";
   const headers = { Authorization: `Bearer ${accessToken}`, Accept: "application/json" };
 
+  const allBillPayments = [];
   for (let i = 0; i < uniqueIds.length; i += 30) {
     const batch = uniqueIds.slice(i, i + 30);
     const idList = batch.map((id) => `'${String(id).replace(/[^0-9a-zA-Z_-]/g, "")}'`).join(",");
-    const query = encodeURIComponent(`SELECT Id, TxnDate FROM BillPayment WHERE Id IN (${idList})`);
+    const query = encodeURIComponent(`SELECT * FROM BillPayment WHERE Id IN (${idList})`);
     const res = await fetchQuickBooksWithRetry_(
       `${baseUrl}/v3/company/${safeRealmId}/query?query=${query}`,
       { headers, fetchImpl, sleepImpl: sleeper },
@@ -3188,11 +3223,11 @@ async function fetchQBBillPaymentDates_({ paymentIds, accessToken, realmId, fetc
       throw new Error(`QuickBooks BillPayment lookup failed (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
     }
     for (const p of res.json?.QueryResponse?.BillPayment || []) {
-      if (p?.Id && p?.TxnDate) dateMap.set(p.Id, p.TxnDate);
+      if (p && typeof p === "object") allBillPayments.push(p);
     }
     if (i + 30 < uniqueIds.length) await sleeper(50);
   }
-  return dateMap;
+  return extractQuickBooksPaymentAllocations_(allBillPayments, "Bill");
 }
 
 async function fetchQBCostTransactions_({
@@ -3239,6 +3274,7 @@ async function fetchQBCostTransactions_({
   }
 
   const paymentDatesMap = new Map();
+  const billPaymentAmountMap = new Map();
   const fetchAllExpenses = true;
   const fetchedXeroBillIds = new Set();
 
@@ -3262,7 +3298,7 @@ async function fetchQBCostTransactions_({
           let latestDate = "";
           for (const txn of item.LinkedTxn) {
             if (txn.TxnType && txn.TxnType.startsWith("BillPayment")) {
-              const pDate = paymentDatesMap.get(txn.TxnId);
+              const pDate = paymentDatesMap.get(String(txn.TxnId));
               if (pDate && (!latestDate || pDate > latestDate)) latestDate = pDate;
             }
           }
@@ -3552,6 +3588,7 @@ async function fetchQBCostTransactions_({
               totalLineNet,
               totalTax,
               paymentDatesMap,
+              paymentAmountMap: billPaymentAmountMap,
               creditRatio,
             }),
           });
@@ -3607,14 +3644,9 @@ async function fetchQBCostTransactions_({
   }
   const bills = Array.from(billsById.values());
   const paymentIds = getPaymentIdsFromBills(bills);
-  const fetchedMap = await fetchQBBillPaymentDates_({
-    paymentIds,
-    accessToken,
-    realmId: safeRealmId,
-    fetchImpl,
-    sleepImpl: sleeper,
-  });
-  fetchedMap.forEach((v, k) => paymentDatesMap.set(k, v));
+  const fetchedBillPayments = await fetchQBBillPaymentDates_({ paymentIds, accessToken, realmId: safeRealmId, fetchImpl, sleepImpl: sleeper });
+  fetchedBillPayments.dateMap.forEach((v, k) => paymentDatesMap.set(String(k), v));
+  fetchedBillPayments.amountByPaymentAndTarget.forEach((v, k) => billPaymentAmountMap.set(k, v));
   processQBLines(bills, "Bill");
 
   const purchases = await queryPaginatedQbEntity("Purchase");

@@ -1947,6 +1947,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             fromCache: true,
             pipelineChecked: hasPipelineCheckedFlag_(memoryRow.dataSnapshot) || Boolean(alert._pipelineChecked),
             previousIgnoreReason: await findPreviousIgnoreReason(memoryRows, alert),
+            smartMatchingEnabled: Boolean(learnedBundle?.enabled),
             ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}),
             ...(cachedAccountingTool ? { accountingTool: cachedAccountingTool } : {}),
             ...(cacheUpdatedAlertPatch ? { updatedAlertPatch: cacheUpdatedAlertPatch } : {}),
@@ -2284,6 +2285,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           alertId: alert.rowNumber,
           previousIgnoreReason,
           updatedAlertPatch,
+          smartMatchingEnabled: Boolean(learnedBundle?.enabled),
           ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
         });
       }
@@ -2878,6 +2880,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           alertId: alert.rowNumber,
           previousIgnoreReason,
           updatedAlertPatch,
+          smartMatchingEnabled: Boolean(learnedBundle?.enabled),
           ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
         });
       }
@@ -2941,6 +2944,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         options: fallbackOptions,
         alertId: alert.rowNumber,
         previousIgnoreReason,
+        smartMatchingEnabled: Boolean(learnedBundle?.enabled),
         ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
       });
     }
@@ -3880,6 +3884,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         options: [tier1Option],
         alertId: alert.rowNumber,
         previousIgnoreReason,
+        smartMatchingEnabled: Boolean(learnedBundle?.enabled),
         ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
       });
     }
@@ -3942,6 +3947,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         options: aiInvOptions,
         alertId: alert.rowNumber,
         previousIgnoreReason,
+        smartMatchingEnabled: Boolean(learnedBundle?.enabled),
         ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
       });
     }
@@ -4568,6 +4574,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       alertId: alert.rowNumber,
       pipelineChecked: invPipelineChecked,
       previousIgnoreReason,
+      smartMatchingEnabled: Boolean(learnedBundle?.enabled),
       ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
       ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}),
     });

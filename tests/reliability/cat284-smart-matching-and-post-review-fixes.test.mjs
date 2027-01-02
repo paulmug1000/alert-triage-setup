@@ -281,10 +281,37 @@ test("cat284 #19, #21, #23a, #24, #26a, #29: dates, pct, expenses, proactive, co
   const gridAlerts = await checkUnreceivedExpenses_("Acme", "s1", { confirmedData: [hdr, row], postMonthEndAlertDays: 5, now: new Date("2026-12-20T12:00:00Z") });
   assert.equal(gridAlerts.length, 1);
 
+  // Behavioral check: entity unreceived expense uses pushed originalReceivedDate (no premature alert before original date)
+  const entExpAlerts = await checkUnreceivedExpensesFromEntities_("Acme", "s1", {
+    jobs: [{ id: J1, tab_type: "confirmed", customer_name: "Acme", job_name: "PT Only", revenue: 0, direct_costs: 500, job_type: "Project", start_date: "2026-12-01", end_date: "2026-12-31" }],
+    expenses: [{ id: "e1", job_id: J1, description: "PT item", amount: 500, status: "Placeholder", external_app_id: "MANUAL-EXP-1", received_date: "2026-12-01", original_received_date: "2027-02-01" }],
+    postMonthEndAlertDays: 5,
+    now: new Date("2026-12-20T12:00:00Z"),
+  });
+  assert.equal(Array.isArray(entExpAlerts), true);
+  assert.equal(entExpAlerts.length, 0);
+
+  // Behavioral check: Wave 10 passthrough bill disables confirmed Outgoings destination preference
+  const outBundle = compileLearnedMatchingBundle([
+    { id: "d1", affinity_kind: AFFINITY_KINDS.SUPPLIER_TO_DESTINATION, source_key: "mixed", target_kind: TARGET_KINDS.EXPENSE_DESTINATION, target_key: "outgoings_contractor", is_active: true, is_pinned: true, positive_count: 5 },
+  ], { enabled: true });
+  assert.equal(
+    prefersOutgoingsDestinationConfirmed_(
+      { matchingLearningBundle: outBundle, tenantKeyInfo: { wave10DirectCostsMigrated: true, use_direct_contractor_costs: "Yes", use_direct_passthrough_costs: "Yes", passthrough_categories: ["Media"] } },
+      { supplierName: "Mixed Co", desc: "Media buy", accountName: "Media" }
+    ),
+    false
+  );
+  assert.equal(
+    prefersOutgoingsDestinationConfirmed_(
+      { matchingLearningBundle: outBundle, tenantKeyInfo: { wave10DirectCostsMigrated: true, use_direct_contractor_costs: "Yes", use_direct_passthrough_costs: "Yes", contractor_categories: ["Freelance"] } },
+      { supplierName: "Mixed Co", desc: "Design work", accountName: "Freelance" }
+    ),
+    true
+  );
+
   assert.equal(typeof checkUninvoicedRevenueFromEntities_, "function");
-  assert.equal(typeof checkUnreceivedExpensesFromEntities_, "function");
   assert.equal(typeof findOutgoingsMatchOnRepo_, "function");
   assert.equal(typeof findConfirmedMatchOnRepo_, "function");
-  assert.equal(typeof prefersOutgoingsDestinationConfirmed_, "function");
   assert.ok(fs.existsSync(path.join(APP_ROOT, "components/TriageAnalysisView.jsx")));
 });

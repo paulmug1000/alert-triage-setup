@@ -156,7 +156,7 @@ function isJobRetainer_(job) {
   return String(job.job_type || "").toLowerCase().includes("retainer") || Boolean(job.retainer_series_id);
 }
 
-function findTargetRetainerJob_(bundle, { jobUuid, retainerPeriodId, retainerSeriesId, parentRowNum, client, jobName }) {
+export function findTargetRetainerJob_(bundle, { jobUuid, retainerPeriodId, retainerSeriesId, parentRowNum, client, jobName }) {
   const confirmed = bundle?.jobsByTab?.Confirmed || [];
   if (jobUuid) {
     const j = bundle?.relLookup?.jobsByUuid?.get(jobUuid) || confirmed.find((x) => x.id === jobUuid);
@@ -193,7 +193,7 @@ function findTargetRetainerJob_(bundle, { jobUuid, retainerPeriodId, retainerSer
   return null;
 }
 
-function resolveTargetPeriod_({
+export function resolveTargetPeriod_({
   targetJob,
   bundle,
   retainerPeriodId = null,
@@ -325,7 +325,7 @@ function resolveTargetPeriod_({
   };
 }
 
-async function lookupAccountingInvoice_(supabase, clientId, invoiceNo, accountingInvoiceId = null) {
+export async function lookupAccountingInvoice_(supabase, clientId, invoiceNo, accountingInvoiceId = null) {
   const selectCols =
     "id, external_id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_paid, amount_due, recharged_amount, line_items, record_kind, currency_code, currency_rate, raw_row, credit_note_meta";
   if (accountingInvoiceId && /^[0-9a-f-]{36}$/i.test(String(accountingInvoiceId).trim())) {
@@ -366,7 +366,7 @@ async function lookupAccountingInvoice_(supabase, clientId, invoiceNo, accountin
   return matched || null;
 }
 
-function normalizeHomeInvoiceAmounts_(acctInv, tenantKeyInfo) {
+export function normalizeHomeInvoiceAmounts_(acctInv, tenantKeyInfo) {
   if (!acctInv) return null;
   const accountingTool = String(
     tenantKeyInfo?.accounting_tool || tenantKeyInfo?.key_info_extra?.accountingTool || ""
@@ -461,7 +461,7 @@ async function loadTargetedJobsBundleForMove_(supabase, sbCtx, { jobUuid = null,
   };
 }
 
-function findSourceJobAndInvoice_(bundle, targetJobId, { acctInvId = null, invoiceNo = "", possibleMatchConfirmedRow = null, sourceJobUuid = null, sourceInvoiceUuid = null } = {}) {
+export function findSourceJobAndInvoice_(bundle, targetJobId, { acctInvId = null, invoiceNo = "", possibleMatchConfirmedRow = null, sourceJobUuid = null, sourceInvoiceUuid = null } = {}) {
   const confirmed = bundle?.jobsByTab?.Confirmed || [];
   const normRef = normalizeRefKey_(invoiceNo);
 

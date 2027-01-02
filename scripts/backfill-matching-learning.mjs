@@ -8,6 +8,7 @@
  *   node scripts/backfill-matching-learning.mjs --client="Foo" # dry-run (single client)
  *   node scripts/backfill-matching-learning.mjs --apply        # write to pulse_matching_affinities
  *   node scripts/backfill-matching-learning.mjs --replace-backfill --apply  # refresh unpinned backfill rows
+ *   node scripts/backfill-matching-learning.mjs --include-disabled # include clients with smart matching off
  *
  * Defaults strictly to `--dry-run` (zero DB writes) per AGENTS.md Rule 15.
  * ============================================================================
@@ -41,12 +42,14 @@ function loadEnvLocal() {
 function parseArgs(argv) {
   let apply = false;
   let replaceBackfill = false;
+  let includeDisabled = false;
   let clientFilter = "";
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || "");
     if (arg === "--apply") apply = true;
     else if (arg === "--dry-run") apply = false;
     else if (arg === "--replace-backfill") replaceBackfill = true;
+    else if (arg === "--include-disabled") includeDisabled = true;
     else if (arg.startsWith("--client=")) {
       const v = arg.slice(9).replace(/^["']|["']$/g, "").trim();
       if (!v) throw new Error("--client= requires a non-empty client name.");
@@ -58,15 +61,15 @@ function parseArgs(argv) {
       if (!clientFilter) throw new Error("--client requires a non-empty client name.");
       i += 1;
     } else {
-      throw new Error(`Unknown argument: "${arg}". Supported flags: --dry-run, --apply, --replace-backfill, --client=<name>.`);
+      throw new Error(`Unknown argument: "${arg}". Supported flags: --dry-run, --apply, --replace-backfill, --include-disabled, --client=<name>.`);
     }
   }
-  return { apply, replaceBackfill, clientFilter };
+  return { apply, replaceBackfill, includeDisabled, clientFilter };
 }
 
 async function main() {
   loadEnvLocal();
-  const { apply, replaceBackfill, clientFilter } = parseArgs(process.argv.slice(2));
+  const { apply, replaceBackfill, includeDisabled, clientFilter } = parseArgs(process.argv.slice(2));
   const dryRun = !apply;
 
   const { getSupabaseAdmin, isSupabaseConfigured } = await import("../services/supabaseClient.js");
@@ -78,6 +81,7 @@ async function main() {
 
   const { seedClientMatchingAffinitiesFromHistory } = await import("../services/matchingLearningService.js");
   const { checkMatchingLearningSchemaStatus } = await import("../services/matchingLearningSchemaStatus.js");
+  const { isSmartMatchingEnabled } = await import("../utils/matchingLearningEngine.js");
 
   const schema = await checkMatchingLearningSchemaStatus({ supabase, forceRefresh: true });
   if (!dryRun && !schema.affinitiesTableReady) {
@@ -98,6 +102,7 @@ async function main() {
   let totalUpserted = 0;
   let totalSkipped = 0;
   let totalDeleted = 0;
+  let skippedDisabled = 0;
   let errorCount = 0;
 
   for (const client of clients) {
@@ -105,6 +110,18 @@ async function main() {
     const cname = String(client.client_name || "").trim();
     if (!cid || !cname) continue;
     try {
+      if (!includeDisabled) {
+        const { data: tki } = await supabase
+          .from("tenant_key_info")
+          .select("automation_config")
+          .eq("client_id", cid)
+          .maybeSingle();
+        if (tki && !isSmartMatchingEnabled(tki)) {
+          skippedDisabled += 1;
+          console.log(`  ${cname.padEnd(32)} skipped (smart matching disabled)`);
+          continue;
+        }
+      }
       const res = await seedClientMatchingAffinitiesFromHistory(supabase, {
         clientId: cid,
         clientName: cname,
@@ -145,6 +162,7 @@ async function main() {
   }
   console.log(`By domain kind:             ${JSON.stringify(fleetByKind)}`);
   console.log(`By confidence tier:         ${JSON.stringify(fleetByTier)}`);
+  console.log(`Skipped (disabled):         ${skippedDisabled}`);
   console.log(`Errors:                     ${errorCount}`);
   console.log(`Mode:                       ${dryRun ? "DRY-RUN (no writes performed)" : "APPLIED"}\n`);
   if (errorCount > 0) process.exitCode = 1;

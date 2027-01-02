@@ -425,6 +425,14 @@ export function synthesizeAccountingInvoiceRow(rec, headers = []) {
     if (cnCol >= 0 && (!hasRaw || cnMetaStr)) {
       put(cnCol, cnMetaStr, { allowAppend: true });
     }
+    const payCol = findCol(["payments", "paymenthistory", "linkedtxn"], 20);
+    const payStr =
+      Array.isArray(rec.payments) && rec.payments.length > 0
+        ? JSON.stringify(rec.payments)
+        : "";
+    if (payCol >= 0 && (!hasRaw || payStr)) {
+      put(payCol, payStr, { allowAppend: true });
+    }
   }
 
   let maxCol = Math.max(out.length, hdrs.length);

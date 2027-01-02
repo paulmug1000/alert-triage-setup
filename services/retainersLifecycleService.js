@@ -1,5 +1,6 @@
 import { withRetry, extractSheetIdFromUrl, sanitizeFormulaInput } from "./sheetsClient.js";
 import { resolveZeroSafeDaysToPay, resolveZeroSafeDaysString } from "../utils/daysToPayHelpers.js";
+import { normalizeEditableClientName } from "../utils/noClientNameHelpers.js";
 import { getToleranceValues, checkAllGASLocks } from "./sharedHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { resolveClientNameBySheetId, getAllClients, resolveMasterSheetIdForClient_ } from "./workspaces.js";
@@ -3051,9 +3052,10 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
     return res.status(400).json({ success: false, error: "clientSheetId and job object are required" });
   }
 
-  const newClient = String(job.client || "").trim();
+  const newClient = normalizeEditableClientName(job.client);
   const newSeriesName = String(job.jobName || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
-  if (!newClient || !newSeriesName) {
+  const allowBlank = Boolean(job.retainerSeriesId || job.jobUuid || (!normalizeEditableClientName(job.originalClient) && (job.originalJobName || job.sheetRow || job.varSeriesMonths?.some((m) => m?.jobUuid || m?.sheetRow))));
+  if ((!newClient && !allowBlank) || !newSeriesName) {
     return res.status(400).json({ success: false, error: "Client name and job name are required." });
   }
 

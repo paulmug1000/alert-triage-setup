@@ -10,7 +10,7 @@ import { loadClientCrmOverrides, wasStageDealFoundAtOverride_ } from "./crmOverr
 import { enrichStaleCrmOverrideAlerts } from "./crmOverrideStaleEnrichmentHelper.js";
 import { CRM_OVERRIDE_FIELD_LABELS, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
 import { findPossibleRetainerInvoiceFromEntities_, checkRetainerInvoicesFromEntities_, checkCRMWipeFromEntities_, checkCrmSyncBlockedFromEntities_, checkCrmIllegalDataCorrectionsFromEntities_, checkRevenueMismatchFromEntities_, checkDirectCostsMismatchFromEntities_, checkPipelineConfirmedOverlapFromEntities_, checkRetainerShrinkBlockedFromEntities_, checkUninvoicedNewJobsFromEntities_, checkUninvoicedRevenueFromEntities_, checkDeletedInvoicesFromEntities_, checkJobStructureErrorsFromEntities_, checkDeletedExpensesFromEntities_, checkUnreceivedExpensesFromEntities_, FX_RETAINER_TOLERANCE_PCT, resolveProactiveBaseCurrency_, buildAccountingInvoiceCurrencyIndex_, hasForeignCurrencyRetainerInvoice_, isFutureOrUnstartedDraftRetainerPeriod_, buildCreditNoteAllocationIndex_, resolveEffectiveFixedRetainerChildBuckets_, buildAccountingInvoiceLineItemsIndex_, lookupAccountingInvoiceLineItems_, resolveFixedRetainerChildSchedule_, checkRetainerScheduleAnomaliesFromEntities_, checkSheetBridgeRetainerEditsFromEntities_, checkDuplicateConfirmedJobsFromEntities_ } from "./proactiveEntityChecks.js";
-import { classifyPossibleRetainerInvoiceMatch, buildPossibleRetainerMatchDetailText } from "../utils/retainerPossibleMatchHelpers.js";
+import { classifyPossibleRetainerInvoiceMatch, buildPossibleRetainerMatchDetailText, buildPossibleRetainerMatchAlertFields } from "../utils/retainerPossibleMatchHelpers.js";
 
 function extractSheetRowInvoiceSlotsForFx_(row) {
   if (!Array.isArray(row)) return [];
@@ -125,12 +125,13 @@ function detectSheetSlotListPeriodMultiplier_(invoices = [], monthlyRevenue = 0)
 function extractSheetRowExpensesForRec_(row) {
   if (!Array.isArray(row)) return [];
   const defs = [
-    { amt: 76, st: 79, ref: 81 },
-    { amt: 83, st: 86, ref: 88 },
-    { amt: 90, st: 93, ref: 95 },
+    { desc: 75, amt: 76, st: 80, ref: 81 },
+    { desc: 82, amt: 83, st: 87, ref: 88 },
+    { desc: 89, amt: 90, st: 94, ref: 95 },
   ];
   return defs.map((s, slotIndex) => ({
     slotIndex,
+    description: String(row[s.desc] ?? "").trim(),
     amountRaw: row[s.amt],
     amountNum: parseMoney_(row[s.amt]),
     status: String(row[s.st] ?? "").trim(),
@@ -152,6 +153,7 @@ export {
   deduplicateProactiveJobAlerts_,
   collectSupersedingUninvoicedJobKeys,
   filterSupersededUninvoicedNewJobSweepItems,
+  isFinishedUninvoicedNewJobAlert,
 } from "./utils/proactiveJobAlertSuperseding.js";
 
 export function parseConfirmedDate_(val) {
@@ -176,6 +178,10 @@ export function parseConfirmedDate_(val) {
   if (m) {
     const yr = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
     return new Date(yr, months[m[2]], parseInt(m[1], 10));
+  }
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
+  if (isoM) {
+    return new Date(parseInt(isoM[1], 10), parseInt(isoM[2], 10) - 1, parseInt(isoM[3], 10));
   }
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
@@ -480,7 +486,7 @@ export async function findPossibleRetainerInvoice_(masterSheetId, clientSheetId,
 
     if (confData && confData.length > 0) {
       const refCols = [42, 49, 56];
-      let attachedRow = null, attachedJobStart = null, attachedJobEnd = null, attachedJobInvCount = 0;
+      let attachedRow = null, attachedParentRow = null, attachedJobClient = "", attachedJobName = "", attachedJobProjectCode = "", attachedJobStart = null, attachedJobEnd = null, attachedJobInvCount = 0;
 
       for (let cr = 1; cr < confData.length; cr++) {
         const crow = confData[cr];
@@ -491,6 +497,10 @@ export async function findPossibleRetainerInvoice_(masterSheetId, clientSheetId,
             let parentIdx = cr;
             while (parentIdx > 0 && !(confData[parentIdx][32] && confData[parentIdx][37] && confData[parentIdx][38])) parentIdx--;
             const parentRow = confData[parentIdx];
+            attachedParentRow = parentIdx + 1;
+            attachedJobClient = String(parentRow[0] || "").trim();
+            attachedJobName = String(parentRow[1] || "").trim();
+            attachedJobProjectCode = String(parentRow[2] || "").trim();
             attachedJobStart = parentRow[37];
             attachedJobEnd = parentRow[38];
             attachedJobInvCount = 0;
@@ -512,6 +522,10 @@ export async function findPossibleRetainerInvoice_(masterSheetId, clientSheetId,
         result.confidence = "high";
       } else {
         result.attachedToRow = attachedRow;
+        result.attachedParentRow = attachedParentRow;
+        result.attachedJobClient = attachedJobClient;
+        result.attachedJobName = attachedJobName;
+        result.attachedJobProjectCode = attachedJobProjectCode;
         if (attachedJobInvCount === 1 && attachedJobStart && attachedJobEnd) {
           const jStart = parseConfirmedDate_(attachedJobStart);
           const jEnd = parseConfirmedDate_(attachedJobEnd);
@@ -540,7 +554,12 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
   try {
     const data = sharedData?.confirmedData || [];
     if (data.length < 2) return alerts;
-    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date();
+    today.setHours(0, 0, 0, 0);
+    const graceDays = parsePostMonthEndAlertDays(
+      sharedData?.postMonthEndAlertDays,
+      DEFAULT_POST_MONTH_END_ALERT_DAYS
+    );
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const fmtDate = (d) => `${d.getDate()}-${months[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
     const lineItemsIndex = buildAccountingInvoiceLineItemsIndex_(sharedData);
@@ -672,6 +691,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
 
       // Check all child rows in sequence for any overdue uninvoiced row (even if later rows already have Sent/Paid invoices)
       let hasUnsentScheduled = false;
+      let hasUnsentWithinGrace = false;
       let unsentSendDate = null;
       for (let k = 0; k < childRows.length; k++) {
         const cr2 = childRows[k].row;
@@ -710,10 +730,13 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
             }
           }
 
-          if (effectiveSendDate2 < today) {
+          const daysPast = Math.round((today.getTime() - effectiveSendDate2.getTime()) / 86400000);
+          if (daysPast > graceDays) {
             hasUnsentScheduled = true;
             unsentSendDate = effectiveSendDate2;
             break;
+          } else if (daysPast >= 0) {
+            hasUnsentWithinGrace = true;
           }
         }
         if (hasUnsentScheduled) break;
@@ -745,17 +768,12 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
           endDate: fmtDate(endDate),
           lastInvoiceDate: lastRealSent ? fmtDate(lastRealSent) : "",
           expectedByDate: fmtDate(unsentSendDate),
-          possibleMatchInvoiceNo: possibleMatch1?.invoiceNo || "", possibleMatchAmount: String(possibleMatch1?.amount || ""),
-          possibleMatchSentDate: possibleMatch1?.sentDate || "", possibleMatchVatAmount: String(possibleMatch1?.vatAmount || 0),
-          possibleMatchStatus: possibleMatch1?.status || "", possibleMatchConfidence: possibleMatch1?.confidence || "",
-          possibleMatchConfirmedRow: possibleMatch1?.attachedToRow ? String(possibleMatch1.attachedToRow) : "",
-          possibleMatchCase: matchInfo1.possibleMatchCase,
-          ...(matchInfo1.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfo1.retainerFeeAmount) } : {}),
-          ...(matchInfo1.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfo1.adjustmentAmount) } : {}),
-          ...(matchInfo1.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfo1.adjustmentSummary } : {}),
+          ...buildPossibleRetainerMatchAlertFields(possibleMatch1, matchInfo1),
         });
         continue;
       }
+
+      if (hasUnsentWithinGrace) continue;
 
       if (sentInvoices.length === 0) continue;
 
@@ -787,7 +805,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
         }
       }
 
-      const expectedBy = new Date(lastInvoice.getTime() + (frequencyDays + 5) * 24 * 60 * 60 * 1000);
+      const expectedBy = new Date(lastInvoice.getTime() + (frequencyDays + graceDays) * 24 * 60 * 60 * 1000);
       expectedBy.setHours(0, 0, 0, 0);
       const nextPeriodStart = new Date(lastInvoice.getTime() + frequencyDays * 24 * 60 * 60 * 1000);
 
@@ -810,7 +828,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
         expectedTotalPeriods > 0 && sentInvoiceRowCount >= expectedTotalPeriods;
 
       if (
-        today > expectedBy &&
+        Math.round((today.getTime() - nextPeriodStart.getTime()) / 86400000) > graceDays &&
         effectiveEndForSchedule > nextPeriodStart &&
         !contractFullyInvoiced &&
         !allExpectedPeriodsSent
@@ -833,14 +851,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
           stableJobKey: `${clientNameRow}|${jobName}`, revenue: String(revenue || ""),
           startDate: startDate ? fmtDate(startDate) : "",
           endDate: fmtDate(endDate), frequencyDays, lastInvoiceDate: fmtDate(lastInvoice), expectedByDate: fmtDate(expectedBy),
-          possibleMatchInvoiceNo: possibleMatch2?.invoiceNo || "", possibleMatchAmount: String(possibleMatch2?.amount || ""),
-          possibleMatchSentDate: possibleMatch2?.sentDate || "", possibleMatchVatAmount: String(possibleMatch2?.vatAmount || 0),
-          possibleMatchStatus: possibleMatch2?.status || "", possibleMatchConfidence: possibleMatch2?.confidence || "",
-          possibleMatchConfirmedRow: possibleMatch2?.attachedToRow ? String(possibleMatch2.attachedToRow) : "",
-          possibleMatchCase: matchInfo2.possibleMatchCase,
-          ...(matchInfo2.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfo2.retainerFeeAmount) } : {}),
-          ...(matchInfo2.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfo2.adjustmentAmount) } : {}),
-          ...(matchInfo2.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfo2.adjustmentSummary } : {}),
+          ...buildPossibleRetainerMatchAlertFields(possibleMatch2, matchInfo2),
         });
       }
     }
@@ -870,7 +881,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
           const day = Math.min(vrMeta.sendDay || 28, new Date(mStart.getFullYear(), mStart.getMonth() + 1, 0).getDate());
           expectedSendDate = new Date(mStart.getFullYear(), mStart.getMonth(), day);
         }
-        if (expectedSendDate >= today) continue;
+        if (Math.round((today.getTime() - expectedSendDate.getTime()) / 86400000) <= graceDays) continue;
 
         const monthlyRevenue = parseFloat(String(revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
         const possibleMatch = await findPossibleRetainerInvoice_(masterSheetId, clientSheetId, clientNameRow, expectedSendDate, sharedData, sheets, r);
@@ -897,17 +908,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
           endDate: fmtDate(mEnd),
           expectedByDate: expectedDateStr,
           isVariableRetainer: true,
-          possibleMatchInvoiceNo: possibleMatch?.invoiceNo || "",
-          possibleMatchAmount: String(possibleMatch?.amount || ""),
-          possibleMatchSentDate: possibleMatch?.sentDate || "",
-          possibleMatchVatAmount: String(possibleMatch?.vatAmount || 0),
-          possibleMatchStatus: possibleMatch?.status || "",
-          possibleMatchConfidence: possibleMatch?.confidence || "",
-          possibleMatchConfirmedRow: possibleMatch?.attachedToRow ? String(possibleMatch.attachedToRow) : "",
-          possibleMatchCase: matchInfoVar.possibleMatchCase,
-          ...(matchInfoVar.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfoVar.retainerFeeAmount) } : {}),
-          ...(matchInfoVar.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfoVar.adjustmentAmount) } : {}),
-          ...(matchInfoVar.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfoVar.adjustmentSummary } : {}),
+          ...buildPossibleRetainerMatchAlertFields(possibleMatch, matchInfoVar),
         });
       }
     }
@@ -2126,7 +2127,6 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
     const oneMonthAgo = new Date(today);
     oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
     const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
-    const postEndGraceMs = graceDays * 24 * 60 * 60 * 1000;
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const fmtDate = (d) => `${d.getDate()}-${months[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
 
@@ -2145,17 +2145,23 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
       const startDate = parseConfirmedDate_(startVal);
       if (!startDate || startDate > oneMonthAgo) { r += collectJobRows_(data, r).length; continue; }
 
-      // Completed jobs with uninvoiced revenue are handled with higher precedence by checkUninvoicedRevenue_
-      // Variable retainers are checked per-month by checkRetainerInvoices_
+      // Finished projects are suppressed immediately because checkUninvoicedRevenue_ raises a
+      // "Completed job has uninvoiced revenue" alert once postMonthEndAlertDays elapses.
+      // Variable retainers are checked per-month by checkRetainerInvoices_.
       const jobType = String(row[35] || "").toLowerCase();
       const isRetainer = jobType.includes("retainer");
       if (isVariableRetainerRow(row)) {
         r += collectJobRows_(data, r).length;
         continue;
       }
+      const rawEndIsNoEnd = !endVal || isNoEndDateSentinel(endVal);
       const endDate = endVal ? parseConfirmedDate_(endVal) : null;
-      const isCompletedPastGrace = !isRetainer && endDate && (today.getTime() - endDate.getTime()) > postEndGraceMs;
-      if (isCompletedPastGrace) {
+      const endDateFinite = Boolean(!rawEndIsNoEnd && endDate && endDate.getFullYear() < 2035);
+      const isFinishedProject =
+        !isRetainer &&
+        endDateFinite &&
+        Math.round((today.getTime() - endDate.getTime()) / 86400000) > 0;
+      if (isFinishedProject) {
         r += collectJobRows_(data, r).length;
         continue;
       }
@@ -2186,10 +2192,10 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
       if (!hasRealInvoice) {
         const isRetainerJob = isRetainer || jobRows.length > 1;
         // If this is a retainer whose first child row is scheduled in arrears (e.g. 1 month after startDate)
-        // and that first scheduled invoice date (+ 5 days grace) has not yet passed, do not prematurely flag uninvoiced_new_job
+        // and that first scheduled invoice date (+ postMonthEndAlertDays grace) has not yet passed, do not prematurely flag uninvoiced_new_job
         if (isRetainerJob && jobRows.length > 1) {
           const firstChildDate = parseConfirmedDate_(jobRows[1].row?.[43]);
-          if (firstChildDate && today.getTime() <= (firstChildDate.getTime() + 5 * 86400000)) {
+          if (firstChildDate && Math.round((today.getTime() - firstChildDate.getTime()) / 86400000) <= graceDays) {
             const secondChildDate = jobRows.length > 2 ? parseConfirmedDate_(jobRows[2].row?.[43]) : null;
             const notRolledPastSecond = !secondChildDate || firstChildDate.getTime() < secondChildDate.getTime();
             if (notRolledPastSecond) {

@@ -24,6 +24,10 @@ import {
   isPlaceholderInvoice,
   sanitizeSpreadsheetTerms,
 } from "../../../utils/helpers.js";
+import {
+  normalizeEditableClientName,
+  normalizeJobClientFieldsForSave,
+} from "../../../utils/noClientNameHelpers.js";
 
 export const config = {
   maxDuration: 120,
@@ -179,6 +183,14 @@ export default async function handler(req, res) {
   if (action === "move_slot" && (!sourceJob || typeof sourceJob !== "object")) {
     return res.status(400).json({ success: false, error: "Missing sourceJob." });
   }
+  const normalizedTargetJob = normalizeJobClientFieldsForSave(targetJob);
+  const normalizedSourceJob = sourceJob && typeof sourceJob === "object" ? normalizeJobClientFieldsForSave(sourceJob) : sourceJob;
+  const normalizedNewClientName = normalizeEditableClientName(newClientName);
+  if (req.body && typeof req.body === "object") {
+    if (req.body.client !== undefined) req.body.client = normalizeEditableClientName(req.body.client);
+    if (req.body.targetJobClient !== undefined) req.body.targetJobClient = normalizeEditableClientName(req.body.targetJobClient);
+    if (req.body.sourceJobClient !== undefined) req.body.sourceJobClient = normalizeEditableClientName(req.body.sourceJobClient);
+  }
   if (action === "batch_assign") {
     const aLen = Array.isArray(assignItems) ? assignItems.length : 0;
     const uLen = Array.isArray(unassignKeys) ? unassignKeys.length : 0;
@@ -202,8 +214,8 @@ export default async function handler(req, res) {
         itemType,
         itemKey,
         sourceType,
-        sourceJob,
-        targetJob,
+        sourceJob: normalizedSourceJob,
+        targetJob: normalizedTargetJob,
         updateJobRevenue: Boolean(updateJobRevenue),
         newJobRevenue,
         keepJobRevenue: Boolean(keepJobRevenue),
@@ -255,20 +267,20 @@ export default async function handler(req, res) {
           clientSheetId: unwrapped,
           clientName: verifiedClientName,
           tabName: canonicalTab,
-          sourceRowNum: itemPayload.rowNumber || sourceJob.rowNumber,
+          sourceRowNum: itemPayload.rowNumber || normalizedSourceJob.rowNumber,
           sourceSlotNum: Number(itemPayload.slotNumber || itemPayload.slotNum || 1),
-          sourceJobUuid: sourceJob.jobUuid || null,
+          sourceJobUuid: normalizedSourceJob.jobUuid || null,
           sourceInvoiceUuid: itemType === "invoice" ? (itemPayload.invoiceUuid || null) : null,
           sourceExpenseUuid: itemType === "directCost" ? (itemPayload.expenseUuid || null) : null,
-          sourceJobClient: sourceJob.client || "",
-          sourceJobName: sourceJob.jobName || "",
-          targetRowNum: targetJob.rowNumber,
-          targetJobLastRow: targetJob.lastRowNumber || targetJob.rowNumber,
+          sourceJobClient: normalizedSourceJob.client || normalizeEditableClientName(req.body?.sourceJobClient),
+          sourceJobName: normalizedSourceJob.jobName || "",
+          targetRowNum: normalizedTargetJob.rowNumber,
+          targetJobLastRow: normalizedTargetJob.lastRowNumber || normalizedTargetJob.rowNumber,
           targetSlotNum: Number(targetSlotNum) || 1,
           createNewRow: Boolean(createNewRow),
-          targetJobUuid: targetJob.jobUuid || null,
-          targetJobClient: targetJob.client || "",
-          targetJobName: targetJob.jobName || "",
+          targetJobUuid: normalizedTargetJob.jobUuid || null,
+          targetJobClient: normalizedTargetJob.client || normalizeEditableClientName(req.body?.targetJobClient),
+          targetJobName: normalizedTargetJob.jobName || "",
           updateTargetRevenue: Boolean(updateJobRevenue),
           newTargetRevenue: newJobRevenue,
           updateTargetBudget: Boolean(updateJobBudget),
@@ -283,6 +295,7 @@ export default async function handler(req, res) {
           newPeriodRevenue,
           newRetainerMonthlyFee,
           moveAllSiblingTranches: Boolean(moveAllSiblingTranches),
+          rememberMapping: Boolean(req.body?.rememberMapping),
           ...(itemType === "invoice" ? { invoice: itemPayload } : { expense: itemPayload }),
           automationCommanderSheetId,
         },
@@ -303,7 +316,7 @@ export default async function handler(req, res) {
       clientSheetId: unwrapped,
       clientName: verifiedClientName,
       itemType,
-      targetJob,
+      targetJob: normalizedTargetJob,
       assignItems: Array.isArray(assignItems) ? assignItems : [],
       unassignKeys: Array.isArray(unassignKeys) ? unassignKeys : [],
       updateJobRevenue: Boolean(updateJobRevenue),
@@ -313,7 +326,7 @@ export default async function handler(req, res) {
       keepJobRevenue: Boolean(keepJobRevenue),
       unlinkExternalRevenue: Boolean(unlinkExternalRevenue),
       updateClientName: Boolean(updateClientName),
-      newClientName: String(newClientName || ""),
+      newClientName: normalizedNewClientName,
       updateJobName: Boolean(updateJobName),
       newJobName: String(newJobName || ""),
       targetRowNumber: targetRowNumber !== null && targetRowNumber !== undefined ? targetRowNumber : null,

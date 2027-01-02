@@ -440,6 +440,26 @@ export function compileAccountingPaymentsToTranches({
 
     if (openLegs.length === 0) {
       const firstPrev = prevOpen[0] || null;
+      const prevExpectedYmd = normalizePaymentDateYmd(
+        firstPrev?.expected_or_paid_date || firstPrev?.expectedOrPaidDate || ""
+      );
+      const prevOverrideYmd = normalizePaymentDateYmd(
+        firstPrev?.override_payment_date || firstPrev?.overridePaymentDate || ""
+      );
+      const targetDueYmd = normalizePaymentDateYmd(remainingDueDateYmd || "");
+      const cleanTodayYmd = normalizePaymentDateYmd(todayYmd || "");
+      const shouldRollPastDue = Boolean(
+        prevExpectedYmd &&
+          !prevOverrideYmd &&
+          cleanTodayYmd &&
+          prevExpectedYmd < cleanTodayYmd &&
+          targetDueYmd &&
+          targetDueYmd > prevExpectedYmd
+      );
+      const resolvedExpectedYmd =
+        !prevExpectedYmd || shouldRollPastDue
+          ? (targetDueYmd || prevExpectedYmd)
+          : prevExpectedYmd;
       const vat = ROUND2(remNet * effVatRate);
       openLegs.push({
         trancheIndex: settled.length,
@@ -448,12 +468,8 @@ export function compileAccountingPaymentsToTranches({
         amountVat: vat,
         amountGross: ROUND2(remNet + vat),
         ofWhichRecharged: ROUND2(remNet * rechRatio),
-        expectedOrPaidDate: normalizePaymentDateYmd(
-          firstPrev?.expected_or_paid_date ?? firstPrev?.expectedOrPaidDate ?? remainingDueDateYmd
-        ),
-        overridePaymentDate: normalizePaymentDateYmd(
-          firstPrev?.override_payment_date ?? firstPrev?.overridePaymentDate ?? ""
-        ),
+        expectedOrPaidDate: resolvedExpectedYmd,
+        overridePaymentDate: prevOverrideYmd,
         status: "scheduled",
         externalPaymentId: "",
         notes: "Remaining balance",

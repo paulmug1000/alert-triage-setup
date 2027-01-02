@@ -216,7 +216,7 @@ function BreakdownTablePopover({
       }
       if (parsedSearch.isEmpty) return true;
       return matchesCompiledSearchQuery(
-        [item.customerName, item.jobName, item.leadSourceLabel || item.leadSourceRaw, item.reasonLabel || item.reason_label, item.dateDisplay],
+        [formatClientNameDisplay(item.customerName), item.jobName, item.leadSourceLabel || item.leadSourceRaw, item.reasonLabel || item.reason_label, item.dateDisplay],
         parsedSearch
       );
     });

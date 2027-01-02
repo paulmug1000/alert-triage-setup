@@ -56,7 +56,7 @@ export default function FleetSettingsReviewModal({
           border: "1px solid #E2E8F0",
           maxWidth: "760px",
           width: "100%",
-          maxHeight: "86vh",
+          maxHeight: "min(86dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.16)",
@@ -113,7 +113,17 @@ export default function FleetSettingsReviewModal({
           </button>
         </div>
 
-        <div style={{ padding: "16px 22px", overflowY: "auto", flex: 1 }}>
+        <div
+          style={{
+            padding: "16px 22px",
+            overflowY: "auto",
+            overflowX: "hidden",
+            minHeight: 0,
+            WebkitOverflowScrolling: "touch",
+            overscrollBehavior: "contain",
+            flex: 1,
+          }}
+        >
           {hasConflicts && (
             <div
               style={{
@@ -256,7 +266,7 @@ export default function FleetSettingsReviewModal({
                         key={diff.settingId}
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "minmax(180px, 1.2fr) minmax(0, 1fr)",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))",
                           gap: "12px",
                           padding: "8px 12px",
                           borderTop: "1px solid #F1F5F9",

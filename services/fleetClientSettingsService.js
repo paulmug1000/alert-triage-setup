@@ -17,6 +17,7 @@ import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
 import { getGlobalSettings, saveGlobalSettings } from "./globalSettingsService.js";
 import {
   cloneNewClientDefaultsProfile,
+  deriveWave10NbDualDirectCostsPcts,
   normalizeNewClientDefaults,
 } from "../utils/newClientDefaultsConfig.js";
 import {
@@ -422,8 +423,8 @@ function buildClientMatrixEntry_(clientRow, tki, sched, nb, out112, defaultKpiCo
       field.id === "jobs.jobCostingPct"
         ? formatJobCostingPctDisplay(rawValues[field.id])
         : field.id === "main.fyCount"
-          ? normalizeFleetSettingValue({ ...field, max: 12 }, rawValues[field.id])
-          : normalizeFleetSettingValue(field, rawValues[field.id]);
+          ? normalizeFleetSettingValue({ ...field, max: 12 }, rawValues[field.id], undefined, { allowLegacyRead: true })
+          : normalizeFleetSettingValue(field, rawValues[field.id], undefined, { allowLegacyRead: true });
     values[field.id] = normalized;
     if (field.kind === "readonly_link") {
       summaries[field.id] = normalized;
@@ -568,7 +569,7 @@ function setNested_(obj, dotPath, val) {
  * @param {any} tki
  * @param {any} defaultKpiColourRules
  */
-function buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules) {
+export function buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules) {
   /** @type {Record<string, any>} */
   const patch = {};
   const extra = tki?.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
@@ -710,9 +711,30 @@ function buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules) {
     });
   }
 
+  if (patch.customisation && typeof patch.customisation === "object") {
+    if (patch.customisation.revenueFocus === undefined) {
+      patch.customisation.revenueFocus = String(tki?.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+    }
+    if (patch.customisation.directCostsMode === undefined) {
+      patch.customisation.directCostsMode =
+        patch.customisation.revenueFocus === "Income"
+          ? "Pass-through"
+          : String(tki?.direct_costs_mode || "Contractors").trim() === "Pass-through"
+            ? "Pass-through"
+            : "Contractors";
+    }
+  }
+  if (changes["automation.invoices.monthsToCompare"] !== undefined && changes["automation.invoices.monthsForOthers"] === undefined) {
+    setNested_(patch, "automation.invoices.monthsForOthers", String(tki?.automation_config?.invoices?.monthsForOthers ?? tki?.automation_config?.invoices?.monthsToCompare ?? "6"));
+  }
+  if (changes["automation.expenses.monthsToCompare"] !== undefined && changes["automation.expenses.monthsForOthers"] === undefined) {
+    setNested_(patch, "automation.expenses.monthsForOthers", String(tki?.automation_config?.expenses?.monthsForOthers ?? tki?.automation_config?.expenses?.monthsToCompare ?? "6"));
+  }
+
   if (extra && changes["main.employmentAllowanceOpeningBalance"] !== undefined && !patch.main) {
     patch.main = {};
   }
+  if (Object.keys(patch).length > 0) patch._partialPatch = true;
 
   return patch;
 }
@@ -774,6 +796,23 @@ function applyFleetTemplateChangesToProfile_(baseProfile, changes) {
     parseJobCostingPctInput(changes["jobs.jobCostingPct"], 0) > 0
   ) {
     setNested_(next, "main.useDirectContractorCosts", "Yes");
+  }
+  if (
+    changes["nbToFind.directCostsPct"] !== undefined ||
+    changes["customisation.useDirectContractorCosts"] !== undefined ||
+    changes["customisation.useDirectPassthroughCosts"] !== undefined ||
+    changes["customisation.revenueFocus"] !== undefined
+  ) {
+    const dual = deriveWave10NbDualDirectCostsPcts({
+      directCostsPct: next.nbToFind?.directCostsPct ?? "0%",
+      useDirectContractorCosts: next.main?.useDirectContractorCosts,
+      useDirectPassthroughCosts: next.main?.useDirectPassthroughCosts,
+      revenueOrIncomeMode: next.main?.revenueOrIncomeMode,
+      existingContractorPct: next.nbToFind?.directContractorCostsPct,
+      existingPassthroughPct: next.nbToFind?.directPassthroughCostsPct,
+    });
+    setNested_(next, "nbToFind.directContractorCostsPct", dual.directContractorCostsPct);
+    setNested_(next, "nbToFind.directPassthroughCostsPct", dual.directPassthroughCostsPct);
   }
   return next;
 }
@@ -894,8 +933,11 @@ export async function applyFleetClientSettingsUpdates({
   const hasClientUpdates = validatedBatch.length > 0;
   const targetIds = validatedBatch.map((u) => u.clientId);
   const dcV2FleetStatus = hasClientUpdates
-    ? await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ nbToFindReady: false }))
-    : { nbToFindReady: false };
+    ? await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ nbToFindReady: false, tenantKeyInfoReady: false }))
+    : { nbToFindReady: false, tenantKeyInfoReady: false };
+  const effectiveTkiSelect = dcV2FleetStatus?.tenantKeyInfoReady
+    ? `${TKI_SELECT_COLUMNS}, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct`
+    : TKI_SELECT_COLUMNS;
   const nbSelectCols = dcV2FleetStatus?.nbToFindReady
     ? `${NB_SELECT_COLUMNS}, direct_contractor_costs_pct, direct_passthrough_costs_pct`
     : NB_SELECT_COLUMNS;
@@ -905,7 +947,7 @@ export async function applyFleetClientSettingsUpdates({
       ? sb.from("clients").select(CLIENT_SELECT_COLUMNS).in("id", targetIds)
       : Promise.resolve({ data: [], error: null }),
     hasClientUpdates
-      ? sb.from("tenant_key_info").select(TKI_SELECT_COLUMNS).in("client_id", targetIds)
+      ? sb.from("tenant_key_info").select(effectiveTkiSelect).in("client_id", targetIds)
       : Promise.resolve({ data: [], error: null }),
     hasClientUpdates
       ? sb.from("pulse_nb_to_find").select(nbSelectCols).in("client_id", targetIds)
@@ -960,30 +1002,43 @@ export async function applyFleetClientSettingsUpdates({
     }
   }
 
+  /** @type {Array<{ clientId: string, clientName: string, error: string }>} */
+  const failedClients = [];
   // Pre-validate cross-field invariants across the entire client batch before mutating any client
+  const runnableBatch = [];
   for (const entry of validatedBatch) {
     const preClient = clientById.get(entry.clientId);
-    if (!preClient || String(preClient.status || "").toLowerCase() === "archived") continue;
+    if (!preClient || String(preClient.status || "").toLowerCase() === "archived") {
+      runnableBatch.push(entry);
+      continue;
+    }
     const preTki = tkiById.get(preClient.id) || {};
     const preRevFocus =
       entry.changes["customisation.revenueFocus"] !== undefined
         ? entry.changes["customisation.revenueFocus"]
         : String(preTki.revenue_or_income_mode || "Revenue").trim();
-    if (
-      preRevFocus === "Income" &&
-      entry.changes["customisation.useDirectPassthroughCosts"] === "No"
-    ) {
+    if (preRevFocus === "Income" && entry.changes["customisation.useDirectPassthroughCosts"] === "No") {
       throw createHttpError_(
         `Direct pass-through costs must be enabled when Revenue or income focus is set to Income (${preClient.client_name}).`,
         400
       );
     }
-    if (
-      entry.changes["jobs.jobCostingPct"] !== undefined &&
-      normalizeJobCostingPct(entry.changes["jobs.jobCostingPct"], 0) > 0
-    ) {
+    const effJobCostingPct =
+      entry.changes["jobs.jobCostingPct"] !== undefined
+        ? parseJobCostingPctInput(entry.changes["jobs.jobCostingPct"], 0)
+        : Number(resolveDirectCostsSettings(preTki).jobCostingPct || 0);
+    if (effJobCostingPct > 0 && entry.changes["customisation.useDirectContractorCosts"] === "No") {
+      failedClients.push({
+        clientId: preClient.id,
+        clientName: preClient.client_name,
+        error: "Direct contractor costs must remain enabled when job costing % is above 0%.",
+      });
+      continue;
+    }
+    if (entry.changes["jobs.jobCostingPct"] !== undefined && effJobCostingPct > 0) {
       entry.changes["customisation.useDirectContractorCosts"] = "Yes";
     }
+    runnableBatch.push(entry);
   }
 
   // Apply template updates first (never propagates to existing clients)
@@ -1018,15 +1073,13 @@ export async function applyFleetClientSettingsUpdates({
 
   /** @type {Array<{ clientName: string, settingId: string, reason: string }>} */
   const skipped = [];
-  /** @type {Array<{ clientName: string, error: string }>} */
-  const failedClients = [];
   let updatedClients = 0;
   let totalFieldChanges = 0;
   /** @type {Array<{ clientName: string, changes: Record<string, string> }>} */
   const auditItems = [];
 
-  for (let i = 0; i < validatedBatch.length; i += 3) {
-    const chunk = validatedBatch.slice(i, i + 3);
+  for (let i = 0; i < runnableBatch.length; i += 3) {
+    const chunk = runnableBatch.slice(i, i + 3);
     await Promise.all(
       chunk.map(async (entry) => {
         const clientRow = clientById.get(entry.clientId);
@@ -1043,6 +1096,7 @@ export async function applyFleetClientSettingsUpdates({
           String(clientRow.client_name || "").trim().toLowerCase() !== entry.clientName.toLowerCase()
         ) {
           failedClients.push({
+            clientId: clientRow.id || entry.clientId,
             clientName: entry.clientName,
             error: "Client identifier mismatch.",
           });
@@ -1189,9 +1243,9 @@ export async function applyFleetClientSettingsUpdates({
                   client_id: clientRow.id,
                   client_name: resolvedName,
                   automation_enabled: enabledBool,
-                  inv_freq: changes["automation.frequencies.invoices"] ?? "",
-                  crm_freq: changes["automation.frequencies.crm"] ?? "",
-                  exp_freq: changes["automation.frequencies.expenses"] ?? "",
+                  inv_freq: changes["automation.frequencies.invoices"] ?? tki?.automation_config?.frequencies?.invoices ?? "",
+                  crm_freq: changes["automation.frequencies.crm"] ?? tki?.automation_config?.frequencies?.crm ?? "",
+                  exp_freq: changes["automation.frequencies.expenses"] ?? tki?.automation_config?.frequencies?.expenses ?? "",
                   flags: {},
                   updated_at: nowIso,
                 },
@@ -1209,6 +1263,26 @@ export async function applyFleetClientSettingsUpdates({
           const hasNbDc = changes["nbToFind.directCostsPct"] !== undefined;
           const hasNbPerFy = changes["nbToFind.perFyListsEnabled"] !== undefined;
           if (hasNbTargets || hasNbUseBud || hasNbDc || hasNbPerFy) {
+            const effNbDcCfg = resolveDirectCostsSettings({
+              ...tki,
+              ...(changes["customisation.revenueFocus"] !== undefined ? { revenue_or_income_mode: changes["customisation.revenueFocus"] } : {}),
+              ...(changes["customisation.useDirectContractorCosts"] !== undefined ? { use_direct_contractor_costs: changes["customisation.useDirectContractorCosts"] } : {}),
+              ...(changes["customisation.useDirectPassthroughCosts"] !== undefined ? { use_direct_passthrough_costs: changes["customisation.useDirectPassthroughCosts"] } : {}),
+              ...(changes["jobs.jobCostingPct"] !== undefined ? { job_costing_pct: parseJobCostingPctInput(changes["jobs.jobCostingPct"], 0) } : {}),
+            });
+            const effNbRevMode = String(changes["customisation.revenueFocus"] ?? tki?.revenue_or_income_mode ?? "Revenue").trim();
+            const isLegacyPt = effNbRevMode.toLowerCase() === "income" || String(tki?.direct_costs_mode || "").toLowerCase() === "pass-through";
+            const initFn = nb?.field_notes && typeof nb.field_notes === "object" ? nb.field_notes : {};
+            const initDual = hasNbDc
+              ? deriveWave10NbDualDirectCostsPcts({
+                  directCostsPct: changes["nbToFind.directCostsPct"],
+                  useDirectContractorCosts: effNbDcCfg.wave10Active ? effNbDcCfg.useDirectContractorCosts : !isLegacyPt,
+                  useDirectPassthroughCosts: effNbDcCfg.wave10Active ? effNbDcCfg.useDirectPassthroughCosts : isLegacyPt,
+                  revenueOrIncomeMode: effNbRevMode,
+                  existingContractorPct: nb?.direct_contractor_costs_pct ?? initFn.direct_contractor_costs_pct ?? initFn._directContractorCostsPct,
+                  existingPassthroughPct: nb?.direct_passthrough_costs_pct ?? initFn.direct_passthrough_costs_pct ?? initFn._directPassthroughCostsPct,
+                })
+              : null;
             let directHandled = false;
             if (hasNbTargets || hasNbUseBud || hasNbDc) {
               try {
@@ -1216,134 +1290,47 @@ export async function applyFleetClientSettingsUpdates({
                   clientName: resolvedName,
                   clientSheetId: resolvedClientSheetId,
                   ...(hasNbTargets ? { useTargets: changes["nbToFind.useTargets"] } : {}),
-                  ...(hasNbUseBud
-                    ? { useBudgetForIncomeTargets: changes["nbToFind.useBudgetForTargets"] }
-                    : {}),
-                  ...(hasNbDc ? { directCostsPercentage: changes["nbToFind.directCostsPct"] } : {}),
+                  ...(hasNbUseBud ? { useBudgetForIncomeTargets: changes["nbToFind.useBudgetForTargets"] } : {}),
+                  ...(hasNbDc ? { directCostsPercentage: changes["nbToFind.directCostsPct"], directContractorCostsPct: initDual.directContractorCostsPct, directPassthroughCostsPct: initDual.directPassthroughCostsPct } : {}),
                   skipCommit: true,
                 });
                 directHandled = Boolean(nbRes?.handled);
-              } catch {
-                directHandled = false;
-              }
+              } catch { directHandled = false; }
             }
 
             if (!directHandled || hasNbPerFy) {
               let effectiveNb = nb;
               if (didRecalcInSaveClientSettings || directHandled) {
-                const { data: freshNb, error: freshNbErr } = await sb
-                  .from("pulse_nb_to_find")
-                  .select(nbSelectCols)
-                  .eq("client_id", clientRow.id)
-                  .maybeSingle();
-                if (freshNbErr) {
-                  throw new Error(`Failed re-reading pulse_nb_to_find: ${freshNbErr.message}`);
-                }
+                const { data: freshNb, error: freshNbErr } = await sb.from("pulse_nb_to_find").select(nbSelectCols).eq("client_id", clientRow.id).maybeSingle();
+                if (freshNbErr) throw new Error(`Failed re-reading pulse_nb_to_find: ${freshNbErr.message}`);
                 if (freshNb) effectiveNb = freshNb;
               }
-              const nextRollups =
-                effectiveNb?.budget_rollups && typeof effectiveNb.budget_rollups === "object"
-                  ? { ...effectiveNb.budget_rollups }
-                  : {
-                      perFyListsEnabled: true,
-                      targetsConfig: {
-                        defaultUseBudget:
-                          (hasNbUseBud
-                            ? changes["nbToFind.useBudgetForTargets"]
-                            : toYesNo_(effectiveNb?.use_budget_for_targets, "Yes")) === "Yes",
-                        useBudgetByFy: {},
-                        customTargetsByYm: {},
-                      },
-                    };
-              if (hasNbPerFy) {
-                nextRollups.perFyListsEnabled = changes["nbToFind.perFyListsEnabled"] === "Yes";
-              }
-              if (hasNbUseBud) {
-                nextRollups.targetsConfig = {
-                  ...(nextRollups.targetsConfig && typeof nextRollups.targetsConfig === "object"
-                    ? nextRollups.targetsConfig
-                    : {}),
-                  defaultUseBudget: changes["nbToFind.useBudgetForTargets"] === "Yes",
-                };
-              }
-              const nextDcPctStr = hasNbDc
-                ? `${Math.round(parseRatioFromPercentStr_(changes["nbToFind.directCostsPct"]) * 10000) / 100}%`
-                : fmtPct_(effectiveNb?.direct_costs_pct, "0%");
-              const prevFn =
-                effectiveNb?.field_notes && typeof effectiveNb.field_notes === "object"
-                  ? effectiveNb.field_notes
-                  : {};
+              const nextRollups = effectiveNb?.budget_rollups && typeof effectiveNb.budget_rollups === "object"
+                ? { ...effectiveNb.budget_rollups }
+                : { perFyListsEnabled: true, targetsConfig: { defaultUseBudget: (hasNbUseBud ? changes["nbToFind.useBudgetForTargets"] : toYesNo_(effectiveNb?.use_budget_for_targets, "Yes")) === "Yes", useBudgetByFy: {}, customTargetsByYm: {} } };
+              if (hasNbPerFy) nextRollups.perFyListsEnabled = changes["nbToFind.perFyListsEnabled"] === "Yes";
+              if (hasNbUseBud) nextRollups.targetsConfig = { ...(nextRollups.targetsConfig && typeof nextRollups.targetsConfig === "object" ? nextRollups.targetsConfig : {}), defaultUseBudget: changes["nbToFind.useBudgetForTargets"] === "Yes" };
+              const nextDcPctStr = hasNbDc ? `${Math.round(parseRatioFromPercentStr_(changes["nbToFind.directCostsPct"]) * 10000) / 100}%` : fmtPct_(effectiveNb?.direct_costs_pct, "0%");
+              const prevFn = effectiveNb?.field_notes && typeof effectiveNb.field_notes === "object" ? effectiveNb.field_notes : {};
               const nextFn = { ...prevFn };
-              const effNbDcCfg = resolveDirectCostsSettings({
-                ...tki,
-                ...(changes["customisation.revenueFocus"] !== undefined ? { revenue_or_income_mode: changes["customisation.revenueFocus"] } : {}),
-                ...(changes["customisation.useDirectContractorCosts"] !== undefined ? { use_direct_contractor_costs: changes["customisation.useDirectContractorCosts"] } : {}),
-                ...(changes["customisation.useDirectPassthroughCosts"] !== undefined ? { use_direct_passthrough_costs: changes["customisation.useDirectPassthroughCosts"] } : {}),
-                ...(changes["jobs.jobCostingPct"] !== undefined ? { job_costing_pct: parseJobCostingPctInput(changes["jobs.jobCostingPct"], 0) } : {}),
-              });
-              const effNbRevMode = String(changes["customisation.revenueFocus"] ?? tki?.revenue_or_income_mode ?? "Revenue").trim().toLowerCase();
-              const nextDcRatio = hasNbDc ? parseRatioFromPercentStr_(changes["nbToFind.directCostsPct"]) : 0;
-              let nextContrPct = fmtPct_(effectiveNb?.direct_contractor_costs_pct ?? prevFn.direct_contractor_costs_pct ?? prevFn._directContractorCostsPct, "0%");
-              let nextPtPct = fmtPct_(effectiveNb?.direct_passthrough_costs_pct ?? prevFn.direct_passthrough_costs_pct ?? prevFn._directPassthroughCostsPct, "0%");
+              const nextContrPct = hasNbDc ? initDual.directContractorCostsPct : fmtPct_(effectiveNb?.direct_contractor_costs_pct ?? prevFn.direct_contractor_costs_pct ?? prevFn._directContractorCostsPct, "0%");
+              const nextPtPct = hasNbDc ? initDual.directPassthroughCostsPct : fmtPct_(effectiveNb?.direct_passthrough_costs_pct ?? prevFn.direct_passthrough_costs_pct ?? prevFn._directPassthroughCostsPct, "0%");
               if (hasNbDc) {
-                if (effNbDcCfg.wave10Active) {
-                  if (!effNbDcCfg.useDirectContractorCosts && effNbDcCfg.useDirectPassthroughCosts) {
-                    nextContrPct = "0%";
-                    nextPtPct = nextDcPctStr;
-                  } else if (effNbDcCfg.useDirectContractorCosts && !effNbDcCfg.useDirectPassthroughCosts) {
-                    nextContrPct = nextDcPctStr;
-                    nextPtPct = "0%";
-                  } else if (effNbDcCfg.useDirectContractorCosts && effNbDcCfg.useDirectPassthroughCosts) {
-                    const prevC = parseRatioFromPercentStr_(effectiveNb?.direct_contractor_costs_pct ?? prevFn.direct_contractor_costs_pct ?? prevFn._directContractorCostsPct);
-                    const prevP = parseRatioFromPercentStr_(effectiveNb?.direct_passthrough_costs_pct ?? prevFn.direct_passthrough_costs_pct ?? prevFn._directPassthroughCostsPct);
-                    if (prevC + prevP > 0) {
-                      const cShare = Math.round(nextDcRatio * (prevC / (prevC + prevP)) * 10000) / 100;
-                      nextContrPct = `${cShare}%`;
-                      nextPtPct = `${Math.round((Math.round(nextDcRatio * 10000) / 100 - cShare) * 100) / 100}%`;
-                    } else {
-                      nextContrPct = effNbRevMode === "income" ? "0%" : nextDcPctStr;
-                      nextPtPct = effNbRevMode === "income" ? nextDcPctStr : "0%";
-                    }
-                  } else {
-                    nextContrPct = "0%";
-                    nextPtPct = "0%";
-                  }
-                } else {
-                  const isLegacyPt = effNbRevMode === "income" || String(tki?.direct_costs_mode || "").toLowerCase() === "pass-through";
-                  nextContrPct = isLegacyPt ? "0%" : nextDcPctStr;
-                  nextPtPct = isLegacyPt ? nextDcPctStr : "0%";
-                }
                 nextFn.direct_contractor_costs_pct = nextContrPct;
                 nextFn.direct_passthrough_costs_pct = nextPtPct;
                 nextFn._directContractorCostsPct = nextContrPct;
                 nextFn._directPassthroughCostsPct = nextPtPct;
               }
               const nbPayload = {
-                client_id: clientRow.id,
-                client_name: resolvedName,
-                use_targets: hasNbTargets
-                  ? changes["nbToFind.useTargets"]
-                  : toYesNo_(effectiveNb?.use_targets, "No"),
-                use_budget_for_targets: hasNbUseBud
-                  ? changes["nbToFind.useBudgetForTargets"]
-                  : toYesNo_(effectiveNb?.use_budget_for_targets, "Yes"),
-                direct_costs_pct: nextDcPctStr,
-                budget_rollups: nextRollups,
-                field_notes: nextFn,
-                ...(dcV2FleetStatus?.nbToFindReady
-                  ? {
-                      direct_contractor_costs_pct: nextContrPct,
-                      direct_passthrough_costs_pct: nextPtPct,
-                    }
-                  : {}),
+                client_id: clientRow.id, client_name: resolvedName,
+                use_targets: hasNbTargets ? changes["nbToFind.useTargets"] : toYesNo_(effectiveNb?.use_targets, "No"),
+                use_budget_for_targets: hasNbUseBud ? changes["nbToFind.useBudgetForTargets"] : toYesNo_(effectiveNb?.use_budget_for_targets, "Yes"),
+                direct_costs_pct: nextDcPctStr, budget_rollups: nextRollups, field_notes: nextFn,
+                ...(dcV2FleetStatus?.nbToFindReady ? { direct_contractor_costs_pct: nextContrPct, direct_passthrough_costs_pct: nextPtPct } : {}),
                 updated_at: nowIso,
               };
-              const { error: nbErr } = await sb
-                .from("pulse_nb_to_find")
-                .upsert(nbPayload, { onConflict: "client_id" });
-              if (nbErr) {
-                throw new Error(`Failed updating pulse_nb_to_find: ${nbErr.message}`);
-              }
+              const { error: nbErr } = await sb.from("pulse_nb_to_find").upsert(nbPayload, { onConflict: "client_id" });
+              if (nbErr) throw new Error(`Failed updating pulse_nb_to_find: ${nbErr.message}`);
             }
             needsCalcRecalc = true;
             didWriteAfterStep1Recalc = true;
@@ -1391,6 +1378,7 @@ export async function applyFleetClientSettingsUpdates({
           auditItems.push({ clientName: resolvedName, changes });
         } catch (err) {
           failedClients.push({
+            clientId: clientRow.id || entry.clientId,
             clientName: resolvedName,
             error: err?.message || "Failed updating client settings.",
           });

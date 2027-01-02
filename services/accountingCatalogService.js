@@ -28,6 +28,7 @@ import {
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { loadClientMatchingLearningBundle } from "./matchingLearningService.js";
 import { recordCatalogBatchAssignFeedback, recordCatalogMoveItemFeedback } from "./matchingLearningFeedbackHooks.js";
+import { normalizeEditableClientName } from "../utils/noClientNameHelpers.js";
 import {
   isSmartMatchingEnabled,
   serializeLearnedMatchingBundleForClient,
@@ -242,7 +243,7 @@ export function scoreAccountingItemMatch(item, targetJob, itemType = "invoice", 
   if (!item || !targetJob) return { score: 0, isLikelyMatch: false };
   const activeBundle = learnedBundle ? hydrateLearnedMatchingBundle(learnedBundle) : null;
 
-  const targetClient = normalizeStr_(targetJob.client);
+  const targetClient = normalizeEditableClientName(normalizeStr_(targetJob.client));
   const targetName = normalizeStr_(targetJob.jobName);
   const targetCode = cleanProjectCode_(targetJob.projectCode);
 
@@ -545,7 +546,7 @@ function parseConfirmedJobsAndSlots_(confRows = []) {
 export function matchJobRecord_(jobs, targetJob) {
   if (!Array.isArray(jobs) || !targetJob) return null;
   const targetCode = cleanProjectCode_(targetJob.projectCode);
-  const targetClient = normalizeKey_(targetJob.client);
+  const targetClient = normalizeKey_(normalizeEditableClientName(targetJob.client));
   const targetName = normalizeKey_(targetJob.jobName);
   const targetRowNum = Number(targetJob.rowNum || targetJob.rowNumber || 0) || null;
 
@@ -559,7 +560,7 @@ export function matchJobRecord_(jobs, targetJob) {
       }
       if (targetClient && targetName) {
         const byClientName = codeMatches.find(
-          (j) => normalizeKey_(j.client) === targetClient && normalizeKey_(j.jobName) === targetName
+          (j) => normalizeKey_(normalizeEditableClientName(j.client)) === targetClient && normalizeKey_(j.jobName) === targetName
         );
         if (byClientName) return byClientName;
       }
@@ -572,7 +573,7 @@ export function matchJobRecord_(jobs, targetJob) {
   }
   if (targetClient && targetName) {
     const matches = jobs.filter(
-      (j) => normalizeKey_(j.client) === targetClient && normalizeKey_(j.jobName) === targetName
+      (j) => normalizeKey_(normalizeEditableClientName(j.client)) === targetClient && normalizeKey_(j.jobName) === targetName
     );
     if (matches.length === 1) return matches[0];
     if (matches.length > 1) {
@@ -2678,7 +2679,7 @@ export async function moveAccountingItemToJob({
       directMoveCat.clientName ||
       resolvedClientName ||
       (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
-    try { waitUntil(recordCatalogMoveItemFeedback({ clientId: directMoveCat.clientId || "", clientName: tenantClient, itemType, item: directMoveCat.expPayload || directMoveCat.movedItem || { key: cleanKey }, sourceJob, targetJob, movedFrom: directMoveCat.movedFrom || "", sourceContractorName: directMoveCat.contractorName || "", sourceOutgoingItemId: directMoveCat.outgoingItemId || null, pinExplicit: Boolean(rememberMapping), userEmail })); } catch (_) {}
+    try { waitUntil(recordCatalogMoveItemFeedback({ clientId: directMoveCat.clientId || "", clientName: tenantClient, itemType, item: directMoveCat.expPayload || directMoveCat.movedItem || { key: String(itemKey || cleanKey).trim() }, sourceJob, targetJob, movedFrom: directMoveCat.movedFrom || "", sourceContractorName: directMoveCat.contractorName || "", sourceOutgoingItemId: directMoveCat.outgoingItemId || null, pinExplicit: Boolean(rememberMapping), userEmail })); } catch (_) {}
     const effectiveMasterId = cleanMasterSheetId || directMoveCat.masterSheetId || "";
     const cacheScopes = directMoveCat.movedFrom === "outgoings"
       ? ["outgoings", "jobs", "views", "cash"]

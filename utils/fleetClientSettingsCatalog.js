@@ -168,9 +168,15 @@ function formatFleetNumberCanonical_(raw, allowEmpty, fallback, opts = {}) {
  * @param {FleetSettingDef | null | undefined} field
  * @param {any} rawValue
  * @param {any} [fallbackValue]
+ * @param {{ allowLegacyRead?: boolean }} [opts]
  * @returns {string}
  */
-export function normalizeFleetSettingValue(field, rawValue, fallbackValue = undefined) {
+export function normalizeFleetSettingValue(
+  field,
+  rawValue,
+  fallbackValue = undefined,
+  { allowLegacyRead = false } = {}
+) {
   if (!field) return "";
   const fb = fallbackValue !== undefined ? String(fallbackValue) : String(field.defaultValue ?? "");
   if (field.kind === "readonly_link") {
@@ -213,7 +219,12 @@ export function normalizeFleetSettingValue(field, rawValue, fallbackValue = unde
     }
   }
   if (cleaned === "" && optionValues.includes("")) return "";
-  if (field.id === "automation.frequencies.invoices" || field.id === "automation.frequencies.crm" || field.id === "automation.frequencies.expenses") {
+  if (
+    allowLegacyRead &&
+    (field.id === "automation.frequencies.invoices" ||
+      field.id === "automation.frequencies.crm" ||
+      field.id === "automation.frequencies.expenses")
+  ) {
     if (cleaned !== "") return cleaned;
   }
   return optionValues.includes(fb) ? fb : (optionValues[0] ?? cleaned);
@@ -241,24 +252,26 @@ export function isFleetTemplateEditableField(field) {
  * @param {FleetSettingDef | null | undefined} field
  * @param {any} rawValue
  * @param {any} [fallbackValue]
- * @param {{ isTemplate?: boolean }} [opts]
+ * @param {{ isTemplate?: boolean, allowLegacyRead?: boolean }} [opts]
  * @returns {string}
  */
 export function normalizeFleetSettingValueForColumn(
   field,
   rawValue,
   fallbackValue = undefined,
-  { isTemplate = false } = {}
+  { isTemplate = false, allowLegacyRead = false } = {}
 ) {
   if (!field) return "";
+  const passOpts = { allowLegacyRead: Boolean(allowLegacyRead && !isTemplate) };
   if (field.id === "main.fyCount") {
     return normalizeFleetSettingValue(
       { ...field, max: isTemplate ? 10 : 12 },
       rawValue,
-      fallbackValue
+      fallbackValue,
+      passOpts
     );
   }
-  return normalizeFleetSettingValue(field, rawValue, fallbackValue);
+  return normalizeFleetSettingValue(field, rawValue, fallbackValue, passOpts);
 }
 
 /**

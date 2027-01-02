@@ -13,7 +13,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import PaymentTranchesSection from "./PaymentTranchesSection";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { PushedDateText } from "../PushedDateIndicator";
-import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
+import { formatClientNameDisplay, normalizeEditableClientName } from "../../utils/noClientNameHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
@@ -652,7 +652,7 @@ export default function PortalInvoiceDetailModal({
       const targetPayload = {
         jobUuid: targetJobObj.jobUuid || null,
         rowNumber: targetJobObj.rowNumber,
-        client: targetJobObj.client,
+        client: normalizeEditableClientName(targetJobObj.client),
         jobName: targetJobObj.jobName,
         projectCode: targetJobObj.projectCode || "",
       };
@@ -886,7 +886,7 @@ export default function PortalInvoiceDetailModal({
                 action: "change_retainer_monthly_amount",
                 clientId,
                 clientName,
-                client: targetJobObj.client || "",
+                client: normalizeEditableClientName(targetJobObj.client),
                 jobName: targetJobObj.jobName || "",
                 parentRowNum: targetJobObj.rowNumber || null,
                 jobUuid: targetJobObj.jobUuid || null,
@@ -1100,7 +1100,7 @@ export default function PortalInvoiceDetailModal({
             targetJob: {
               jobUuid: rawJob.jobUuid || null,
               rowNumber: rawJob.rowNumber,
-              client: rawJob.client,
+              client: normalizeEditableClientName(rawJob.client),
               jobName: rawJob.jobName,
               projectCode: rawJob.projectCode || "",
             },
@@ -1168,7 +1168,7 @@ export default function PortalInvoiceDetailModal({
               externalId: String(invoice.externalId || invoice.invoiceId || "").trim(),
               accountingRecordId: invoice.accountingInvoiceId || null,
               displayRef: String(invoice.displayRef || invoice.invoiceNo || invKey).replace(/^['#]+/, "").trim(),
-              partyName: String(invoice.client || "").trim(),
+              partyName: normalizeEditableClientName(invoice.client),
               description: String(invoice.displayDescription || invoice.reference || "").trim(),
               txnDate: String(invoice.sendDate || "").trim(),
               netAmount: Number(invoice.netAmount ?? invoice.amount) || 0,
@@ -2064,7 +2064,7 @@ export default function PortalInvoiceDetailModal({
                   onClick={() => {
                     setPickerMode("assign");
                     setPickerSourceJob(null);
-                    setPickerSearch(invoice.client || "");
+                    setPickerSearch(normalizeEditableClientName(invoice.client));
                     setOverrunPrompt(null);
                   }}
                   style={{
@@ -2621,7 +2621,7 @@ export default function PortalInvoiceDetailModal({
                           )}
                         </div>
                         <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
-                          Client: <strong style={{ color: "#334155" }}>{attJob.client}</strong>
+                          Client: <strong style={{ color: "#334155" }}>{formatClientNameDisplay(attJob.client)}</strong>
                           {(attJob.dateRangeLabel || attJob.startDate) && (
                             <span>
                               {" "}·{" "}
@@ -2699,7 +2699,7 @@ export default function PortalInvoiceDetailModal({
                               onClick={() => {
                                 setPickerMode("move");
                                 setPickerSourceJob(attJob);
-                                setPickerSearch(attJob.client || "");
+                                setPickerSearch(normalizeEditableClientName(attJob.client));
                                 setOverrunPrompt(null);
                               }}
                               style={{
@@ -3510,7 +3510,7 @@ export default function PortalInvoiceDetailModal({
           newJobData={{
             inv: {
               invoiceNo: invoice.invoiceNo || "",
-              client: invoice.client || clientName || "",
+              client: normalizeEditableClientName(invoice.client),
               job: invoice.accountingJobHint || invoice.reference || "",
               amount: invoice.netAmount,
               vatAmount: invoice.vatAmount,

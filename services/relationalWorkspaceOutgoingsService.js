@@ -3104,14 +3104,25 @@ export async function updateOutgoingNoteDirect({
     scheduleBackgroundClientRecompute_(sbCtx);
   }
 
+  const prevAppIdsLower = new Set(prevAppIds.map((id) => id.toLowerCase()));
   const newAppIds = blocks !== undefined
-    ? resolvedBlocks
-      .map((b) => String(b?.appId || b?.transactionId || "").trim())
-      .filter(Boolean)
+    ? resolvedBlocks.map((b) => String(b?.appId || "").trim()).filter(Boolean)
     : [];
   const newAppIdsLower = new Set(newAppIds.map((id) => id.toLowerCase()));
   const removedAppIds = blocks !== undefined
     ? prevAppIds.filter((id) => !newAppIdsLower.has(id.toLowerCase()))
+    : [];
+  const addedBlocks = blocks !== undefined
+    ? resolvedBlocks.filter((b) => {
+      const aid = String(b?.appId || "").trim();
+      return aid && !prevAppIdsLower.has(aid.toLowerCase()) && !isPlaceholderExpense(aid, b?.description || "", b?.status || "");
+    })
+    : [];
+  const removedBlocks = blocks !== undefined
+    ? prevNoteBlocks.filter((b) => {
+      const aid = String(b?.appId || "").trim();
+      return aid && !newAppIdsLower.has(aid.toLowerCase()) && !isPlaceholderExpense(aid, b?.description || "", b?.status || "");
+    })
     : [];
 
   return {
@@ -3127,6 +3138,9 @@ export async function updateOutgoingNoteDirect({
     updatedCosCell,
     assignedAppIds: newAppIds,
     removedAppIds,
+    addedBlocks,
+    removedBlocks,
+    clientId: sbCtx.clientId,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
     didInvalidateCache,

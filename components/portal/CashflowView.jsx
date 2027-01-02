@@ -2040,6 +2040,43 @@ export default function CashflowView({
       ? displayInclOpeningNums.map((v, i) => (i === 0 ? formatMoney(v) : formatMoney(inclClosingNums[i - 1])))
       : inclOpening;
 
+  const activeExclSandbox = isNbHighProbSelected
+    ? sandboxNb
+    : isHighProbSelected
+      ? sandboxHighProb
+      : sandboxExcl;
+  const applySandboxDeltasToDetails = (details, sbRes, { mergePipeIntoConf = false } = {}) => {
+    if (!hasMonthlySandbox || !sbRes?.hasActiveMutations) return details;
+    const confDeltas = sbRes.confirmedInflowDeltas || [];
+    const pipeDeltas = sbRes.pipelineInflowDeltas || [];
+    const custDeltas = sbRes.customDeltas || [];
+    return details.map((d) => {
+      if (!d || !Array.isArray(d.rawValues)) return d;
+      let deltaArr = null;
+      if (d.ddType === "cashConfInflow") {
+        deltaArr = d.rawValues.map((_, i) =>
+          (Number(confDeltas[i]) || 0) + (mergePipeIntoConf ? Number(pipeDeltas[i]) || 0 : 0)
+        );
+      } else if (d.ddType === "cashPipeInflow" && !mergePipeIntoConf) {
+        deltaArr = d.rawValues.map((_, i) => Number(pipeDeltas[i]) || 0);
+      } else if (d.ddType === "otherMoveCash") {
+        deltaArr = d.rawValues.map((_, i) => Number(custDeltas[i]) || 0);
+      }
+      if (!deltaArr || !deltaArr.some((v) => Math.abs(v) >= 0.005)) return d;
+      const nextRaw = d.rawValues.map((rv, i) => Math.round(((Number(rv) || 0) + deltaArr[i]) * 100) / 100);
+      return {
+        ...d,
+        rawValues: nextRaw,
+        values: nextRaw.map((v) => formatMoney(v)),
+      };
+    });
+  };
+  const displayExclDetails = applySandboxDeltasToDetails(exclDetails, activeExclSandbox, {
+    mergePipeIntoConf: useSyntheticExclSeries,
+  });
+  const displayInclDetails = applySandboxDeltasToDetails(inclDetails, sandboxIncl);
+  latestDetailsRef.current = { exclDetails: displayExclDetails, inclDetails: displayInclDetails };
+
   // Always show all 3 scenario curves on the Monthly chart
   const chartExclNums = hasMonthlySandbox ? sandboxExcl.sandboxClosingNums : baseExclClosingNums;
   const chartInclNums = useHighProbPipeline
@@ -2238,7 +2275,7 @@ export default function CashflowView({
       effectiveScenarioKey={effectiveScenarioKey}
       exclArea={exclArea}
       exclClosingNums={exclClosingNums}
-      exclDetails={exclDetails}
+      exclDetails={displayExclDetails}
       exclOpen={exclOpen}
       exclPath={exclPath}
       expandedRows={expandedRows}
@@ -2263,7 +2300,7 @@ export default function CashflowView({
       hoveredPoint={hoveredPoint}
       inclArea={inclArea}
       inclClosingNums={inclClosingNums}
-      inclDetails={inclDetails}
+      inclDetails={displayInclDetails}
       inclOpen={inclOpen}
       inclPath={inclPath}
       isHighProbSelected={isHighProbSelected}

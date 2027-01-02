@@ -1271,8 +1271,8 @@ export const PMA_SETTING_HELP = {
   // ── 6. AUTOMATIONS (ADMIN ONLY) ─────────────────────────────────────────────
   "automation.postMonthEndAlertDays": {
     title: "Days after end date / month-end before raising unbilled / unreceived alerts",
-    summary: "Number of days (default 5) to wait after a job end date, project milestone date, retainer period end, or contractor month-end before raising unbilled, unreceived, or stale placeholder alerts.",
-    details: "Applies to completed jobs, overdue project milestones, completed retainer billing periods (uninvoiced fees and unreceived direct costs), and past-month contractor gaps.",
+    summary: "Number of days (default 5) to wait after a job end date, project milestone date, expected retainer invoice send date, retainer period end, or contractor month-end before raising unbilled, unreceived, or overdue retainer invoice alerts.",
+    details: "Applies to completed jobs, overdue project milestones, expected recurring retainer invoices, completed retainer billing periods (uninvoiced fees and unreceived direct costs), and past-month contractor gaps.",
     settingId: "setting-automation-postMonthEndAlertDays",
     section: "automation",
     sectionLabel: "Automations",
@@ -2116,7 +2116,7 @@ export const PMA_SETTING_HELP = {
   },
   "settings.fleetMatrix": {
     title: "Client settings matrix",
-    summary: "Single fleet-wide view of the Standard and Self-serve new client templates alongside every active and setup client's settings, with inline edits and bulk staging.",
+    summary: "Single fleet-wide view of the standard and self-serve new client templates alongside every active and setup client's settings, with inline edits and bulk staging.",
     details: "Template columns update defaults for future new clients only and never overwrite existing clients. Stage individual or bulk changes across visible, standard, or self-serve clients (and optionally templates), then review every old-to-new diff before saving. Structural items link directly to each client's settings screen.",
     settingId: "settings-fleetMatrix",
     section: "matrix",

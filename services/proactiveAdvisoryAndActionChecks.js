@@ -20,6 +20,7 @@ import { detectConsistentActualDepreciationUnderFixedMode, normalizeDepreciation
 import { extractDirectCostSupplierPayees, normalizeClientCommissionsConfig, normalizePayeeAliasKey, round2, toNum } from "./commissionsScheduleEngine.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { updateJobFieldsDirect, removePlaceholderInvoicesFromJobDirect } from "./relationalWorkspaceJobsCoreService.js";
+import { computeMatchPlaceholdersAdjustment_, scaleManualPlaceholderInvoicesDirect } from "./utils/manualPlaceholderScaleHelper.js";
 import { checkDirectCostsMismatch_, checkDuplicateConfirmedJobs_, checkJobStructureErrors_, checkPipelineConfirmedOverlap_, checkRetainerScheduleAnomalies_, checkRevenueMismatch_, checkSheetBridgeRetainerEdits_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkUnreceivedExpenses_, deduplicateProactiveJobAlerts_, formatAccountingToolName_, parseConfirmedDate_, parseMoney_ } from "./proactiveChecks.js";
 import { checkStaleUnreconGapExpenses_ } from "./proactiveOutgoingsAndPartPaidChecks.js";
 import { evaluateClosedMonthDateChangeImpact } from "../utils/jobRecognitionScheduleEngine.js";
@@ -434,6 +435,7 @@ const VALID_QUICK_ADJUST_MODES = {
   revenue_mismatch: new Set([
     "match_invoiced_revenue",
     "match_actual_invoices_remove_placeholders",
+    "match_placeholders_to_revenue",
     "custom_revenue",
     "match_period_invoiced_revenue",
     "custom_period_revenue",
@@ -472,6 +474,7 @@ export function computeQuickProactiveJobAdjustment_({
   liveActualTotalInvoiced = 0,
   liveManualPlaceholderCount = 0,
   liveManualPlaceholderTotal = 0,
+  liveManualPlaceholderRecharged = 0,
   liveTotalExpenses = 0,
   liveTotalRealReceived = 0,
   includeRecharged = false,
@@ -521,6 +524,11 @@ export function computeQuickProactiveJobAdjustment_({
         resolved: billableDiff <= 1.0 && rechargedDiff <= 1.0,
         diff: billableDiff,
       };
+    } else if (mode === "match_placeholders_to_revenue") {
+      return computeMatchPlaceholdersAdjustment_({
+        currentFeeRevenue, currentRechargedExpenses, liveActualTotalInvoiced, liveActualFeeInvoiced,
+        liveActualRechargedInvoiced, liveManualPlaceholderCount, liveManualPlaceholderTotal, liveManualPlaceholderRecharged,
+      });
     } else {
       if (newFeeRevenue === undefined || newFeeRevenue === null || String(newFeeRevenue).trim() === "") {
         return { valid: false, error: "Enter a revenue amount." };
@@ -753,6 +761,9 @@ export async function handleQuickAdjustProactiveJob(sheets, {
   }
   if (mode === "match_actual_invoices_remove_placeholders" && isRetainerJob) {
     return { success: false, statusCode: 400, error: "Quick placeholder removal is not supported for retainers." };
+  }
+  if (mode === "match_placeholders_to_revenue" && isRetainerJob) {
+    return { success: false, statusCode: 400, error: "Quick placeholder scaling is not supported for retainers." };
   }
 
   if (mode === "split_retainer_extra_to_project") {
@@ -1362,6 +1373,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
   let liveActualFeeInvoiced = 0;
   let liveManualPlaceholderCount = 0;
   let liveManualPlaceholderTotal = 0;
+  let liveManualPlaceholderRecharged = 0;
   let liveTotalExpenses = 0;
   let liveTotalRealReceived = 0;
 
@@ -1391,6 +1403,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
         if (cls.isManualPlaceholder) {
           liveManualPlaceholderCount++;
           liveManualPlaceholderTotal += amt;
+          liveManualPlaceholderRecharged += rech;
         } else if (!cls.isAutoPlaceholder) {
           liveActualTotalInvoiced += amt;
           liveActualRechargedInvoiced += rech;
@@ -1404,6 +1417,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     liveActualRechargedInvoiced = Math.round(liveActualRechargedInvoiced * 100) / 100;
     liveActualFeeInvoiced = Math.round((liveActualTotalInvoiced - liveActualRechargedInvoiced) * 100) / 100;
     liveManualPlaceholderTotal = Math.round(liveManualPlaceholderTotal * 100) / 100;
+    liveManualPlaceholderRecharged = Math.round(liveManualPlaceholderRecharged * 100) / 100;
   } else if (alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") {
     const { data: jobExpenses } = await fetchAllPagedRows(() =>
       supabase
@@ -1462,6 +1476,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     liveActualTotalInvoiced,
     liveManualPlaceholderCount,
     liveManualPlaceholderTotal,
+    liveManualPlaceholderRecharged,
     liveTotalExpenses,
     liveTotalRealReceived,
     includeRecharged: Boolean(includeRecharged),
@@ -1647,6 +1662,19 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     }
   }
 
+  let scaleRes = null;
+  if (calc.scaleManualPlaceholders) {
+    scaleRes = await scaleManualPlaceholderInvoicesDirect({
+      clientId: sbCtx.clientId, clientSheetId: effectiveClientSheetId, masterSheetId: effectiveMasterSheetId,
+      clientName: effectiveClientName, tabName: "Confirmed", jobUuid: job.id, rowNum: parentRow,
+    });
+    if (!scaleRes?.handled) return { success: false, statusCode: 500, error: "Direct placeholder scaling is unavailable for this client." };
+    if (scaleRes.success === false) {
+      const rawScaleErr = scaleRes.error || "Could not scale manual placeholders.";
+      return { success: false, statusCode: scaleRes.statusCode || 400, error: isSysAdmin ? rawScaleErr : sanitizeSpreadsheetTerms(rawScaleErr) };
+    }
+  }
+
   let summaryMsg = "Job updated.";
   let removedPhCount = 0;
   if (alertType === "revenue_mismatch") {
@@ -1672,6 +1700,12 @@ export async function handleQuickAdjustProactiveJob(sheets, {
           ? `No manual placeholders remain and revenue matches actual invoices (£${calc.updates.feeRevenue.toFixed(2)}) — alert resolved.`
           : `No manual placeholders remain (difference £${calc.diff.toFixed(2)}).`;
       }
+    } else if (mode === "match_placeholders_to_revenue" && scaleRes) {
+      const sCount = Number(scaleRes.scaledCount) || 0;
+      const phPhrase = `${sCount} manual placeholder${sCount === 1 ? "" : "s"}${sCount > 1 ? " proportionally" : ""}`;
+      summaryMsg = scaleRes.resolved
+        ? `Reduced ${phPhrase} to £${Number(scaleRes.manualPlaceholderTotal || 0).toFixed(2)} to match revenue (£${Number(scaleRes.billableBudget || 0).toFixed(2)}) — alert resolved.`
+        : `Reduced ${phPhrase} to £${Number(scaleRes.manualPlaceholderTotal || 0).toFixed(2)} (difference £${Number(scaleRes.diff || 0).toFixed(2)}).`;
     } else {
       summaryMsg = calc.resolved
         ? `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} — alert resolved.`
@@ -1707,11 +1741,19 @@ export async function handleQuickAdjustProactiveJob(sheets, {
   return {
     success: true,
     statusCode: 200,
-    resolved: Boolean(calc.resolved),
     jobUuid: job.id,
     alertType,
     ...(calc.removeManualPlaceholders ? { removedManualPlaceholderCount: removedPhCount } : {}),
     ...calc,
+    ...(scaleRes ? {
+      scaledManualPlaceholderCount: scaleRes.scaledCount || 0,
+      billableBudget: scaleRes.billableBudget, totalInvoiced: scaleRes.totalInvoiced, feeInvoiced: scaleRes.feeInvoiced,
+      rechargedInvoiced: scaleRes.rechargedInvoiced, manualPlaceholderCount: scaleRes.manualPlaceholderCount,
+      manualPlaceholderTotal: scaleRes.manualPlaceholderTotal, manualPlaceholderFee: scaleRes.manualPlaceholderFee,
+      manualPlaceholderRecharged: scaleRes.manualPlaceholderRecharged, actualTotalInvoiced: scaleRes.actualTotalInvoiced,
+      actualFeeInvoiced: scaleRes.actualFeeInvoiced, actualRechargedInvoiced: scaleRes.actualRechargedInvoiced,
+      diff: scaleRes.diff, resolved: Boolean(scaleRes.resolved),
+    } : { resolved: Boolean(calc.resolved) }),
     message: summaryMsg,
   };
   });

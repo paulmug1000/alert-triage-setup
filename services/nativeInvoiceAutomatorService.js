@@ -836,7 +836,7 @@ function checkCapacity_(row, headerMap, newAmount, slotIndex, jobRevenue, groupR
   return newTotal <= Math.round(jobRevenue) + capacityBuffer;
 }
 
-import { evaluateLearnedInvoiceClientMatch, evaluateLearnedInvoiceLineTarget, evaluateLearnedPartyVatDefault, buildLearnedAwareClientScorer } from "../utils/matchingLearningEngine.js";
+import { evaluateLearnedInvoiceClientMatch, buildLearnedAwareClientScorer } from "../utils/matchingLearningEngine.js";
 export function findSlotWithTolerance_(
   invoiceData,
   confirmedData,
@@ -1485,6 +1485,7 @@ export function findSlotWithTolerance_(
             matchType: spec.type,
             clientScore: clientMatch.score,
             isExactClient: clientMatch.isExact,
+            ...(clientMatch.isLearnedAlias ? { isLearnedClientAlias: true } : {}),
             clientNormKey,
             jobHintBonus,
             slotPriority: spec.slotPriority,
@@ -1510,7 +1511,7 @@ export function findSlotWithTolerance_(
         sourceClient, feeSourceAmount, sourceDate, isForeign, isMatch,
         resolveJobGroupContext_, checkCandidateBlocked_, computeJobHintBonus_,
         computeSlotDateDiffDays_, findNextEmptySlot_, checkJobDateWindow_,
-        normalizeClientMatchText_, scoreClientMatch_, selectBestSlotCandidate_,
+        normalizeClientMatchText_, scoreClientMatch_: learnedClientScorer_, selectBestSlotCandidate_,
       });
       if (bestPass2Rech) return bestPass2Rech;
     }

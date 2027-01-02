@@ -206,10 +206,217 @@ function alertNeedsFinancialHydration_(a) {
   return !a.recognitionSource && !m.recognitionSource;
 }
 
+function alertNeedsRetainerAttachedJobHydration_(a) {
+  if (!a || a.alertType !== "retainer_invoice") return false;
+  const m = a.metadata || {};
+  const hasMatchHint = Boolean(
+    a.possibleMatchInvoiceNo ||
+      m.possibleMatchInvoiceNo ||
+      a.possibleMatchConfirmedRow ||
+      m.possibleMatchConfirmedRow ||
+      a.possibleMatchJobUuid ||
+      m.possibleMatchJobUuid
+  );
+  if (!hasMatchHint) return false;
+  return !(a.possibleMatchJobName || m.possibleMatchJobName);
+}
+
+/**
+ * Hydrates attached-job identity (`possibleMatchJobUuid`, `possibleMatchParentRow`,
+ * `possibleMatchJobClient`, `possibleMatchJobName`, `possibleMatchJobProjectCode`,
+ * `possibleMatchRetainerSeriesId`) onto cached `retainer_invoice` alerts without
+ * mutating input arrays or cached objects.
+ */
+async function hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase = null } = {}) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return alerts;
+  const needs = alerts.filter(alertNeedsRetainerAttachedJobHydration_);
+  if (needs.length === 0) return alerts;
+
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return alerts;
+
+  try {
+    const uniqueClientNames = [
+      ...new Set(needs.map((a) => String(a.clientName || "").trim()).filter(Boolean)),
+    ];
+    if (uniqueClientNames.length === 0) return alerts;
+
+    const clientIdByLower = new Map();
+    for (let ci = 0; ci < uniqueClientNames.length; ci += 200) {
+      const chunk = uniqueClientNames.slice(ci, ci + 200);
+      const { data: clientRows, error: clientErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("clients")
+          .select("id, client_name")
+          .in("client_name", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (clientErr || !Array.isArray(clientRows)) continue;
+      for (const row of clientRows) {
+        const lower = String(row?.client_name || "").trim().toLowerCase();
+        if (lower && row?.id) clientIdByLower.set(lower, row.id);
+      }
+    }
+
+    const clientIds = [...new Set([...clientIdByLower.values()])];
+    if (clientIds.length === 0) return alerts;
+
+    const jobById = new Map();
+    const jobsByClientId = new Map();
+    for (let ii = 0; ii < clientIds.length; ii += 200) {
+      const idChunk = clientIds.slice(ii, ii + 200);
+      const { data: jobRows, error: jobsErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_jobs")
+          .select(
+            "id, client_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, retainer_series_id"
+          )
+          .eq("tab_type", "confirmed")
+          .in("client_id", idChunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (jobsErr || !Array.isArray(jobRows)) continue;
+      for (const j of jobRows) {
+        if (!j?.id || !j?.client_id) continue;
+        jobById.set(j.id, j);
+        if (!jobsByClientId.has(j.client_id)) jobsByClientId.set(j.client_id, []);
+        jobsByClientId.get(j.client_id).push(j);
+      }
+    }
+
+    const normRef_ = (r) =>
+      String(r || "")
+        .replace(/^['#\s]+/, "")
+        .trim()
+        .toLowerCase();
+    const rawRefs = [
+      ...new Set(
+        needs
+          .map((a) => String(a.metadata?.possibleMatchInvoiceNo || a.possibleMatchInvoiceNo || "").replace(/^['#\s]+/, "").trim())
+          .filter(Boolean)
+      ),
+    ];
+    const invRowsByClientRef = new Map();
+    if (rawRefs.length > 0) {
+      for (let ci = 0; ci < clientIds.length; ci += 200) {
+        const cChunk = clientIds.slice(ci, ci + 200);
+        for (let ri = 0; ri < rawRefs.length; ri += 200) {
+          const rChunk = rawRefs.slice(ri, ri + 200);
+          const { data: invRows, error: invErr } = await fetchAllPagedRows((from, to) =>
+            sb
+              .from("pulse_job_invoices")
+              .select("job_id, client_id, invoice_ref, row_offset")
+              .in("client_id", cChunk)
+              .in("invoice_ref", rChunk)
+              .order("job_id", { ascending: true })
+              .range(from, to)
+          );
+          if (invErr || !Array.isArray(invRows)) continue;
+          for (const inv of invRows) {
+            const key = `${inv.client_id}::${normRef_(inv.invoice_ref)}`;
+            if (!invRowsByClientRef.has(key)) invRowsByClientRef.set(key, []);
+            invRowsByClientRef.get(key).push(inv);
+          }
+        }
+      }
+    }
+
+    return alerts.map((a) => {
+      if (!alertNeedsRetainerAttachedJobHydration_(a)) return a;
+      const m = a.metadata && typeof a.metadata === "object" ? a.metadata : {};
+      const cid = clientIdByLower.get(String(a.clientName || "").trim().toLowerCase());
+      if (!cid) return a;
+      const cJobs = jobsByClientId.get(cid) || [];
+      if (cJobs.length === 0) return a;
+
+      // Identify the alert's own retainer job so we never mislabel it as the attached source job
+      let alertJobId = String(a.jobUuid || m.jobUuid || "").trim();
+      if (!alertJobId || !jobById.has(alertJobId)) {
+        const ecLow = String(m.endClientName || a.endClientName || "").trim().toLowerCase();
+        const jnLow = String(m.jobName || a.jobName || "").trim().toLowerCase();
+        const ownRow = parseInt(String(m.confirmedRow ?? a.confirmedRow ?? ""), 10);
+        const ownMatch =
+          (Number.isInteger(ownRow) && ownRow >= 2
+            ? cJobs.find((j) => Number(j.sheet_row_num) === ownRow && (!jnLow || String(j.job_name || "").trim().toLowerCase() === jnLow))
+            : null) ||
+          (ecLow && jnLow
+            ? cJobs.find((j) => String(j.customer_name || "").trim().toLowerCase() === ecLow && String(j.job_name || "").trim().toLowerCase() === jnLow)
+            : null);
+        alertJobId = ownMatch?.id || "";
+      }
+
+      let matchedJob = null;
+      const candUuid = String(m.possibleMatchJobUuid || a.possibleMatchJobUuid || "").trim();
+      if (candUuid && HYDRATE_REV_MISMATCH_UUID_RE_.test(candUuid)) {
+        const byUuid = jobById.get(candUuid);
+        if (byUuid && byUuid.client_id === cid && byUuid.id !== alertJobId) matchedJob = byUuid;
+      }
+
+      if (!matchedJob) {
+        const invKey = `${cid}::${normRef_(m.possibleMatchInvoiceNo || a.possibleMatchInvoiceNo)}`;
+        const hits = invRowsByClientRef.get(invKey) || [];
+        const hit = hits.find((h) => h.job_id && h.job_id !== alertJobId && jobById.has(h.job_id));
+        if (hit) matchedJob = jobById.get(hit.job_id) || null;
+      }
+
+      if (!matchedJob) {
+        const matchRow = parseInt(String(m.possibleMatchConfirmedRow ?? a.possibleMatchConfirmedRow ?? ""), 10);
+        if (Number.isInteger(matchRow) && matchRow >= 2) {
+          matchedJob =
+            cJobs.find((j) => j.id !== alertJobId && Number(j.sheet_row_num) === matchRow) ||
+            cJobs.find((j) => {
+              if (j.id === alertJobId) return false;
+              const sr = Number(j.sheet_row_num);
+              const cc = Math.max(0, Number(j.sheet_child_row_count) || 0);
+              return Number.isInteger(sr) && sr >= 2 && sr < matchRow && sr + cc >= matchRow;
+            }) ||
+            null;
+        }
+      }
+
+      if (!matchedJob?.id) {
+        if (alertJobId && !a.jobUuid) {
+          return {
+            ...a,
+            jobUuid: alertJobId,
+            metadata: { ...m, ...(m.jobUuid ? {} : { jobUuid: alertJobId }) },
+          };
+        }
+        return a;
+      }
+
+      const patch = {
+        possibleMatchJobUuid: matchedJob.id,
+        ...(Number(matchedJob.sheet_row_num) >= 2 ? { possibleMatchParentRow: String(matchedJob.sheet_row_num) } : {}),
+        possibleMatchJobClient: String(matchedJob.customer_name || "").trim(),
+        possibleMatchJobName: String(matchedJob.job_name || "").trim(),
+        ...(matchedJob.project_code ? { possibleMatchJobProjectCode: String(matchedJob.project_code).trim() } : {}),
+        ...(matchedJob.retainer_series_id ? { possibleMatchRetainerSeriesId: String(matchedJob.retainer_series_id) } : {}),
+      };
+      return {
+        ...a,
+        ...(alertJobId && !a.jobUuid ? { jobUuid: alertJobId } : {}),
+        ...patch,
+        metadata: {
+          ...m,
+          ...(alertJobId && !m.jobUuid ? { jobUuid: alertJobId } : {}),
+          ...patch,
+        },
+      };
+    });
+  } catch (err) {
+    console.warn("hydrateRetainerInvoiceAttachedJobInfo_ warning (non-fatal):", err?.message || err);
+    return alerts;
+  }
+}
+
 /**
  * Hydrates cached financial proactive alerts (`revenue_mismatch`, `uninvoiced_revenue`,
  * `unreceived_expenses`, `direct_costs_mismatch`, `deleted_invoice`) that predate
  * manual-placeholder breakdowns, explicit `jobType`, or recognition impact fields,
+ * and attaches source job metadata onto `retainer_invoice` possible matches,
  * without mutating the input array or cached objects.
  */
 export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase = null } = {}) {
@@ -221,7 +428,9 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
     if (!alertNeedsFinancialHydration_(a)) continue;
     needsHydration.push(a);
   }
-  if (needsHydration.length === 0) return alerts;
+  if (needsHydration.length === 0) {
+    return hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase });
+  }
 
   const sb = supabase || getSupabaseAdmin();
   if (!sb) return alerts;
@@ -460,7 +669,7 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
       return null;
     };
 
-    return alerts.map((a, idx) => {
+    const hydratedFinancial = alerts.map((a, idx) => {
       const matchedJob = matchedJobByAlertIdx.get(idx);
       if (!matchedJob) return a;
       const m = a.metadata && typeof a.metadata === "object" ? a.metadata : {};
@@ -560,8 +769,9 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
         metadata: nextMeta,
       };
     });
+    return hydrateRetainerInvoiceAttachedJobInfo_(hydratedFinancial, { supabase: sb });
   } catch (err) {
     console.warn("hydrateRevenueMismatchPlaceholderInfo_ warning (non-fatal):", err?.message || err);
-    return alerts;
+    return hydrateRetainerInvoiceAttachedJobInfo_(alerts, { supabase: sb });
   }
 }

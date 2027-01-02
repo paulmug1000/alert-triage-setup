@@ -82,6 +82,9 @@ function getStatusPill(row) {
   if (!row.is_active) {
     return { label: "Paused", bg: "#F1F5F9", color: "#475569", border: "#CBD5E1" };
   }
+  if (row.tier === "suppressed") {
+    return { label: "Suppressed", bg: "#FEF2F2", color: "#991B1B", border: "#FECACA" };
+  }
   if (row.tier === "confirmed" || row.is_pinned) {
     return { label: "Automated", bg: "#ECFDF5", color: "#047857", border: "#A7F3D0" };
   }
@@ -100,7 +103,7 @@ export default function LearnedMappingsDrawer({
   const [affinities, setAffinities] = useState([]);
   const [smartMatchingEnabled, setSmartMatchingEnabled] = useState(true);
   const [schemaReady, setSchemaReady] = useState(true);
-  const [summaryCounts, setSummaryCounts] = useState({ total: 0, confirmed: 0, high: 0, emerging: 0, paused: 0, pinned: 0 });
+  const [summaryCounts, setSummaryCounts] = useState({ total: 0, confirmed: 0, high: 0, emerging: 0, suppressed: 0, paused: 0, pinned: 0 });
   const [filterTab, setFilterTab] = useState("all");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
@@ -123,6 +126,7 @@ export default function LearnedMappingsDrawer({
   useModalEscape(Boolean(isOpen), onClose, { isSaving: saving, hasUnsavedChanges: hasUnsavedDraft });
 
   const reqSeqRef = useRef(0);
+  const clientEpochRef = useRef(0);
   const abortRef = useRef(null);
 
   const fmtMsg = useCallback(
@@ -149,7 +153,7 @@ export default function LearnedMappingsDrawer({
       setSmartMatchingEnabled(json.smartMatchingEnabled !== false);
       setSchemaReady(Boolean(json.schemaReady));
       setAffinities(Array.isArray(json.affinities) ? json.affinities : []);
-      setSummaryCounts(json.summaryCounts || { total: 0, confirmed: 0, high: 0, emerging: 0, paused: 0, pinned: 0 });
+      setSummaryCounts(json.summaryCounts || { total: 0, confirmed: 0, high: 0, emerging: 0, suppressed: 0, paused: 0, pinned: 0 });
       return true;
     } catch (err) {
       if (err?.name === "AbortError" || seq !== reqSeqRef.current) return false;
@@ -161,8 +165,15 @@ export default function LearnedMappingsDrawer({
   }, [clientId, clientName, fmtMsg]);
 
   useEffect(() => {
+    clientEpochRef.current += 1;
+    return () => {
+      clientEpochRef.current += 1;
+    };
+  }, [isOpen, clientId, clientName]);
+
+  useEffect(() => {
     setAffinities([]);
-    setSummaryCounts({ total: 0, confirmed: 0, high: 0, emerging: 0, paused: 0, pinned: 0 });
+    setSummaryCounts({ total: 0, confirmed: 0, high: 0, emerging: 0, suppressed: 0, paused: 0, pinned: 0 });
     setShowAddForm(false);
     setDraft(EMPTY_DRAFT);
     setSearch("");
@@ -194,9 +205,7 @@ export default function LearnedMappingsDrawer({
   }, [affinities, filterTab, search]);
 
   const runPost = useCallback(async (payload, successMsg) => {
-    const seq = reqSeqRef.current;
-    let loadStarted = false;
-    let loadCompleted = false;
+    const epoch = clientEpochRef.current;
     setSaving(true);
     setError("");
     try {
@@ -206,22 +215,21 @@ export default function LearnedMappingsDrawer({
         body: JSON.stringify({ clientId, clientName, ...payload }),
       });
       const json = await resp.json().catch(() => ({}));
-      if (seq !== reqSeqRef.current) return null;
+      if (epoch !== clientEpochRef.current) return null;
       if (!resp.ok || !json.success) {
         throw new Error(json.error || "Action failed.");
       }
       if (successMsg) toast.success(successMsg);
-      loadStarted = true;
-      loadCompleted = await loadData();
-      if (!loadCompleted) return null;
+      const loadCompleted = await loadData();
+      if (epoch !== clientEpochRef.current || !loadCompleted) return null;
       onChanged?.(json);
       return json;
     } catch (err) {
-      if (seq !== reqSeqRef.current) return null;
+      if (epoch !== clientEpochRef.current) return null;
       setError(fmtMsg(err?.message, "Action failed."));
       return null;
     } finally {
-      if ((!loadStarted && seq === reqSeqRef.current) || loadCompleted) {
+      if (epoch === clientEpochRef.current) {
         setSaving(false);
       }
     }
@@ -273,7 +281,7 @@ export default function LearnedMappingsDrawer({
 
   const handleSeedPreview = async () => {
     if (saving) return;
-    const seq = reqSeqRef.current;
+    const epoch = clientEpochRef.current;
     setSaving(true);
     setError("");
     try {
@@ -283,14 +291,14 @@ export default function LearnedMappingsDrawer({
         body: JSON.stringify({ clientId, clientName, action: "seed_from_history", dryRun: true }),
       });
       const json = await resp.json().catch(() => ({}));
-      if (seq !== reqSeqRef.current) return;
+      if (epoch !== clientEpochRef.current) return;
       if (!resp.ok || !json.success) throw new Error(json.error || "Failed to preview history.");
       setSeedPreview(json);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (epoch !== clientEpochRef.current) return;
       setError(fmtMsg(err?.message, "Failed to preview history."));
     } finally {
-      if (seq === reqSeqRef.current) setSaving(false);
+      if (epoch === clientEpochRef.current) setSaving(false);
     }
   };
 
@@ -353,7 +361,7 @@ export default function LearnedMappingsDrawer({
           <div>
             <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0F172A" }}>Learned mappings</h2>
             <p style={{ margin: "3px 0 0", fontSize: "12px", color: "#64748B" }}>
-              {clientName ? `${clientName} · ` : ""}{summaryCounts.confirmed ?? summaryCounts.automated ?? 0} automated, {(summaryCounts.high || 0) + (summaryCounts.emerging || 0) || summaryCounts.building || 0} building confidence, {summaryCounts.paused || 0} paused
+              {clientName ? `${clientName} · ` : ""}{summaryCounts.confirmed ?? summaryCounts.automated ?? 0} automated, {(summaryCounts.high || 0) + (summaryCounts.emerging || 0) || summaryCounts.building || 0} building confidence, {summaryCounts.paused || 0} paused{summaryCounts.suppressed > 0 ? `, ${summaryCounts.suppressed} suppressed` : ""}
             </p>
           </div>
           <button

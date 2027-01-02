@@ -427,7 +427,8 @@ export function stepWave10BillJobBudgetPatch_({
   else clearFormulaKeySet.add("jc_contractor_costs");
   if (subtractPrior && priorC !== 0) clearFormulaKeySet.add("jc_contractor_costs");
   if (subtractPrior && priorP !== 0) clearFormulaKeySet.add("jc_external_costs");
-  if (!useAutoContr) clearFormulaKeySet.add("direct_costs");
+  clearFormulaKeySet.add("direct_costs");
+  if (useAutoContr) clearFormulaKeySet.add("jc_contractor_costs");
   return {
     nextDc,
     nextContr,

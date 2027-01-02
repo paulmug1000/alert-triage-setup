@@ -1,7 +1,10 @@
 import React from "react";
-import { formatJobEndDateDisplay } from "../../utils/helpers";
+import { formatJobEndDateDisplay, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { formatMoney, parseMoney } from "../../utils/formatMoney";
-import { resolveEffectiveRetainerMatchCase } from "../../utils/retainerPossibleMatchHelpers";
+import {
+  formatAttachedRetainerMatchJobLabel,
+  resolveEffectiveRetainerMatchCase,
+} from "../../utils/retainerPossibleMatchHelpers";
 import ProactiveFinancialImpactNote from "./ProactiveFinancialImpactNote";
 
 export default function RetainerInvoiceAlertCard({
@@ -12,6 +15,7 @@ export default function RetainerInvoiceAlertCard({
   getClientInfoForAlert,
   freqLabel,
   onViewInvoiceDetails = null,
+  onViewAttachedJob = null,
   setRetainerMoveInvoice = null,
   setRetainerAlertResolution = null,
   setRetainerSplitInvoice = null,
@@ -33,6 +37,26 @@ export default function RetainerInvoiceAlertCard({
   const possibleMatchConfidence = m.possibleMatchConfidence || alert?.possibleMatchConfidence;
   const possibleMatchJobUuid = m.possibleMatchJobUuid || alert?.possibleMatchJobUuid;
   const possibleMatchConfirmedRow = m.possibleMatchConfirmedRow || alert?.possibleMatchConfirmedRow;
+  const possibleMatchParentRow = m.possibleMatchParentRow || alert?.possibleMatchParentRow;
+  const possibleMatchJobClient = m.possibleMatchJobClient || alert?.possibleMatchJobClient;
+  const possibleMatchJobName = m.possibleMatchJobName || alert?.possibleMatchJobName;
+  const possibleMatchJobProjectCode = m.possibleMatchJobProjectCode || alert?.possibleMatchJobProjectCode;
+  const possibleMatchRetainerSeriesId = m.possibleMatchRetainerSeriesId || alert?.possibleMatchRetainerSeriesId;
+  const attachedJobLabelRaw = formatAttachedRetainerMatchJobLabel({
+    jobClient: possibleMatchJobClient,
+    jobName: possibleMatchJobName,
+    fallbackEndClient: endClientName,
+  });
+  const displayAttachedJobLabel = attachedJobLabelRaw
+    ? (isAdmin ? attachedJobLabelRaw : sanitizeSpreadsheetTerms(attachedJobLabelRaw))
+    : "";
+  const hasAttachedMatch = Boolean(
+    possibleMatchJobUuid || possibleMatchParentRow || possibleMatchConfirmedRow || displayAttachedJobLabel
+  );
+  const canOpenAttachedJob = Boolean(
+    typeof onViewAttachedJob === "function" &&
+      (possibleMatchJobUuid || possibleMatchRetainerSeriesId || possibleMatchParentRow || possibleMatchConfirmedRow || possibleMatchJobName)
+  );
   const clientInfoForCurrency = typeof getClientInfoForAlert === "function" ? getClientInfoForAlert(alert) : null;
   const currencySymbol = clientInfoForCurrency?.currencySymbol || selectedClient?.currencySymbol || m.currencySymbol || alert?.currencySymbol || undefined;
   const thousandsSeparator = clientInfoForCurrency?.thousandsSeparator || selectedClient?.thousandsSeparator || m.thousandsSeparator || alert?.thousandsSeparator || undefined;
@@ -72,6 +96,42 @@ export default function RetainerInvoiceAlertCard({
   const canShowActions = isAdmin ? Boolean(confirmedRow || jobName) : Boolean(jobName);
   const confidenceWord = possibleMatchConfidence === "high" ? "high" : "medium";
 
+  const sharedPossibleMatchMeta = {
+    possibleMatchSentDate,
+    possibleMatchAmount,
+    possibleMatchInvoiceNo,
+    possibleMatchVatAmount: m.possibleMatchVatAmount || alert?.possibleMatchVatAmount,
+    possibleMatchStatus,
+    possibleMatchConfirmedRow,
+    ...(possibleMatchParentRow ? { possibleMatchParentRow } : {}),
+    ...(possibleMatchJobUuid ? { possibleMatchJobUuid } : {}),
+    ...(possibleMatchJobClient ? { possibleMatchJobClient } : {}),
+    ...(possibleMatchJobName ? { possibleMatchJobName } : {}),
+    ...(possibleMatchJobProjectCode ? { possibleMatchJobProjectCode } : {}),
+    ...(possibleMatchRetainerSeriesId ? { possibleMatchRetainerSeriesId } : {}),
+  };
+
+  const openAttachedJobDetails = () => {
+    if (!canOpenAttachedJob) return;
+    const { targetClientId, targetClientName } = resolveTargetClient();
+    onViewAttachedJob({
+      isOutgoings: false,
+      client: clientInfoForCurrency
+        ? { ...clientInfoForCurrency, ...(targetClientId ? { clientId: targetClientId } : {}) }
+        : (targetClientName ? { clientName: targetClientName, ...(targetClientId ? { clientId: targetClientId } : {}) } : null),
+      clientName: targetClientName,
+      ...(targetClientId ? { clientId: targetClientId } : {}),
+      tabName: "Confirmed",
+      ...(possibleMatchJobUuid ? { jobUuid: possibleMatchJobUuid } : {}),
+      ...(possibleMatchRetainerSeriesId ? { retainerSeriesId: possibleMatchRetainerSeriesId } : {}),
+      rowNum: possibleMatchParentRow || possibleMatchConfirmedRow || null,
+      jobName: possibleMatchJobName || "",
+      endClientName: possibleMatchJobClient || endClientName || "",
+      projectCode: possibleMatchJobProjectCode || "",
+      sourceProactiveAlert: alert,
+    });
+  };
+
   const openMoveModal = () => {
     if (disabled || !setRetainerMoveInvoice) return;
     const { targetClientId, targetClientName } = resolveTargetClient();
@@ -84,12 +144,7 @@ export default function RetainerInvoiceAlertCard({
         endClientName,
         lastInvoiceDate,
         expectedByDate,
-        possibleMatchSentDate,
-        possibleMatchAmount,
-        possibleMatchInvoiceNo,
-        possibleMatchVatAmount: m.possibleMatchVatAmount || alert?.possibleMatchVatAmount,
-        possibleMatchStatus,
-        possibleMatchConfirmedRow,
+        ...sharedPossibleMatchMeta,
         clientName: targetClientName,
       },
       alertKey: alert?.alertKey,
@@ -109,10 +164,8 @@ export default function RetainerInvoiceAlertCard({
         jobName,
         endClientName,
         lastInvoiceDate,
-        possibleMatchSentDate,
-        possibleMatchAmount,
-        possibleMatchInvoiceNo,
-        possibleMatchConfirmedRow,
+        expectedByDate,
+        ...sharedPossibleMatchMeta,
         clientName: targetClientName,
       },
       alertKey: alert?.alertKey,
@@ -131,10 +184,7 @@ export default function RetainerInvoiceAlertCard({
         jobName,
         endClientName,
         lastInvoiceDate,
-        possibleMatchSentDate,
-        possibleMatchAmount,
-        possibleMatchInvoiceNo,
-        possibleMatchConfirmedRow,
+        ...sharedPossibleMatchMeta,
         clientName: targetClientName,
       },
       alertKey: alert?.alertKey,
@@ -200,7 +250,7 @@ export default function RetainerInvoiceAlertCard({
       onClick={openMoveModal}
       style={{ ...btnBase, background: disabled ? "#94a3b8" : "#059669" }}
     >
-      {possibleMatchJobUuid || possibleMatchConfirmedRow ? "Move invoice to retainer" : "Attach invoice to retainer"}
+      {hasAttachedMatch ? "Move invoice to retainer" : "Attach invoice to retainer"}
     </button>
   ) : null;
 
@@ -299,10 +349,63 @@ export default function RetainerInvoiceAlertCard({
               </button>
             )}
           </div>
-          <div>
-            {possibleMatchJobUuid || possibleMatchConfirmedRow
-              ? `Already attached to a confirmed job${inPulseSuffix}`
-              : `Not yet attached to any confirmed job${inPulseSuffix}`}
+          <div style={{ marginTop: "2px" }}>
+            {hasAttachedMatch ? (
+              displayAttachedJobLabel ? (
+                <>
+                  Already attached to job{" "}
+                  {canOpenAttachedJob ? (
+                    <button
+                      type="button"
+                      onClick={openAttachedJobDetails}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        margin: 0,
+                        color: "#0284c7",
+                        fontWeight: "600",
+                        fontSize: "inherit",
+                        textDecoration: "underline",
+                        cursor: "pointer",
+                        textAlign: "left",
+                      }}
+                      title="Open attached job details"
+                    >
+                      {displayAttachedJobLabel}
+                    </button>
+                  ) : (
+                    <strong>{displayAttachedJobLabel}</strong>
+                  )}
+                </>
+              ) : canOpenAttachedJob ? (
+                <>
+                  Already attached to{" "}
+                  <button
+                    type="button"
+                    onClick={openAttachedJobDetails}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      padding: 0,
+                      margin: 0,
+                      color: "#0284c7",
+                      fontWeight: "600",
+                      fontSize: "inherit",
+                      textDecoration: "underline",
+                      cursor: "pointer",
+                    }}
+                    title="Open attached job details"
+                  >
+                    a confirmed job{inPulseSuffix}
+                  </button>
+                </>
+              ) : (
+                `Already attached to a confirmed job${inPulseSuffix}`
+              )
+            ) : (
+              `Not yet attached to any confirmed job${inPulseSuffix}`
+            )}
           </div>
           {effectiveMatchCase === "credit_adjusted" && (
             <div style={{ marginTop: "4px" }}>

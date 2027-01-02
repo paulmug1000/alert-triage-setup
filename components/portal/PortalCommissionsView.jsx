@@ -303,7 +303,7 @@ export default function PortalCommissionsView({
       if (!parsedSearch.isEmpty) {
         const agr = agreementsById.get(inst.commissionId);
         const isRet = Boolean(inst.isRetainer ?? agr?.isRetainer ?? inst.retainerSeriesId ?? agr?.retainerSeriesId);
-        if (!matchesCompiledSearchQuery([inst.payeeDisplayName, inst.customerName, inst.jobName, inst.description, isRet ? "retainer" : "project"], parsedSearch)) return false;
+        if (!matchesCompiledSearchQuery([inst.payeeDisplayName, formatClientNameDisplay(inst.customerName), inst.jobName, inst.description, isRet ? "retainer" : "project"], parsedSearch)) return false;
       }
       return true;
     });
@@ -334,7 +334,7 @@ export default function PortalCommissionsView({
       if (payeeFilter !== "all" && String(agr.payeeDisplayName || "") !== payeeFilter) return false;
       if (!parsedSearch.isEmpty) {
         const isRet = Boolean(agr.isRetainer || agr.retainerSeriesId);
-        if (!matchesCompiledSearchQuery([agr.payeeDisplayName, agr.customerName, agr.jobName, agr.projectCode, isRet ? "retainer" : "project"], parsedSearch)) return false;
+        if (!matchesCompiledSearchQuery([agr.payeeDisplayName, formatClientNameDisplay(agr.customerName), agr.jobName, agr.projectCode, isRet ? "retainer" : "project"], parsedSearch)) return false;
       }
       return true;
     });
@@ -457,7 +457,7 @@ export default function PortalCommissionsView({
         fmtPulseDate(inst.paymentDate, ""),
         inst.payeeDisplayName || "",
         formatPayeeType(inst.payeeType),
-        inst.customerName || "",
+        formatClientNameDisplay(inst.customerName),
         inst.jobName || "",
         agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient, onlyContrClient) : "",
         agr ? TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger : "",
@@ -1003,11 +1003,10 @@ export default function PortalCommissionsView({
                                 <div style={{ fontWeight: 600, color: "#1e293b" }}>{inst.jobName || "Untitled job"}</div>
                               )}
                               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
-                                {inst.customerName ? <span>{inst.customerName}</span> : null}
+                                <span>{formatClientNameDisplay(inst.customerName)}</span>
                                 {instJobRev !== null && instJobRev !== undefined ? (
                                   <span>
-                                    {inst.customerName ? "· " : ""}
-                                    {fmtMoney(instJobRev, currencySymbol, thousandsSeparator)}{isVarRet ? " / mo" : ""}
+                                    · {fmtMoney(instJobRev, currencySymbol, thousandsSeparator)}{isVarRet ? " / mo" : ""}
                                   </span>
                                 ) : null}
                                 {renderDealTypeBadge(isRet)}

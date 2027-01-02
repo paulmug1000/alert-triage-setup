@@ -14,7 +14,7 @@ import {
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
-import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
+import { formatClientNameDisplay, normalizeEditableClientName } from "../utils/noClientNameHelpers";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -43,7 +43,7 @@ const itemMatchesSearch = (item, parsedSearch) => {
     item.rawInvoiceNo,
     item.displayRef,
     item.appId,
-    item.client,
+    formatClientNameDisplay(item.client),
     item.job,
     item.reference,
     item.description,
@@ -55,7 +55,7 @@ const itemMatchesSearch = (item, parsedSearch) => {
     item.sentDate,
     item.date,
     item.amount != null ? String(item.amount) : "",
-    item.assignedJob?.client,
+    item.assignedJob ? formatClientNameDisplay(item.assignedJob.client) : "",
     item.assignedJob?.jobName,
     item.assignedJob?.projectCode,
     item.assignedContractor?.name,
@@ -188,7 +188,7 @@ export default function AssignAccountingItemsModal({
   const targetJobPayload = useMemo(() => {
     if (!targetJob) return null;
     return {
-      client: targetJob.client || "",
+      client: normalizeEditableClientName(targetJob.client),
       jobName: targetJob.jobName || "",
       projectCode: targetJob.projectCode || "",
       ...(targetJob.jobUuid ? { jobUuid: targetJob.jobUuid } : {}),

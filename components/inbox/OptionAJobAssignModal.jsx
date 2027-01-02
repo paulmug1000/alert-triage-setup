@@ -1816,7 +1816,7 @@ export function JobAssignmentWorkspace({
                 ) : (
                   <>
                     Assigning this {normalizedItems.length === 1 ? "bill" : "batch"} to{" "}
-                    <strong>{overrunPrompt.job.client} — {overrunPrompt.job.jobName}</strong> brings total committed direct costs to{" "}
+                    <strong>{formatClientNameDisplay(overrunPrompt.job.client)} — {overrunPrompt.job.jobName}</strong> brings total committed direct costs to{" "}
                     <strong>{formatDeepMoney(overrunPrompt.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current direct costs budget of{" "}
                     <strong>{formatDeepMoney(overrunPrompt.currentLimit, 2, currencySymbol, thousandsSeparator)}</strong>.
                   </>

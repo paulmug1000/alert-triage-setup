@@ -83,7 +83,7 @@ export const PMA_ALERT_DEFINITION_GROUPS = [
         "uninvoiced_new_job",
         "Uninvoiced new job",
         "proactive",
-        "Flags jobs that started over a month ago with zero real invoices sent (only placeholders or empty slots)."
+        "Flags ongoing jobs that started over a month ago with zero real invoices sent (only placeholders or empty slots). Suppressed once a job has finished, as completed jobs are handled by uninvoiced revenue alerts after the configured grace period."
       ),
       def(
         "uninvoiced_revenue",

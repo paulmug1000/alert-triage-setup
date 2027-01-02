@@ -24,6 +24,11 @@ const {
   hydrateRevenueMismatchPlaceholderInfo_,
 } = await import("../../services/triageShared.js");
 const {
+  apportionAmountProportionally,
+  planManualPlaceholderProportionalScaling,
+  clearInvoiceAmountFormulas_,
+} = await import("../../services/utils/manualPlaceholderScaleHelper.js");
+const {
   computeDigestDayOverDayDelta_,
   buildDigestHtml,
 } = await import("../../services/dailyAlertsNotifier.js");
@@ -833,4 +838,246 @@ test("Cat93.12: hydrateRevenueMismatchPlaceholderInfo_ hydrates cached alerts wi
   // Already hydrated & unmatched preserved
   assert.strictEqual(out[1], alreadyHydrated);
   assert.strictEqual(out[2], unmatchedAlert);
+});
+
+test("Cat93.13: apportionAmountProportionally distributes pennies deterministically and monotonically", () => {
+  // Equal split of screenshot target 10784.02 across 2 equal placeholders totaling 14378.70
+  const eq = apportionAmountProportionally([7189.35, 7189.35], 10784.02);
+  assert.deepEqual(eq, [5392.01, 5392.01]);
+
+  // Unequal split of screenshot target 10784.02 across 10000 + 4378.70
+  const uneq = apportionAmountProportionally([10000, 4378.7], 10784.02);
+  assert.equal(Math.round((uneq[0] + uneq[1]) * 100) / 100, 10784.02);
+  assert.equal(uneq[0], 7500);
+  assert.equal(uneq[1], 3284.02);
+  assert.ok(uneq[0] <= 10000 && uneq[1] <= 4378.7);
+
+  // 3-way repeating decimal penny apportionment
+  const threeWay = apportionAmountProportionally([100, 100, 100], 100);
+  assert.deepEqual(threeWay, [33.34, 33.33, 33.33]);
+  assert.equal(Math.round((threeWay[0] + threeWay[1] + threeWay[2]) * 100) / 100, 100);
+
+  // Zero slots remain zero while positive slots sum cleanly
+  const withZero = apportionAmountProportionally([0, 200, 100], 150);
+  assert.deepEqual(withZero, [0, 100, 50]);
+
+  // Monotonicity on edge rounding with tiny remainders
+  const tiny = apportionAmountProportionally([1.0, 1.0, 1.0], 2.99);
+  assert.deepEqual(tiny, [1.0, 1.0, 0.99]);
+  assert.ok(tiny.every((v) => v >= 0 && v <= 1.0));
+  assert.deepEqual(apportionAmountProportionally([], 100), []);
+  assert.deepEqual(apportionAmountProportionally([0, 0], 50), [0, 0]);
+});
+
+test("Cat93.14: planManualPlaceholderProportionalScaling handles screenshot scenario, auto removal, recharged, negatives, and rejections", () => {
+  // Exact screenshot scenario
+  const plan = planManualPlaceholderProportionalScaling({
+    invoices: [
+      { id: "real-1", invoice_ref: "INV-100", status: "Paid", amount: 10784.03, of_which_recharged: 0 },
+      { id: "ph-1", invoice_ref: "", status: "", amount: 10000, of_which_recharged: 0 },
+      { id: "ph-2", invoice_ref: "MANUAL-INV-1", status: "", amount: 4378.7, of_which_recharged: 0 },
+      { id: "auto-1", invoice_ref: "PLACE-INV-Jan-27-1234", status: "", amount: 500, of_which_recharged: 0 },
+      { id: "real-blank-sent", invoice_ref: "", status: "Sent", amount: 0, of_which_recharged: 0 },
+    ],
+    billableBudget: 21568.05,
+    rechargedExpenses: 0,
+    tabName: "Confirmed",
+  });
+  assert.equal(plan.valid, true);
+  assert.equal(plan.resolved, true);
+  assert.equal(plan.scaledCount, 2);
+  assert.equal(plan.removedAutoCount, 1);
+  assert.deepEqual(plan.autoPlaceholderIndices, [3]);
+  assert.equal(plan.updates[0].id, "ph-1");
+  assert.equal(plan.updates[0].newAmount, 7500);
+  assert.equal(plan.updates[1].id, "ph-2");
+  assert.equal(plan.updates[1].newAmount, 3284.02);
+  assert.equal(plan.manualPlaceholderTotal, 10784.02);
+  assert.equal(plan.totalInvoiced, 21568.05);
+  assert.equal(plan.diff, 0);
+
+  // Blank-ref Sent/Paid treated as actual and untouched
+  const blankSentPlan = planManualPlaceholderProportionalScaling({
+    invoices: [
+      { id: "real-blank", invoice_ref: "", status: "Paid", amount: 5000, of_which_recharged: 0 },
+      { id: "ph-1", invoice_ref: "", status: "", amount: 4000, of_which_recharged: 0 },
+    ],
+    billableBudget: 7000,
+    rechargedExpenses: 0,
+    tabName: "Confirmed",
+  });
+  assert.equal(blankSentPlan.valid, true);
+  assert.equal(blankSentPlan.scaledCount, 1);
+  assert.equal(blankSentPlan.updates[0].id, "ph-1");
+  assert.equal(blankSentPlan.updates[0].newAmount, 2000);
+  assert.equal(blankSentPlan.actualTotalInvoiced, 5000);
+
+  // Recharged expenses on manual placeholders scaled/capped cleanly (newRech <= newAmt)
+  const rechPlan = planManualPlaceholderProportionalScaling({
+    invoices: [
+      { id: "real-1", invoice_ref: "INV-200", status: "Paid", amount: 1000, of_which_recharged: 100 },
+      { id: "ph-1", invoice_ref: "", status: "", amount: 600, of_which_recharged: 400 },
+      { id: "ph-2", invoice_ref: "", status: "", amount: 400, of_which_recharged: 200 },
+    ],
+    billableBudget: 1400,
+    rechargedExpenses: 300,
+    tabName: "Confirmed",
+  });
+  assert.equal(rechPlan.valid, true);
+  assert.equal(rechPlan.totalInvoiced, 1400);
+  assert.equal(rechPlan.rechargedInvoiced, 300);
+  assert.equal(rechPlan.resolved, true);
+  for (const u of rechPlan.updates) {
+    assert.ok(u.newRecharged <= u.newAmount, `Expected newRecharged ${u.newRecharged} <= newAmount ${u.newAmount}`);
+  }
+
+  // Negative manual placeholder stays untouched; only positive manual placeholders scale
+  const negPlan = planManualPlaceholderProportionalScaling({
+    invoices: [
+      { id: "real-1", invoice_ref: "INV-300", status: "Sent", amount: 1000, of_which_recharged: 0 },
+      { id: "ph-neg", invoice_ref: "", status: "", amount: -200, of_which_recharged: 0 },
+      { id: "ph-pos-1", invoice_ref: "", status: "", amount: 600, of_which_recharged: 0 },
+      { id: "ph-pos-2", invoice_ref: "", status: "", amount: 600, of_which_recharged: 0 },
+    ],
+    billableBudget: 1500,
+    rechargedExpenses: 0,
+    tabName: "Confirmed",
+  });
+  assert.equal(negPlan.valid, true);
+  assert.equal(negPlan.scaledCount, 2);
+  assert.equal(negPlan.updates[0].newAmount, 350);
+  assert.equal(negPlan.updates[1].newAmount, 350);
+  assert.equal(negPlan.totalInvoiced, 1500);
+  assert.equal(negPlan.manualPlaceholderCount, 3);
+  assert.equal(negPlan.manualPlaceholderTotal, 500);
+
+  // Rejection cases
+  assert.equal(
+    planManualPlaceholderProportionalScaling({
+      invoices: [
+        { id: "real-1", invoice_ref: "INV-1", status: "Paid", amount: 1200, of_which_recharged: 0 },
+        { id: "ph-1", invoice_ref: "", status: "", amount: 300, of_which_recharged: 0 },
+      ],
+      billableBudget: 1000,
+    }).valid,
+    false
+  );
+  assert.equal(
+    planManualPlaceholderProportionalScaling({
+      invoices: [
+        { id: "real-1", invoice_ref: "INV-1", status: "Paid", amount: 500, of_which_recharged: 0 },
+        { id: "ph-1", invoice_ref: "", status: "", amount: 300, of_which_recharged: 0 },
+      ],
+      billableBudget: 1000,
+    }).valid,
+    false
+  );
+  assert.equal(
+    planManualPlaceholderProportionalScaling({
+      invoices: [
+        { id: "real-1", invoice_ref: "INV-1", status: "Paid", amount: 1500, of_which_recharged: 0 },
+      ],
+      billableBudget: 1000,
+    }).valid,
+    false
+  );
+});
+
+test("Cat93.15: clearInvoiceAmountFormulas_ strips amount formulas while preserving fg:* and other fields", () => {
+  const inv = {
+    field_formulas: { amount: "=100+200", of_which_recharged: "=50", send_date: "=TODAY()" },
+    custom_formulas: {
+      "0": "=100+200",
+      "1:0": "=50+50",
+      "5": "=50",
+      "fg:0": "#ff0000",
+      "fg:1:0": "#00ff00",
+      "2": "=TODAY()",
+    },
+    semantic_formulas: {
+      amount: "100+200",
+      of_which_recharged: "50",
+      days_to_pay: "30",
+      _exact: { amount: 300.1234, of_which_recharged: 50.55 },
+    },
+  };
+  clearInvoiceAmountFormulas_(inv, { clearRecharged: false });
+  assert.equal(inv.field_formulas.amount, undefined);
+  assert.equal(inv.field_formulas.of_which_recharged, "=50");
+  assert.equal(inv.field_formulas.send_date, "=TODAY()");
+  assert.equal(inv.custom_formulas["0"], undefined);
+  assert.equal(inv.custom_formulas["1:0"], undefined);
+  assert.equal(inv.custom_formulas["5"], "=50");
+  assert.equal(inv.custom_formulas["fg:0"], "#ff0000");
+  assert.equal(inv.custom_formulas["fg:1:0"], "#00ff00");
+  assert.equal(inv.custom_formulas["2"], "=TODAY()");
+  assert.equal(inv.semantic_formulas.amount, undefined);
+  assert.equal(inv.semantic_formulas.of_which_recharged, "50");
+  assert.equal(inv.semantic_formulas._exact.amount, undefined);
+  assert.equal(inv.semantic_formulas._exact.of_which_recharged, 50.55);
+
+  clearInvoiceAmountFormulas_(inv, { clearRecharged: true });
+  assert.equal(inv.field_formulas.of_which_recharged, undefined);
+  assert.equal(inv.custom_formulas["5"], undefined);
+  assert.equal(inv.semantic_formulas.of_which_recharged, undefined);
+  assert.equal(inv.semantic_formulas._exact, undefined);
+});
+
+test("Cat93.16: computeQuickProactiveJobAdjustment_ match_placeholders_to_revenue", () => {
+  const valid = computeQuickProactiveJobAdjustment_({
+    alertType: "revenue_mismatch",
+    mode: "match_placeholders_to_revenue",
+    currentFeeRevenue: 21568.05,
+    currentRechargedExpenses: 0,
+    liveActualTotalInvoiced: 10784.03,
+    liveActualFeeInvoiced: 10784.03,
+    liveActualRechargedInvoiced: 0,
+    liveManualPlaceholderCount: 2,
+    liveManualPlaceholderTotal: 14378.7,
+    liveManualPlaceholderRecharged: 0,
+  });
+  assert.equal(valid.valid, true);
+  assert.equal(valid.scaleManualPlaceholders, true);
+  assert.deepEqual(valid.updates, {});
+  assert.equal(valid.billableBudget, 21568.05);
+  assert.equal(valid.manualPlaceholderTotal, 10784.02);
+  assert.equal(valid.totalInvoiced, 21568.05);
+  assert.equal(valid.diff, 0);
+  assert.equal(valid.resolved, true);
+
+  // Rejects when actuals >= budget
+  const overActual = computeQuickProactiveJobAdjustment_({
+    alertType: "revenue_mismatch",
+    mode: "match_placeholders_to_revenue",
+    currentFeeRevenue: 10000,
+    currentRechargedExpenses: 0,
+    liveActualTotalInvoiced: 10500,
+    liveManualPlaceholderCount: 1,
+    liveManualPlaceholderTotal: 2000,
+  });
+  assert.equal(overActual.valid, false);
+
+  // Rejects when under-invoiced
+  const underInv = computeQuickProactiveJobAdjustment_({
+    alertType: "revenue_mismatch",
+    mode: "match_placeholders_to_revenue",
+    currentFeeRevenue: 10000,
+    currentRechargedExpenses: 0,
+    liveActualTotalInvoiced: 5000,
+    liveManualPlaceholderCount: 1,
+    liveManualPlaceholderTotal: 3000,
+  });
+  assert.equal(underInv.valid, false);
+
+  // Rejects when zero manual placeholders
+  const noPh = computeQuickProactiveJobAdjustment_({
+    alertType: "revenue_mismatch",
+    mode: "match_placeholders_to_revenue",
+    currentFeeRevenue: 10000,
+    currentRechargedExpenses: 0,
+    liveActualTotalInvoiced: 8000,
+    liveManualPlaceholderCount: 0,
+    liveManualPlaceholderTotal: 0,
+  });
+  assert.equal(noPh.valid, false);
 });

@@ -15,6 +15,16 @@ import { synthesizeAccountingInvoiceRow } from "../relationalMasterService.js";
 import { formatInvoiceNoByRule_ } from "../invoiceMatchingHelpers.js";
 import { parseMoney } from "../../utils/formatMoney.js";
 import { normalizeInvoiceRef, parsePaymentDate_ } from "../nativeInvoiceAutomatorService.js";
+import { getSupabaseAdmin } from "../supabaseClient.js";
+import {
+  loadClientCustomerPaymentStats,
+  lookupCustomerPaymentStat,
+} from "../customerPaymentStatsService.js";
+import {
+  normalizePaymentDateYmd,
+  resolveExpectedPaymentDateMode,
+  resolveInvoicePaymentDates,
+} from "../../utils/invoicePaymentDateEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -162,4 +172,102 @@ export function buildAccountingInvoicePaymentSummary_(repo) {
     }
   }
   return grouped;
+}
+
+/**
+ * Resolves whether placeholder timing for `repo` uses historical payment
+ * prediction (`"predicted"` mode) or contractual terms (`"terms"` mode).
+ * @param {any} repo
+ * @returns {boolean}
+ */
+export function resolveRepoExpectedUseHist_(repo) {
+  const resolvedMode = resolveExpectedPaymentDateMode(
+    repo?.keyInfoExtra && Object.keys(repo.keyInfoExtra).length > 0
+      ? repo.keyInfoExtra
+      : repo?.tenantKeyInfo || repo
+  );
+  return resolvedMode === "predicted";
+}
+
+/**
+ * Populates `days_to_pay`, `terms_*`, `predicted_*`, `payment_date_source`, and
+ * `field_notes._paymentTiming` on a newly created/reset auto-placeholder invoice.
+ * @param {any} inv
+ * @param {any} targetJob
+ * @param {{ defaultDays?: number, useHistDays?: boolean, statsMap?: any }} [opts]
+ * @returns {any}
+ */
+export function applyPlaceholderTimingToInv_(
+  inv,
+  targetJob,
+  { defaultDays = 30, useHistDays = false, statsMap = null } = {}
+) {
+  if (!inv || typeof inv !== "object") return inv;
+  const safeDefaultDays =
+    Number.isFinite(Number(defaultDays)) && Number(defaultDays) >= 0
+      ? Math.max(0, Math.min(365, Math.round(Number(defaultDays))))
+      : 30;
+  const sendYmd = normalizePaymentDateYmd(inv.send_date);
+  const customerStat =
+    statsMap && targetJob
+      ? lookupCustomerPaymentStat(statsMap, targetJob.customer_name)
+      : null;
+  const resolved = resolveInvoicePaymentDates({
+    status: "",
+    isCreditNote: false,
+    isPlaceholder: true,
+    sendDateYmd: sendYmd,
+    termsDays: safeDefaultDays,
+    defaultDaysToPay: safeDefaultDays,
+    expectedPaymentDateMode: useHistDays ? "predicted" : "terms",
+    customerStat,
+    rollPastDueToFuture: false,
+  });
+  inv.days_to_pay = resolved.effectiveDaysToPay;
+  if (sendYmd || (useHistDays && resolved.hasPrediction)) {
+    inv.terms_due_date = resolved.termsDueDateYmd;
+    inv.terms_days_to_pay = resolved.termsDaysToPay;
+    inv.predicted_payment_date = resolved.predictedPaymentDateYmd;
+    inv.predicted_days_to_pay = resolved.predictedDaysToPay;
+    inv.payment_date_source = resolved.paymentDateSource;
+    if (!inv.field_notes || typeof inv.field_notes !== "object") inv.field_notes = {};
+    inv.field_notes._paymentTiming = {
+      termsDueDate: resolved.termsDueDateYmd,
+      termsDaysToPay: resolved.termsDaysToPay,
+      predictedPaymentDate: resolved.predictedPaymentDateYmd,
+      predictedDaysToPay: resolved.predictedDaysToPay,
+      overridePaymentDate: "",
+      overrideNote: "",
+      overrideStatus: "",
+      overrideSetBy: "",
+      overrideSetAt: null,
+      paymentDateSource: resolved.paymentDateSource,
+    };
+  }
+  return inv;
+}
+
+/**
+ * Ensures `repo.keyInfoExtra` and `repo.customerPaymentStats` are populated
+ * once before invoice gap/retainer/overdue routines execute.
+ * @param {any} repo
+ * @param {{ skipLoad?: boolean }} [opts]
+ * @returns {Promise<any>}
+ */
+export async function ensureRepoCustomerPaymentStats_(repo, { skipLoad = false } = {}) {
+  if (!repo || typeof repo !== "object") return null;
+  repo.keyInfoExtra = repo.keyInfoExtra || repo.tenantKeyInfo?.key_info_extra || {};
+  if (!skipLoad && repo.clientId && repo.customerPaymentStats === undefined) {
+    try {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        repo.customerPaymentStats = await loadClientCustomerPaymentStats(sb, {
+          clientId: repo.clientId,
+        });
+      }
+    } catch {
+      repo.customerPaymentStats = null;
+    }
+  }
+  return repo.customerPaymentStats ?? null;
 }

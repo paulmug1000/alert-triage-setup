@@ -194,7 +194,7 @@ export default function EomCrossCheckStep1Revenue({
   const matchesSearch = (r) => {
     if (parsedSearch.isEmpty) return true;
     const fields = [
-      r.clientName,
+      formatClientNameDisplay(r.clientName),
       ...r.accountingItems.flatMap((a) => [a.invoiceNumber, a.description]),
       ...r.pulseItems.flatMap((p) => [p.jobName, p.projectCode]),
     ];
@@ -243,7 +243,7 @@ export default function EomCrossCheckStep1Revenue({
           {row.accountingItems.length > 0 ? (
             <div style={{ display: "grid", gap: "4px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "baseline" }}>
-                <span style={{ fontWeight: 600, color: "#0f172a" }}>{row.clientName}</span>
+                <span style={{ fontWeight: 600, color: "#0f172a" }}>{formatClientNameDisplay(row.clientName)}</span>
                 <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                   {fmtCrossCheckMoney(row.accountingTotal, currencySymbol)}
                 </span>
@@ -312,7 +312,7 @@ export default function EomCrossCheckStep1Revenue({
           {row.pulseItems.length > 0 ? (
             <div style={{ display: "grid", gap: "4px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "baseline" }}>
-                <span style={{ fontWeight: 600, color: "#0f172a" }}>{row.clientName}</span>
+                <span style={{ fontWeight: 600, color: "#0f172a" }}>{formatClientNameDisplay(row.clientName)}</span>
                 <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                   {fmtCrossCheckMoney(row.pulseTotal, currencySymbol)}
                 </span>

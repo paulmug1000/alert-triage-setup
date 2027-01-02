@@ -1,5 +1,6 @@
-import React, { useState, useRef, useCallback, useEffect } from "react";
+import React, { useState, useRef, useCallback, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { buildPushedDateTooltip, resolveJobDisplayDates } from "../utils/pipelineDateShiftHelpers";
 
 /**
@@ -48,6 +49,7 @@ export function PushedDateText({
   const [open, setOpen] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
   const [coords, setCoords] = useState(null);
+  const tooltipId = useId();
   const triggerRef = useRef(null);
   const tooltipRef = useRef(null);
   const lastPointerTypeRef = useRef("mouse");
@@ -72,7 +74,9 @@ export function PushedDateText({
     const maxW = Math.min(280, Math.max(160, window.innerWidth - 24));
     const center = rect.left + rect.width / 2;
     const left = Math.max(12, Math.min(center - maxW / 2, window.innerWidth - maxW - 12));
-    const placeBelow = rect.top < 56;
+    const spaceAbove = rect.top;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const placeBelow = spaceAbove < 110 && spaceBelow > spaceAbove;
     if (placeBelow) {
       return {
         left,
@@ -101,6 +105,8 @@ export function PushedDateText({
     setIsPinned(false);
     setOpen(false);
   }, []);
+
+  useModalEscape(Boolean(open), closeAll, { priority: MODAL_ESCAPE_PRIORITY.POPOVER });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -131,18 +137,13 @@ export function PushedDateText({
       }
       closeAll();
     };
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") closeAll();
-    };
     window.addEventListener("scroll", handleViewportChange, true);
     window.addEventListener("resize", handleViewportChange);
     window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("scroll", handleViewportChange, true);
       window.removeEventListener("resize", handleViewportChange);
       window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [open, closeAll, computeCoords]);
 
@@ -163,6 +164,12 @@ export function PushedDateText({
     lastTouchAtRef.current = Date.now();
   };
 
+  const handlePointerEnterTrigger = (e) => {
+    if (e.pointerType === "mouse") {
+      lastPointerTypeRef.current = "mouse";
+    }
+  };
+
   const handleMouseEnter = () => {
     if (isTouchLikeInteraction()) return;
     show();
@@ -173,14 +180,37 @@ export function PushedDateText({
     closeAll();
   };
 
-  const handleFocus = () => {
-    if (isTouchLikeInteraction()) return;
+  const handleFocus = (e) => {
+    let isKeyboardFocus = false;
+    try {
+      isKeyboardFocus = Boolean(e?.target?.matches?.(":focus-visible"));
+    } catch {
+      isKeyboardFocus = false;
+    }
+    if (!isKeyboardFocus && isTouchLikeInteraction()) return;
     show();
   };
 
   const handleBlur = () => {
     if (isPinned) return;
     closeAll();
+  };
+
+  const handleKeyDownTrigger = (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!tooltip) return;
+      if (open && isPinned) {
+        closeAll();
+      } else {
+        const next = computeCoords();
+        if (!next) return;
+        setCoords(next);
+        setIsPinned(true);
+        setOpen(true);
+      }
+    }
   };
 
   const handleClick = (e) => {
@@ -205,13 +235,15 @@ export function PushedDateText({
       <span
         ref={triggerRef}
         tabIndex={tooltip ? 0 : undefined}
-        aria-label={tooltip || undefined}
+        aria-describedby={open && tooltip ? tooltipId : undefined}
+        onPointerEnter={handlePointerEnterTrigger}
         onPointerDown={handlePointerDownTrigger}
         onTouchStart={handleTouchStartTrigger}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onFocus={handleFocus}
         onBlur={handleBlur}
+        onKeyDown={handleKeyDownTrigger}
         onClick={handleClick}
         style={{
           display: "inline-flex",
@@ -219,7 +251,8 @@ export function PushedDateText({
           gap: "3px",
           verticalAlign: "baseline",
           cursor: "help",
-          outline: "none",
+          borderRadius: "3px",
+          outlineOffset: "2px",
           ...style,
         }}
       >
@@ -232,6 +265,7 @@ export function PushedDateText({
         ? createPortal(
             <div
               ref={tooltipRef}
+              id={tooltipId}
               role="tooltip"
               onClick={
                 isPinned
@@ -258,7 +292,7 @@ export function PushedDateText({
                 pointerEvents: isPinned ? "auto" : "none",
                 whiteSpace: "normal",
                 textAlign: "left",
-                zIndex: 10060,
+                zIndex: 10130,
               }}
             >
               {tooltip}

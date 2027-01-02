@@ -17,15 +17,18 @@ const {
   getProactiveCardTitle,
 } = await import("../../utils/helpers.js");
 const {
+  checkRetainerInvoices_,
   checkUninvoicedNewJobs_,
   checkUninvoicedRevenue_,
   checkUnreceivedExpenses_,
   checkRevenueMismatch_,
+  isFinishedUninvoicedNewJobAlert,
   handleAdjustUninvoicedRevenue,
   handleQuickAdjustProactiveJob,
   handleQuickAdjustOutgoingsGap,
 } = await import("../../services/proactiveChecks.js");
 const {
+  checkRetainerInvoicesFromEntities_,
   checkUninvoicedNewJobsFromEntities_,
   checkUninvoicedRevenueFromEntities_,
   checkUnreceivedExpensesFromEntities_,
@@ -38,6 +41,9 @@ const {
 const {
   savePortalJobDirect,
 } = await import("../../services/relationalPortalJobsService.js");
+const {
+  filterAlertMemoryRowsForDigestFallback,
+} = await import("../../services/dailyAlertsNotifier.js");
 
 const CLIENT_ID = makeSyntheticUuid(18400);
 const CLIENT_NAME = "SafetyAuditCo";
@@ -1052,34 +1058,45 @@ test("Cat184.10b: Completed projects & uninvoiced_new_job hand-off respect postM
   rNew[32] = 4000; rNew[33] = 0; rNew[35] = "Project"; rNew[37] = "1-Oct-26"; rNew[38] = "30-Nov-26";
 
   const gridRows = [header, rProj, new Array(96).fill(""), rNew];
+  const endDay = new Date("2026-11-30T12:00:00Z");
+  const day1 = new Date("2026-12-01T12:00:00Z");
   const day5 = new Date("2026-12-05T12:00:00Z");
   const day6 = new Date("2026-12-06T12:00:00Z");
   const day10 = new Date("2026-12-10T12:00:00Z");
   const day15 = new Date("2026-12-15T12:00:00Z");
 
-  // Default 5 days: suppressed at day 5, fires at day 6 on BOTH entity and grid
+  // On the project's end date itself, uninvoiced_new_job still fires on BOTH entity and grid
+  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: endDay }).length, 1);
+  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: endDay })).length, 1);
+
+  // Immediately once finished (day 1), uninvoiced_new_job is suppressed on BOTH entity and grid
+  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day1 }).length, 0);
+  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day1 })).length, 0);
+
+  // Default 5 days: uninvoiced_revenue / unreceived_expenses suppressed at day 5, fire at day 6;
+  // uninvoiced_new_job stays suppressed throughout the grace window and beyond
   assert.equal(checkUninvoicedRevenueFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day5 }).length, 0);
   assert.equal((await checkUninvoicedRevenue_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day5 })).length, 0);
   assert.equal(checkUnreceivedExpensesFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day5 }).length, 0);
   assert.equal((await checkUnreceivedExpenses_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day5 })).length, 0);
-  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day5 }).length, 1);
-  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day5 })).length, 1);
+  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day5 }).length, 0);
+  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day5 })).length, 0);
 
   assert.equal(checkUninvoicedRevenueFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day6 }).length, 2);
   assert.equal((await checkUninvoicedRevenue_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day6 })).length, 2);
   assert.equal(checkUnreceivedExpensesFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day6 }).length, 1);
   assert.equal((await checkUnreceivedExpenses_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day6 })).length, 1);
-  // Hand-off: uninvoiced_new_job stops once completed past grace (day 6 under default 5-day grace)
   assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(5), postMonthEndAlertDays: 5, now: day6 }).length, 0);
   assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 5, now: day6 })).length, 0);
 
-  // Grace 14 days: suppressed at day 10, fires at day 15 on BOTH entity and grid
+  // Grace 14 days: uninvoiced_revenue / unreceived_expenses suppressed at day 10, fire at day 15;
+  // uninvoiced_new_job stays suppressed throughout the grace window and beyond
   assert.equal(checkUninvoicedRevenueFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(14), postMonthEndAlertDays: 14, now: day10 }).length, 0);
   assert.equal((await checkUninvoicedRevenue_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 14, now: day10 })).length, 0);
   assert.equal(checkUnreceivedExpensesFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(14), postMonthEndAlertDays: 14, now: day10 }).length, 0);
   assert.equal((await checkUnreceivedExpenses_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 14, now: day10 })).length, 0);
-  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(14), postMonthEndAlertDays: 14, now: day10 }).length, 1);
-  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 14, now: day10 })).length, 1);
+  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(14), postMonthEndAlertDays: 14, now: day10 }).length, 0);
+  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 14, now: day10 })).length, 0);
 
   assert.equal(checkUninvoicedRevenueFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(14), postMonthEndAlertDays: 14, now: day15 }).length, 2);
   assert.equal((await checkUninvoicedRevenue_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 14, now: day15 })).length, 2);
@@ -1087,6 +1104,151 @@ test("Cat184.10b: Completed projects & uninvoiced_new_job hand-off respect postM
   assert.equal((await checkUnreceivedExpenses_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 14, now: day15 })).length, 1);
   assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeBundle(14), postMonthEndAlertDays: 14, now: day15 }).length, 0);
   assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: gridRows, postMonthEndAlertDays: 14, now: day15 })).length, 0);
+});
+
+test("Cat184.10c: Finished uninvoiced_new_job suppressed immediately while open-ended, ongoing, and retainer alerts remain intact", async () => {
+  const today = new Date("2027-01-02T12:00:00Z");
+
+  // Exact screenshot scenario: started 1-Dec-26, ended 31-Dec-26, evaluated 2-Jan-27 (within 5-day grace)
+  const finishedJob = {
+    id: makeSyntheticUuid(18497),
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 0,
+    customer_name: "Bill Kenwright Ltd",
+    job_name: "Theatre Royal Windsor - Dec 26",
+    project_code: "",
+    revenue: 1050,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Project",
+    start_date: "2026-12-01",
+    end_date: "2026-12-31",
+    raw_scalars: {},
+  };
+  const openEndedNoFlagJob = {
+    id: makeSyntheticUuid(18498),
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 4,
+    sheet_child_row_count: 0,
+    customer_name: "Open Co",
+    job_name: "Rolling Project",
+    project_code: "OPEN-1",
+    revenue: 2500,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Project",
+    start_date: "2026-11-01",
+    end_date: "31-Dec-2050",
+    no_end_date: true,
+    raw_scalars: {},
+  };
+  const blankEndJob = {
+    id: makeSyntheticUuid(18499),
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 6,
+    sheet_child_row_count: 0,
+    customer_name: "BlankEnd Co",
+    job_name: "Ongoing Unbounded",
+    project_code: "BLNK-1",
+    revenue: 1800,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Project",
+    start_date: "2026-11-01",
+    end_date: "",
+    raw_scalars: {},
+  };
+  const ongoingFutureJob = {
+    id: makeSyntheticUuid(18500),
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 8,
+    sheet_child_row_count: 0,
+    customer_name: "Future Co",
+    job_name: "Q1 Campaign",
+    project_code: "FUT-1",
+    revenue: 3200,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Project",
+    start_date: "2026-11-01",
+    end_date: "2027-03-31",
+    raw_scalars: {},
+  };
+
+  const makeSingleGrid = (job) => {
+    const header = new Array(96).fill("");
+    const row = new Array(96).fill("");
+    row[0] = job.customer_name;
+    row[1] = job.job_name;
+    row[2] = job.project_code;
+    row[32] = job.revenue;
+    row[33] = 0;
+    row[35] = job.job_type;
+    row[37] = job.start_date;
+    row[38] = job.end_date;
+    return [header, row];
+  };
+  const makeSingleBundle = (job) =>
+    makeBundleFromJobsAndOutgoings({ confirmedJobs: [job], postMonthEndAlertDays: 5 });
+
+  // Finished project: suppressed on both entity & grid
+  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeSingleBundle(finishedJob), postMonthEndAlertDays: 5, now: today }).length, 0);
+  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: makeSingleGrid(finishedJob), postMonthEndAlertDays: 5, now: today })).length, 0);
+
+  // Open-ended sentinel, blank end date, and future end date: still fire on both entity & grid
+  for (const job of [openEndedNoFlagJob, blankEndJob, ongoingFutureJob]) {
+    assert.equal(
+      checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: makeSingleBundle(job), postMonthEndAlertDays: 5, now: today }).length,
+      1,
+      `Entity path must keep firing for ${job.job_name}`
+    );
+    assert.equal(
+      (await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: makeSingleGrid(job), postMonthEndAlertDays: 5, now: today })).length,
+      1,
+      `Grid path must keep firing for ${job.job_name}`
+    );
+  }
+
+  // Shared helper unit checks
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "31-Dec-26", jobType: "Project" }, today), true);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "2026-12-31", jobType: "Project" }, today), true);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", metadata: { endDate: "31-Dec-26" } }, today), true);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "2-Jan-27", jobType: "Project" }, today), false);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "31-Mar-27", jobType: "Project" }, today), false);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "No end date" }, today), false);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "31-Dec-2050" }, today), false);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "" }, today), false);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "31-Dec-26", isRetainer: true }, today), false);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_new_job", endDate: "31-Dec-26", jobType: "Retainer" }, today), false);
+  assert.equal(isFinishedUninvoicedNewJobAlert({ alertType: "uninvoiced_revenue", endDate: "31-Dec-26" }, today), false);
+
+  // Digest fallback suppresses finished uninvoiced_new_job rows while preserving ongoing ones
+  const digestRows = [
+    {
+      clientName: CLIENT_NAME,
+      alertType: "uninvoiced_new_job",
+      category: "proactive",
+      status: "cached",
+      alertSummary: "Finished project",
+      dataSnapshot: JSON.stringify({ stableJobKey: "fin-1", endDate: "31-Dec-26", jobType: "Project" }),
+    },
+    {
+      clientName: CLIENT_NAME,
+      alertType: "uninvoiced_new_job",
+      category: "proactive",
+      status: "cached",
+      alertSummary: "Ongoing project",
+      dataSnapshot: JSON.stringify({ stableJobKey: "ong-1", endDate: "31-Mar-27", jobType: "Project" }),
+    },
+  ];
+  const kept = filterAlertMemoryRowsForDigestFallback(digestRows, new Set(), { now: today });
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].stableJobKey, "ong-1");
 });
 
 test("Cat184.11: Overdue project milestones respect postMonthEndAlertDays and emit overdueMilestoneDate (entity & grid parity)", async () => {
@@ -1235,4 +1397,194 @@ test("Cat184.12: getProactiveCardTitle returns accurate sentence-case titles for
     assert.equal(getProactiveCardTitle(alert, false), expected);
     assert.doesNotMatch(expected, /\b(sheet|spreadsheet|tab|cell|workbook)\b/i);
   }
+});
+
+test("Cat184.13: retainer_invoice (all 3 branches) and uninvoiced_new_job retainer grace respect postMonthEndAlertDays (entity & grid parity)", async () => {
+  const mkGridRow = (vals = {}) => {
+    const row = new Array(96).fill("");
+    for (const [k, v] of Object.entries(vals)) row[Number(k)] = v;
+    return row;
+  };
+  const header = mkGridRow();
+
+  // 1) Branch 1: Scheduled fixed-retainer period (25-Dec-26)
+  const b1Id = makeSyntheticUuid(18498);
+  const b1Job = {
+    id: b1Id,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 2,
+    customer_name: "Acme Retainer",
+    job_name: "Monthly Support",
+    project_code: "",
+    revenue: 2000,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "1-Nov-26",
+    end_date: "31-Mar-27",
+    raw_scalars: {},
+  };
+  const b1Invs = [
+    { id: makeSyntheticUuid(18499), job_id: b1Id, row_offset: 1, slot_index: 0, amount: 2000, invoice_ref: "INV-N1", send_date: "25-Nov-26", status: "Paid" },
+    { id: makeSyntheticUuid(18500), job_id: b1Id, row_offset: 2, slot_index: 0, amount: 2000, invoice_ref: "", send_date: "25-Dec-26", status: "" },
+  ];
+  const b1Bundle = (grace) => makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [b1Job],
+    invoicesByJobId: new Map([[b1Id, b1Invs]]),
+    postMonthEndAlertDays: grace,
+  });
+  const b1Grid = [
+    header,
+    mkGridRow({ 0: "Acme Retainer", 1: "Monthly Support", 32: 2000, 35: "Retainer", 37: "1-Nov-26", 38: "31-Mar-27" }),
+    mkGridRow({ 0: "Acme Retainer", 1: "Monthly Support", 41: 2000, 42: "INV-N1", 43: "25-Nov-26", 45: "Paid" }),
+    mkGridRow({ 0: "Acme Retainer", 1: "Monthly Support", 41: 2000, 42: "", 43: "25-Dec-26", 45: "" }),
+  ];
+
+  const b1Cases = [
+    [5, new Date(2026, 11, 30, 12, 0, 0), 0, "branch1 grace=5 day 5"],
+    [5, new Date(2026, 11, 31, 12, 0, 0), 1, "branch1 grace=5 day 6"],
+    [10, new Date(2027, 0, 4, 12, 0, 0), 0, "branch1 grace=10 day 10"],
+    [10, new Date(2027, 0, 5, 12, 0, 0), 1, "branch1 grace=10 day 11"],
+    [0, new Date(2026, 11, 25, 12, 0, 0), 0, "branch1 grace=0 day 0"],
+    [0, new Date(2026, 11, 26, 12, 0, 0), 1, "branch1 grace=0 day 1"],
+  ];
+  for (const [grace, now, expected, label] of b1Cases) {
+    const ent = await checkRetainerInvoicesFromEntities_(CLIENT_NAME, { relationalBundle: b1Bundle(grace), postMonthEndAlertDays: grace, now });
+    const grd = await checkRetainerInvoices_(CLIENT_NAME, SHEET_ID, MASTER_ID, { confirmedData: b1Grid, postMonthEndAlertDays: grace, now }, null);
+    assert.equal(ent.length, expected, `entity ${label}`);
+    assert.equal(grd.length, expected, `grid ${label}`);
+  }
+
+  // 2) Branch 1 early-sent prior invoice must NOT leak into Branch 2 while scheduled row is within grace
+  const b1eId = makeSyntheticUuid(18501);
+  const b1eJob = { ...b1Job, id: b1eId, customer_name: "Early Co", job_name: "Early Support" };
+  const b1eInvs = [
+    { id: makeSyntheticUuid(18502), job_id: b1eId, row_offset: 1, slot_index: 0, amount: 2000, invoice_ref: "INV-E1", send_date: "20-Nov-26", status: "Paid" },
+    { id: makeSyntheticUuid(18503), job_id: b1eId, row_offset: 2, slot_index: 0, amount: 2000, invoice_ref: "", send_date: "28-Dec-26", status: "" },
+  ];
+  const b1eBundle = makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [b1eJob],
+    invoicesByJobId: new Map([[b1eId, b1eInvs]]),
+    postMonthEndAlertDays: 5,
+  });
+  const b1eGrid = [
+    header,
+    mkGridRow({ 0: "Early Co", 1: "Early Support", 32: 2000, 35: "Retainer", 37: "1-Nov-26", 38: "31-Mar-27" }),
+    mkGridRow({ 0: "Early Co", 1: "Early Support", 41: 2000, 42: "INV-E1", 43: "20-Nov-26", 45: "Paid" }),
+    mkGridRow({ 0: "Early Co", 1: "Early Support", 41: 2000, 42: "", 43: "28-Dec-26", 45: "" }),
+  ];
+  const dec29 = new Date(2026, 11, 29, 12, 0, 0);
+  assert.equal((await checkRetainerInvoicesFromEntities_(CLIENT_NAME, { relationalBundle: b1eBundle, postMonthEndAlertDays: 5, now: dec29 })).length, 0, "entity no leak into branch 2");
+  assert.equal((await checkRetainerInvoices_(CLIENT_NAME, SHEET_ID, MASTER_ID, { confirmedData: b1eGrid, postMonthEndAlertDays: 5, now: dec29 }, null)).length, 0, "grid no leak into branch 2");
+
+  // 3) Branch 2: Frequency-inferred fallback (no unsent child row)
+  const b2Id = makeSyntheticUuid(18504);
+  const b2Job = { ...b1Job, id: b2Id, customer_name: "Fallback Co", job_name: "Fallback Retainer", sheet_child_row_count: 1, start_date: "1-Oct-26" };
+  const b2Invs = [
+    { id: makeSyntheticUuid(18505), job_id: b2Id, row_offset: 1, slot_index: 0, amount: 2000, invoice_ref: "INV-B2", send_date: "1-Nov-26", status: "Paid" },
+  ];
+  const b2Bundle = (grace) => makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [b2Job],
+    invoicesByJobId: new Map([[b2Id, b2Invs]]),
+    postMonthEndAlertDays: grace,
+  });
+  const b2Grid = [
+    header,
+    mkGridRow({ 0: "Fallback Co", 1: "Fallback Retainer", 32: 2000, 35: "Retainer", 37: "1-Oct-26", 38: "31-Mar-27" }),
+    mkGridRow({ 0: "Fallback Co", 1: "Fallback Retainer", 41: 2000, 42: "INV-B2", 43: "1-Nov-26", 45: "Paid" }),
+  ];
+  const b2Cases = [
+    [5, new Date(2026, 11, 6, 12, 0, 0), 0, "branch2 grace=5 day 5"],
+    [5, new Date(2026, 11, 7, 12, 0, 0), 1, "branch2 grace=5 day 6"],
+    [10, new Date(2026, 11, 11, 12, 0, 0), 0, "branch2 grace=10 day 10"],
+    [10, new Date(2026, 11, 12, 12, 0, 0), 1, "branch2 grace=10 day 11"],
+    [0, new Date(2026, 11, 2, 12, 0, 0), 1, "branch2 grace=0 day 1"],
+  ];
+  for (const [grace, now, expected, label] of b2Cases) {
+    const ent = await checkRetainerInvoicesFromEntities_(CLIENT_NAME, { relationalBundle: b2Bundle(grace), postMonthEndAlertDays: grace, now });
+    const grd = await checkRetainerInvoices_(CLIENT_NAME, SHEET_ID, MASTER_ID, { confirmedData: b2Grid, postMonthEndAlertDays: grace, now }, null);
+    assert.equal(ent.length, expected, `entity ${label}`);
+    assert.equal(grd.length, expected, `grid ${label}`);
+  }
+
+  // 4) Branch 3: Variable retainer monthly row (28-Dec-26)
+  const b3Id = makeSyntheticUuid(18506);
+  const vrTag = "[VarRetainer] VarSeries | baseRev:1500 | sendDay:28";
+  const b3Job = {
+    id: b3Id,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 0,
+    customer_name: "Var Co",
+    job_name: "Var Retainer Dec",
+    project_code: "",
+    revenue: 1500,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "1-Dec-26",
+    end_date: "31-Dec-26",
+    raw_scalars: { 30: vrTag },
+  };
+  const b3Bundle = (grace) => makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [b3Job],
+    invoicesByJobId: new Map(),
+    postMonthEndAlertDays: grace,
+  });
+  const b3Grid = [
+    header,
+    mkGridRow({ 0: "Var Co", 1: "Var Retainer Dec", 30: vrTag, 32: 1500, 35: "Retainer", 37: "1-Dec-26", 38: "31-Dec-26" }),
+  ];
+  const b3Cases = [
+    [5, new Date(2027, 0, 2, 12, 0, 0), 0, "branch3 grace=5 day 5"],
+    [5, new Date(2027, 0, 3, 12, 0, 0), 1, "branch3 grace=5 day 6"],
+    [10, new Date(2027, 0, 7, 12, 0, 0), 0, "branch3 grace=10 day 10"],
+    [10, new Date(2027, 0, 8, 12, 0, 0), 1, "branch3 grace=10 day 11"],
+    [0, new Date(2026, 11, 29, 12, 0, 0), 1, "branch3 grace=0 day 1"],
+  ];
+  for (const [grace, now, expected, label] of b3Cases) {
+    const ent = await checkRetainerInvoicesFromEntities_(CLIENT_NAME, { relationalBundle: b3Bundle(grace), postMonthEndAlertDays: grace, now });
+    const grd = await checkRetainerInvoices_(CLIENT_NAME, SHEET_ID, MASTER_ID, { confirmedData: b3Grid, postMonthEndAlertDays: grace, now }, null);
+    assert.equal(ent.length, expected, `entity ${label}`);
+    assert.equal(grd.length, expected, `grid ${label}`);
+  }
+
+  // 5) checkUninvoicedNewJobs_ vs checkUninvoicedNewJobsFromEntities_ parity with grace=10 at 7 days overdue
+  const unjId = makeSyntheticUuid(18507);
+  const unjJob = {
+    id: unjId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 1,
+    customer_name: "NewRet Co",
+    job_name: "Arrears Retainer",
+    project_code: "",
+    revenue: 2000,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "1-Nov-26",
+    end_date: "31-Mar-27",
+    raw_scalars: {},
+  };
+  const unjInvs = [
+    { id: makeSyntheticUuid(18508), job_id: unjId, row_offset: 1, slot_index: 0, amount: 2000, invoice_ref: "", send_date: "25-Dec-26", status: "" },
+  ];
+  const unjBundle = makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [unjJob],
+    invoicesByJobId: new Map([[unjId, unjInvs]]),
+    postMonthEndAlertDays: 10,
+  });
+  const unjGrid = [
+    header,
+    mkGridRow({ 0: "NewRet Co", 1: "Arrears Retainer", 32: 2000, 35: "Retainer", 37: "1-Nov-26", 38: "31-Mar-27" }),
+    mkGridRow({ 0: "NewRet Co", 1: "Arrears Retainer", 41: 2000, 42: "", 43: "25-Dec-26", 45: "" }),
+  ];
+  const jan1 = new Date(2027, 0, 1, 12, 0, 0);
+  assert.equal(checkUninvoicedNewJobsFromEntities_(CLIENT_NAME, { relationalBundle: unjBundle, postMonthEndAlertDays: 10, now: jan1 }).length, 0, "entity uninvoiced_new_job respects grace=10");
+  assert.equal((await checkUninvoicedNewJobs_(CLIENT_NAME, SHEET_ID, { confirmedData: unjGrid, postMonthEndAlertDays: 10, now: jan1 })).length, 0, "grid uninvoiced_new_job respects grace=10");
 });

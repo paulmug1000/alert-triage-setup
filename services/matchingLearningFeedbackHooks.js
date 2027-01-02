@@ -28,6 +28,8 @@ import {
 } from "../utils/matchingLearningEngine.js";
 import { scoreClientMatch_ } from "./nativeInvoiceAutomatorService.js";
 import { isFuzzyMatch_ } from "./nativeExpenseAutomatorService.js";
+import { normalizeEditableClientName } from "../utils/noClientNameHelpers.js";
+import { escapeIlikeExact } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -58,7 +60,9 @@ async function hydrateJobForLearning_(sb, clientId, jobStub) {
     return {
       ...jobStub,
       id: data.id,
-      customer_name: data.customer_name || jobStub.customer_name || jobStub.client || jobStub.clientName || "",
+      customer_name:
+        normalizeEditableClientName(data?.customer_name) ||
+        normalizeEditableClientName(jobStub?.customer_name || jobStub?.client || jobStub?.clientName || ""),
       job_name: data.job_name || jobStub.job_name || jobStub.jobName || "",
       job_type: data.job_type || jobStub.job_type || jobStub.projectRetainer || "",
       retainer_series_id: data.retainer_series_id || null,
@@ -70,6 +74,35 @@ async function hydrateJobForLearning_(sb, clientId, jobStub) {
   }
 }
 
+function buildCaseInsensitiveKeyVariants_(rawKey) {
+  const k = String(rawKey || "").trim();
+  if (!k) return [];
+  const lower = k.toLowerCase();
+  const upper = k.toUpperCase();
+  return [...new Set([k, lower, upper, `'${k}`, `'${lower}`, `'${upper}`])];
+}
+
+async function queryRowByKeyCaseInsensitive_(sb, table, keyCol, selectCols, clientId, cleanKey) {
+  const variants = buildCaseInsensitiveKeyVariants_(cleanKey);
+  if (variants.length === 0) return null;
+  const { data: exactHit } = await sb
+    .from(table)
+    .select(selectCols)
+    .eq("client_id", clientId)
+    .in(keyCol, variants)
+    .limit(1)
+    .maybeSingle();
+  if (exactHit) return exactHit;
+  const { data: ciHit } = await sb
+    .from(table)
+    .select(selectCols)
+    .eq("client_id", clientId)
+    .ilike(keyCol, escapeIlikeExact(cleanKey))
+    .limit(1)
+    .maybeSingle();
+  return ciHit || null;
+}
+
 async function hydrateAccountingDocForLearning_(sb, clientId, itemType, rawItemOrKey) {
   const obj = rawItemOrKey && typeof rawItemOrKey === "object" ? rawItemOrKey : { key: String(rawItemOrKey || "").trim() };
   const rawKey = String(
@@ -78,19 +111,23 @@ async function hydrateAccountingDocForLearning_(sb, clientId, itemType, rawItemO
       : (obj.appId || obj.transactionId || obj.external_id || obj.key || "")
   ).trim();
   const hasInvParty = Boolean(obj.client || obj.contactName || obj.contact_name);
-  const hasExpParty = Boolean(obj.supplier || obj.supplierName || obj.supplier_name || obj.description);
-  if (!sb || !clientId || !rawKey || (itemType === "invoice" ? hasInvParty : hasExpParty)) {
+  const hasInvLines = Array.isArray(obj.lineItems);
+  const hasExpParty = Boolean(obj.supplier || obj.supplierName || obj.supplier_name || obj.contactName);
+  const needsHydrate = itemType === "invoice" ? (!hasInvParty || !hasInvLines) : !hasExpParty;
+  if (!sb || !clientId || !rawKey || !needsHydrate) {
     return obj;
   }
   const cleanKey = rawKey.replace(/-(?:P1|bal)$/i, "");
   try {
     if (itemType === "invoice") {
-      const { data } = await sb
-        .from("accounting_invoices")
-        .select("invoice_number, contact_name, line_items")
-        .eq("client_id", clientId)
-        .eq("invoice_number", cleanKey)
-        .maybeSingle();
+      const data = await queryRowByKeyCaseInsensitive_(
+        sb,
+        "accounting_invoices",
+        "invoice_number",
+        "invoice_number, contact_name, line_items",
+        clientId,
+        cleanKey
+      );
       if (data) {
         let lines = data.line_items;
         if (typeof lines === "string") {
@@ -99,17 +136,19 @@ async function hydrateAccountingDocForLearning_(sb, clientId, itemType, rawItemO
         return {
           ...obj,
           invoiceNo: data.invoice_number || cleanKey,
-          client: data.contact_name || "",
-          lineItems: Array.isArray(lines) ? lines : [],
+          client: data.contact_name || obj.client || obj.contactName || obj.contact_name || "",
+          lineItems: hasInvLines ? obj.lineItems : (Array.isArray(lines) ? lines : []),
         };
       }
     } else {
-      const { data } = await sb
-        .from("accounting_direct_costs")
-        .select("external_id, supplier_name, description, reference")
-        .eq("client_id", clientId)
-        .eq("external_id", cleanKey)
-        .maybeSingle();
+      const data = await queryRowByKeyCaseInsensitive_(
+        sb,
+        "accounting_direct_costs",
+        "external_id",
+        "external_id, supplier_name, description, reference",
+        clientId,
+        cleanKey
+      );
       if (data) {
         return {
           ...obj,
@@ -131,13 +170,14 @@ async function lookupBillSupplierByExtId_(sb, clientId, extId) {
   const cleanId = String(extId || "").trim().replace(/-(?:P1|bal)$/i, "");
   if (!sb || !clientId || !cleanId || /^PLACE-|^MANUAL-|^UNRECON-GAP/i.test(cleanId)) return null;
   try {
-    const { data } = await sb
-      .from("accounting_direct_costs")
-      .select("external_id, supplier_name, description, reference")
-      .eq("client_id", clientId)
-      .eq("external_id", cleanId)
-      .maybeSingle();
-    return data || null;
+    return await queryRowByKeyCaseInsensitive_(
+      sb,
+      "accounting_direct_costs",
+      "external_id",
+      "external_id, supplier_name, description, reference",
+      clientId,
+      cleanId
+    );
   } catch {
     return null;
   }
@@ -643,6 +683,22 @@ export async function recordOutgoingsContractorRemovalFeedback({
       docId: billDocId,
       userEmail,
     });
+    for (const cEntry of feat.allContextKeys.slice(0, 2)) {
+      await upsertMatchingAffinityObservation(ctx.sb, {
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        affinityKind: AFFINITY_KINDS.SUPPLIER_PHRASE_TO_TARGET,
+        sourceKey: feat.supplierKey,
+        contextKey: cEntry.key,
+        contextDisplay: cEntry.display,
+        targetKind: TARGET_KINDS.OUTGOING_CONTRACTOR,
+        targetKey,
+        deltaPositive: 0,
+        deltaNegative: 1,
+        docId: billDocId,
+        userEmail,
+      });
+    }
   } catch (err) {
     console.warn("[matchingLearningFeedbackHooks] recordOutgoingsContractorRemovalFeedback warning:", err?.message || err);
   }

@@ -28,6 +28,7 @@ import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms.js";
 import { getAllClients } from "./workspaces.js";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, readPrecomputedCache, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
 import { hydrateExpenseAlertSourceTypes_, hydrateRevenueMismatchPlaceholderInfo_ } from "./triageShared.js";
+import { isFinishedUninvoicedNewJobAlert } from "./utils/proactiveJobAlertSuperseding.js";
 import { recordAlertIgnoreFeedback, recordAlertUnignoreFeedback } from "./matchingLearningFeedbackHooks.js";
 export { writePrecomputedCache };
 
@@ -276,6 +277,7 @@ export async function handleGetAlerts(req, res) {
       clientsWithFlags = (clientsWithFlags || []).filter(keepActiveClient);
     }
     noActionAlerts = (noActionAlerts || []).filter(na => !isRetiredAlertType(na?.flagType || na?.alertType));
+    proactiveAlerts = (proactiveAlerts || []).filter(a => !isFinishedUninvoicedNewJobAlert(a));
 
     const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
     if (!sessionUser) {
@@ -1679,7 +1681,8 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         amount: String(alert.summary?.amount || ""), vatIncluded: String(alert.summary?.vatIncluded || ""),
         status: String(alert.summary?.status || ""), sentDate: String(alert.summary?.sentDate || ""),
         datePaid: String(alert.summary?.datePaid || ""), client: String(alert.summary?.client || ""),
-        job: String(alert.summary?.job || ""), flagType: alert.flagType || "",
+        job: String(alert.summary?.job || ""), flagType: alert.flagType || alert.alertType || "",
+        subType: alert.subType || "",
         masterSheetId: alert.masterSheetId || "", crmJobName: crmIdentitySnap?.jobName || "",
         crmEndClient: crmIdentitySnap?.clientName || "", crmFields: crmIdentitySnap?.fields || null,
         ...(alert.entityMeta && typeof alert.entityMeta === "object" ? { entityMeta: alert.entityMeta } : {}),
@@ -2785,15 +2788,22 @@ export async function handleUnignoreAlert(req, res, sheets) {
     scheduleWaitUntil_(async () => {
       let snap = null;
       try { snap = memoryRow.dataSnapshot ? JSON.parse(memoryRow.dataSnapshot) : null; } catch (_) { }
-      if (snap?.permanentlyIgnoredInInbox && (snap.invoiceNo || snap.transactionId)) {
+      const invKey = String(snap?.invoiceNo || snap?.summary?.invoiceNo || snap?.data?.accounting?.[5] || "").replace(/^['#]+/, "").trim();
+      const txKey = String(snap?.transactionId || snap?.appId || snap?.summary?.transactionId || snap?.summary?.appId || snap?.data?.accounting?.[6] || "").replace(/^['#]+/, "").trim();
+      if (snap?.permanentlyIgnoredInInbox && (invKey || txKey)) {
         const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
         const { unignoreAccountingItemsForClient } = await import("./ignoredAccountingItemsService.js");
         const sbCtx = await resolveSupabaseSheetContext({ clientName: memoryRow.clientName || "" }).catch(() => null);
         if (sbCtx?.clientId) {
           await unignoreAccountingItemsForClient({
             clientId: sbCtx.clientId,
-            itemType: snap.invoiceNo ? "invoice" : "direct_cost",
-            itemKeys: [String(snap.invoiceNo || snap.transactionId).trim()],
+            clientName: memoryRow.clientName || "",
+            clientSheetId: sbCtx.clientSheetId || "",
+            masterSheetId: sbCtx.masterSheetId || "",
+            itemType: invKey ? "invoice" : "direct_cost",
+            itemKeys: [invKey || txKey],
+            sessionUser,
+            sheets,
           }).catch(() => {});
         }
       }
@@ -2922,7 +2932,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       "jobName", "endClientName", "confirmedRow", "revenue", "startDate", "endDate",
       "frequencyDays", "lastInvoiceDate", "expectedByDate", "timestamp", "sequenceType", "summary", "jobInfo", "detailsSnippet",
       "childRowNum", "clientJobStr", "pipelineRow", "likelihood", "copiedToConf", "jobType",
-      "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase", "possibleMatchRetainerFeeAmount", "possibleMatchAdjustmentAmount", "possibleMatchAdjustmentSummary",
+      "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchParentRow", "possibleMatchJobUuid", "possibleMatchJobClient", "possibleMatchJobName", "possibleMatchJobProjectCode", "possibleMatchRetainerSeriesId", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase", "possibleMatchRetainerFeeAmount", "possibleMatchAdjustmentAmount", "possibleMatchAdjustmentSummary",
       "uninvoicedAmount", "projectCode", "draftCount", "draftTotal", "stableJobKey", "isRetainer", "tab", "jobUuid",
       "directCosts", "unreceivedAmount", "placeholderCount", "placeholderTotal",
       "manualPlaceholderCount", "manualPlaceholderTotal", "manualPlaceholderFee", "manualPlaceholderRecharged",
@@ -2973,6 +2983,8 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
         }
         return true;
       });
+
+    active = active.filter(a => !isFinishedUninvoicedNewJobAlert(a));
 
     // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
     const completedRevenueKeys = new Set();

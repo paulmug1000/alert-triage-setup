@@ -8,6 +8,7 @@ import {
   canViewSalariesAndDividends,
 } from "./userPermissions.js";
 import { buildAlertFingerprint, buildCrmLegacyCompatFingerprints } from "./alertFingerprint.js";
+import { isFinishedUninvoicedNewJobAlert } from "./utils/proactiveJobAlertSuperseding.js";
 import {
   ADMIN_ONLY_ALERT_TYPES,
   isRetiredAlertType,
@@ -1145,6 +1146,7 @@ export async function buildScopedPrecomputedAlertsPayload({
 
   const filteredProactive = (data.proactiveAlerts || []).filter(alert => {
     if (isClientExcluded(alert.clientName)) return false;
+    if (isFinishedUninvoicedNewJobAlert(alert)) return false;
     const fallbackProactiveKey = (() => {
       if (alert.alertKey) return String(alert.alertKey);
       const eid = String(alert.jobUuid || alert.entityId || alert.metadata?.jobUuid || alert.metadata?.entityId || "").trim();

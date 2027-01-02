@@ -27,7 +27,7 @@ import { parseSalaryCellNum_ } from "./salariesService.js";
 import { serialToDate } from "./utils/sheetValueUtils.js";
 import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
 import { readRetainerPeriodLifecycle } from "../utils/retainerLifecycleEngine.js";
-import { classifyPossibleRetainerInvoiceMatch, buildPossibleRetainerMatchDetailText } from "../utils/retainerPossibleMatchHelpers.js";
+import { classifyPossibleRetainerInvoiceMatch, buildPossibleRetainerMatchDetailText, buildPossibleRetainerMatchAlertFields } from "../utils/retainerPossibleMatchHelpers.js";
 
 /**
  * ============================================================================
@@ -133,6 +133,8 @@ function parseConfirmedDate_(val) {
       return new Date(yr, mIdx, parseInt(m[1], 10));
     }
   }
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
+  if (isoM) return new Date(parseInt(isoM[1], 10), parseInt(isoM[2], 10) - 1, parseInt(isoM[3], 10));
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
 }
@@ -143,19 +145,14 @@ function parseMoney_(val) {
   const n = parseFloat(String(val).replace(/[£$€,\s]/g, ""));
   return Number.isFinite(n) ? n : 0;
 }
-
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
   if (typeof val === "number") return Number.isFinite(val) && Math.abs(val) > 0.001;
-  const s = String(val).trim();
-  if (!s) return false;
-  const n = parseFloat(s.replace(/[£$€,\s]/g, ""));
+  const n = parseFloat(String(val).trim().replace(/[£$€,\s]/g, ""));
   return Number.isFinite(n) && Math.abs(n) > 0.001;
 }
-
 function fmtDateShort_(d) {
-  if (!d || isNaN(d.getTime())) return "";
-  return `${d.getDate()}-${MONTHS_SHORT[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+  return !d || isNaN(d.getTime()) ? "" : `${d.getDate()}-${MONTHS_SHORT[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
 }
 
 function formatYmLabel_(ym) {
@@ -2185,6 +2182,12 @@ export function findPossibleRetainerInvoiceFromEntities_(
         result.confidence = "high";
       } else {
         result.attachedToRow = matchedInv.effectiveRowNum || matchedJob.baseRow;
+        result.attachedParentRow = matchedJob.baseRow || null;
+        result.attachedJobUuid = matchedJob.id || null;
+        result.attachedJobClient = matchedJob.customerName || "";
+        result.attachedJobName = matchedJob.jobName || "";
+        result.attachedJobProjectCode = matchedJob.projectCode || "";
+        result.attachedRetainerSeriesId = matchedJob.rawJob?.retainer_series_id || null;
         const attachedJobInvCount = matchedJob.allInvoices.filter((i) => Boolean(i.invoiceRef)).length;
         if (attachedJobInvCount === 1 && matchedJob.startRaw && matchedJob.endRaw) {
           const jStart = parseConfirmedDate_(matchedJob.startRaw);
@@ -2222,6 +2225,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
 
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date();
     today.setHours(0, 0, 0, 0);
+    const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays ?? sharedData?.relationalBundle?.masterMeta?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
     const retainerDurationMode = sharedData?.retainerDurationMode || "Raw date rounding";
     const lineItemsIndex = buildAccountingInvoiceLineItemsIndex_(sharedData);
     const varRetainerGroups = Object.create(null);
@@ -2359,6 +2363,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
         ? (sharedData.relationalBundle.retainerPeriodsByJobId.get(job.id) || [])
         : [];
       let hasUnsentScheduled = false;
+      let hasUnsentWithinGrace = false;
       let unsentSendDate = null;
       let unsentBucketIdx = -1;
       let unsentExpectedPeriodAmount = expectedPeriodAmount;
@@ -2444,15 +2449,14 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
             }
           }
 
-          if (effectiveSendDate2 < today) {
+          const daysPast = Math.round((today.getTime() - effectiveSendDate2.getTime()) / 86400000);
+          if (daysPast > graceDays) {
             hasUnsentScheduled = true;
             unsentSendDate = effectiveSendDate2;
             unsentBucketIdx = k;
-            unsentExpectedPeriodAmount = periodRevTarget.isOverridden
-              ? periodRevTarget.targetRevenue
-              : expectedPeriodAmount;
+            unsentExpectedPeriodAmount = periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : expectedPeriodAmount;
             break;
-          }
+          } else if (daysPast >= 0) { hasUnsentWithinGrace = true; }
         }
         if (hasUnsentScheduled) break;
       }
@@ -2518,22 +2522,12 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           endDate: fmtDateShort_(endDate),
           lastInvoiceDate: lastRealSent ? fmtDateShort_(lastRealSent) : "",
           expectedByDate: expectedDateStr1,
-          possibleMatchInvoiceNo: possibleMatch1?.invoiceNo || "",
-          possibleMatchAmount: String(possibleMatch1?.amount || ""),
-          possibleMatchSentDate: possibleMatch1?.sentDate || "",
-          possibleMatchVatAmount: String(possibleMatch1?.vatAmount || 0),
-          possibleMatchStatus: possibleMatch1?.status || "",
-          possibleMatchConfidence: possibleMatch1?.confidence || "",
-          possibleMatchConfirmedRow: possibleMatch1?.attachedToRow ? String(possibleMatch1.attachedToRow) : "",
-          possibleMatchCase: matchInfo1.possibleMatchCase,
-          ...(matchInfo1.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfo1.retainerFeeAmount) } : {}),
-          ...(matchInfo1.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfo1.adjustmentAmount) } : {}),
-          ...(matchInfo1.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfo1.adjustmentSummary } : {}),
+          ...buildPossibleRetainerMatchAlertFields(possibleMatch1, matchInfo1),
         });
         continue;
       }
 
-      if (sentInvoices.length === 0) continue;
+      if (hasUnsentWithinGrace || sentInvoices.length === 0) continue;
 
       sentInvoices.sort((a, b) => a.getTime() - b.getTime());
       const lastInvoice = sentInvoices[sentInvoices.length - 1];
@@ -2570,7 +2564,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
         }
       }
 
-      const expectedBy = new Date(lastInvoice.getTime() + (frequencyDays + 5) * 86400000);
+      const expectedBy = new Date(lastInvoice.getTime() + (frequencyDays + graceDays) * 86400000);
       expectedBy.setHours(0, 0, 0, 0);
       const nextPeriodStart = new Date(lastInvoice.getTime() + frequencyDays * 86400000);
 
@@ -2617,7 +2611,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
         expectedTotalPeriods > 0 && sentInvoiceRowCount + pausedPeriodCount >= expectedTotalPeriods;
 
       if (
-        today > expectedBy &&
+        Math.round((today.getTime() - nextPeriodStart.getTime()) / 86400000) > graceDays &&
         effectiveEndForSchedule > nextPeriodStart &&
         !contractFullyInvoiced &&
         !allExpectedPeriodsSent
@@ -2654,17 +2648,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           frequencyDays,
           lastInvoiceDate: fmtDateShort_(lastInvoice),
           expectedByDate: expectedDateStr2,
-          possibleMatchInvoiceNo: possibleMatch2?.invoiceNo || "",
-          possibleMatchAmount: String(possibleMatch2?.amount || ""),
-          possibleMatchSentDate: possibleMatch2?.sentDate || "",
-          possibleMatchVatAmount: String(possibleMatch2?.vatAmount || 0),
-          possibleMatchStatus: possibleMatch2?.status || "",
-          possibleMatchConfidence: possibleMatch2?.confidence || "",
-          possibleMatchConfirmedRow: possibleMatch2?.attachedToRow ? String(possibleMatch2.attachedToRow) : "",
-          possibleMatchCase: matchInfo2.possibleMatchCase,
-          ...(matchInfo2.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfo2.retainerFeeAmount) } : {}),
-          ...(matchInfo2.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfo2.adjustmentAmount) } : {}),
-          ...(matchInfo2.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfo2.adjustmentSummary } : {}),
+          ...buildPossibleRetainerMatchAlertFields(possibleMatch2, matchInfo2),
         });
       }
     }
@@ -2690,7 +2674,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           );
           expectedSendDate = new Date(mStart.getFullYear(), mStart.getMonth(), day);
         }
-        if (expectedSendDate >= today) continue;
+        if (Math.round((today.getTime() - expectedSendDate.getTime()) / 86400000) <= graceDays) continue;
 
         const clientNameRow = job.customerName;
         const jobName = job.jobName;
@@ -2726,17 +2710,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           endDate: fmtDateShort_(mEnd),
           expectedByDate: expectedDateStr,
           isVariableRetainer: true,
-          possibleMatchInvoiceNo: possibleMatch?.invoiceNo || "",
-          possibleMatchAmount: String(possibleMatch?.amount || ""),
-          possibleMatchSentDate: possibleMatch?.sentDate || "",
-          possibleMatchVatAmount: String(possibleMatch?.vatAmount || 0),
-          possibleMatchStatus: possibleMatch?.status || "",
-          possibleMatchConfidence: possibleMatch?.confidence || "",
-          possibleMatchConfirmedRow: possibleMatch?.attachedToRow ? String(possibleMatch.attachedToRow) : "",
-          possibleMatchCase: matchInfoVar.possibleMatchCase,
-          ...(matchInfoVar.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfoVar.retainerFeeAmount) } : {}),
-          ...(matchInfoVar.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfoVar.adjustmentAmount) } : {}),
-          ...(matchInfoVar.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfoVar.adjustmentSummary } : {}),
+          ...buildPossibleRetainerMatchAlertFields(possibleMatch, matchInfoVar),
         });
       }
     }
@@ -3430,7 +3404,6 @@ export function checkUninvoicedNewJobsFromEntities_(clientName, sharedData) {
     const oneMonthAgo = new Date(today);
     oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
     const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays ?? sharedData?.relationalBundle?.masterMeta?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
-    const postEndGraceMs = graceDays * 24 * 60 * 60 * 1000;
 
     for (const job of confirmedJobs) {
       if ((!job.revenueRaw && !job.rechargedRaw) || !job.startRaw) continue;
@@ -3445,10 +3418,17 @@ export function checkUninvoicedNewJobsFromEntities_(clientName, sharedData) {
       const isRetainer = job.jobType.toLowerCase().includes("retainer");
       if (isVariableRetainerJob_(job)) continue;
 
+      // Finished projects are suppressed immediately because checkUninvoicedRevenueFromEntities_
+      // raises a "Completed job has uninvoiced revenue" alert once postMonthEndAlertDays elapses.
+      const rawEndIsNoEnd =
+        !job.endRaw || isNoEndDateSentinel(job.endRaw) || Boolean(job.rawJob?.no_end_date);
       const endDate = job.endRaw ? parseConfirmedDate_(job.endRaw) : null;
-      const isCompletedPastGrace =
-        !isRetainer && endDate && today.getTime() - endDate.getTime() > postEndGraceMs;
-      if (isCompletedPastGrace) continue;
+      const endDateFinite = Boolean(!rawEndIsNoEnd && endDate && endDate.getFullYear() < 2035);
+      const isFinishedProject =
+        !isRetainer &&
+        endDateFinite &&
+        Math.round((today.getTime() - endDate.getTime()) / 86400000) > 0;
+      if (isFinishedProject) continue;
       if (!job.jobName) continue;
 
       const hasRealInvoice = job.allInvoices.some(
@@ -3547,10 +3527,7 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
 
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date();
     today.setHours(0, 0, 0, 0);
-    const graceDays = parsePostMonthEndAlertDays(
-      sharedData?.postMonthEndAlertDays ?? sharedData?.relationalBundle?.masterMeta?.postMonthEndAlertDays,
-      DEFAULT_POST_MONTH_END_ALERT_DAYS
-    );
+    const graceDays = parsePostMonthEndAlertDays(sharedData?.postMonthEndAlertDays ?? sharedData?.relationalBundle?.masterMeta?.postMonthEndAlertDays, DEFAULT_POST_MONTH_END_ALERT_DAYS);
     const postMonthEndMs = graceDays * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
     const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);

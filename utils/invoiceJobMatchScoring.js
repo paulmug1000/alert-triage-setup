@@ -13,6 +13,7 @@
 
 import { parseMoney } from "../services/deepDiveHelper.js";
 import { isPlaceholderInvoice, isPlaceholderExpense } from "./helpers.js";
+import { isNoClientNamePlaceholder } from "./noClientNameHelpers.js";
 import { toAssignmentMonthKey } from "./jobItemsHelpers.js";
 import { parseInvoiceDateToYmd, diffDaysBetweenYmd } from "./portalInvoicesHelpers.js";
 import {
@@ -79,6 +80,7 @@ function isBoundaryChar_(ch) {
 }
 
 export function normalizeClientMatchText(raw) {
+  if (isNoClientNamePlaceholder(raw)) return "";
   const base = String(raw || "")
     .trim()
     .toLowerCase()
@@ -913,7 +915,9 @@ export function findTopOptionAJobMatch(itemType, item, jobsById = {}, { thousand
   let bestStartYmd = "";
   let bestRowNum = Infinity;
   let bestName = "";
-  const billDateYmd = !isInvoice ? parseInvoiceDateToYmd(item?.recDate || item?.txnDate || "") : "";
+  const billDateYmd = !isInvoice
+    ? parseInvoiceDateToYmd(item?.recDate || item?.txnDate || "")
+    : parseInvoiceDateToYmd(item?.sendDate || item?.sentDate || "");
 
   for (const job of jobs) {
     const score = scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparator, learnedBundle });

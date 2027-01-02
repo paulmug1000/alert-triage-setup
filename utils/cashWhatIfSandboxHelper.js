@@ -9,7 +9,7 @@
  * ============================================================================
  */
 
-import { formatClientNameDisplay } from "./noClientNameHelpers.js";
+import { formatClientNameDisplay, isNoClientNamePlaceholder } from "./noClientNameHelpers.js";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -35,12 +35,14 @@ function diffDaysYmd(fromYmd, toYmd) {
 }
 
 function clampEarlyShiftDays(rawShift, { expectedDateYmd = "", sendDateYmd = "", todayYmd = "", openFloorYmd = "" } = {}) {
-  const clamped = Math.max(-30, Math.min(120, Math.round(Number(rawShift) || 0)));
-  if (clamped >= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(String(expectedDateYmd || ""))) {
+  const floors = [todayYmd, sendDateYmd, openFloorYmd].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")));
+  if (floors.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(String(expectedDateYmd || ""))) {
+    return Math.max(-30, Math.min(120, Math.round(Number(rawShift) || 0)));
+  }
+  const clamped = Math.max(-365, Math.min(365, Math.round(Number(rawShift) || 0)));
+  if (clamped >= 0) {
     return clamped;
   }
-  const floors = [todayYmd, sendDateYmd, openFloorYmd].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")));
-  if (floors.length === 0) return clamped;
   const earliestPossibleYmd = floors.sort()[floors.length - 1];
   if (expectedDateYmd <= earliestPossibleYmd) return 0;
   const minAllowedShift = diffDaysYmd(expectedDateYmd, earliestPossibleYmd);
@@ -82,7 +84,7 @@ export function normalizeCustomerHabitKey(name) {
 }
 
 function lookupCustomerHabitStat(statsByCustomer, customerName) {
-  if (!statsByCustomer || typeof statsByCustomer !== "object") return null;
+  if (!statsByCustomer || typeof statsByCustomer !== "object" || isNoClientNamePlaceholder(customerName)) return null;
   const key = normalizeCustomerHabitKey(customerName);
   if (key && Object.prototype.hasOwnProperty.call(statsByCustomer, key)) {
     return statsByCustomer[key];
@@ -136,7 +138,7 @@ export function extractSandboxCandidateInvoices({
   defaultDaysToPay = 30,
   todayYmd = "",
   firstOpenMonthYm = "",
-  maxItems = 250,
+  maxItems = 2000,
 } = {}) {
   const cleanBasis = String(basisKey || "weighted").trim().toLowerCase();
   const resolvedTodayYmd = String(todayYmd || rawWeeklyRoot?.todayYmd || weeklyData?.todayYmd || "").trim();
@@ -201,6 +203,9 @@ export function extractSandboxCandidateInvoices({
         termsDaysToPay: toFiniteOrNull(inv.termsDaysToPay) ?? undefined,
         ...(inv.termsDueDateYmd ? { termsDueDateYmd: String(inv.termsDueDateYmd) } : {}),
         ...(inv.predictedPaymentDateYmd ? { predictedPaymentDateYmd: String(inv.predictedPaymentDateYmd) } : {}),
+        ...(inv.termsEffectiveDateYmd ? { termsEffectiveDateYmd: String(inv.termsEffectiveDateYmd) } : {}),
+        ...(inv.predictedEffectiveDateYmd ? { predictedEffectiveDateYmd: String(inv.predictedEffectiveDateYmd) } : {}),
+        ...(typeof inv.hasCustomerPrediction === "boolean" ? { hasCustomerPrediction: inv.hasCustomerPrediction } : {}),
         ...(inv.jobTarget && typeof inv.jobTarget === "object" ? { jobTarget: inv.jobTarget } : {}),
         ...(Number.isFinite(Number(inv.netAmount)) ? { netAmount: round2(inv.netAmount) } : {}),
         ...(Number.isFinite(Number(inv.vatAmount)) ? { vatAmount: round2(inv.vatAmount) } : {}),
@@ -217,7 +222,7 @@ export function extractSandboxCandidateInvoices({
         if (evt.category === "nb_in") continue;
         if (seen.has(evt.id)) continue;
         seen.add(evt.id);
-        const custName = evt.customerName || evt.label || "Customer";
+        const custName = formatClientNameDisplay(evt.customerName || evt.label);
         const stat = lookupCustomerHabitStat(statsByCustomer, custName);
         let habitStat = null;
         if (stat && Number(stat.sampleCount) >= 1 && Number.isFinite(Number(stat.medianDaysToPay))) {
@@ -330,7 +335,52 @@ export function buildTermsComparisonShiftsMap(
 ) {
   const mode = String(targetMode || "predicted").trim().toLowerCase();
   if (mode !== "terms") {
-    return buildHabitShiftsMap(candidateInvoices);
+    const hasEnginePredDates = (candidateInvoices || []).some(
+      (inv) => Boolean(inv?.predictedEffectiveDateYmd) || typeof inv?.hasCustomerPrediction === "boolean"
+    );
+    if (!hasEnginePredDates) {
+      return buildHabitShiftsMap(candidateInvoices);
+    }
+    const shiftsById = {};
+    let matchedCount = 0;
+    let delayedCount = 0;
+    let acceleratedCount = 0;
+    let delayedAmount = 0;
+    let acceleratedAmount = 0;
+    for (const inv of candidateInvoices || []) {
+      if (!inv?.id) continue;
+      if (inv.hasActiveOverride || inv.paymentDateSource === "override") continue;
+      const anchorYmd = String(inv.baselineWeeklyDateYmd || inv.expectedDateYmd || "").trim();
+      const targetYmd = String(inv.predictedEffectiveDateYmd || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(anchorYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(targetYmd)) continue;
+      if (!inv.hasCustomerPrediction && targetYmd === anchorYmd) continue;
+      const rawDelta = diffDaysYmd(anchorYmd, targetYmd);
+      const delta = clampEarlyShiftDays(rawDelta, {
+        expectedDateYmd: anchorYmd,
+        sendDateYmd: inv.sendDateYmd || "",
+        todayYmd,
+        openFloorYmd,
+      });
+      if (delta === 0) continue;
+      matchedCount++;
+      shiftsById[inv.id] = delta;
+      if (delta > 0) {
+        delayedCount++;
+        delayedAmount += Number(inv.grossAmount) || 0;
+      } else {
+        acceleratedCount++;
+        acceleratedAmount += Number(inv.grossAmount) || 0;
+      }
+    }
+    return {
+      shiftsById,
+      matchedCount,
+      delayedCount,
+      acceleratedCount,
+      netShiftedCount: delayedCount + acceleratedCount,
+      delayedAmount: round2(delayedAmount),
+      acceleratedAmount: round2(acceleratedAmount),
+    };
   }
   const shiftsById = {};
   let matchedCount = 0;
@@ -341,27 +391,33 @@ export function buildTermsComparisonShiftsMap(
   for (const inv of candidateInvoices || []) {
     if (!inv?.id) continue;
     if (inv.hasActiveOverride || inv.paymentDateSource === "override") continue;
-    const assumed = toFiniteOrNull(inv.assumedDaysToPay);
-    const terms = toFiniteOrNull(inv.termsDaysToPay);
-    if (assumed === null || terms === null) continue;
-    const rawDelta = Math.round(terms) - Math.round(assumed);
-    if (rawDelta === 0) continue;
-    matchedCount++;
+    const anchorYmd = String(inv.baselineWeeklyDateYmd || inv.expectedDateYmd || "").trim();
+    const targetTermsYmd = String(inv.termsEffectiveDateYmd || "").trim();
+    let rawDelta = null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(anchorYmd) && /^\d{4}-\d{2}-\d{2}$/.test(targetTermsYmd)) {
+      rawDelta = diffDaysYmd(anchorYmd, targetTermsYmd);
+    } else {
+      const assumed = toFiniteOrNull(inv.assumedDaysToPay);
+      const terms = toFiniteOrNull(inv.termsDaysToPay);
+      if (assumed === null || terms === null) continue;
+      rawDelta = Math.round(terms) - Math.round(assumed);
+    }
+    if (!rawDelta) continue;
     const delta = clampEarlyShiftDays(rawDelta, {
-      expectedDateYmd: inv.expectedDateYmd || "",
+      expectedDateYmd: anchorYmd,
       sendDateYmd: inv.sendDateYmd || "",
       todayYmd,
       openFloorYmd,
     });
-    if (delta !== 0) {
-      shiftsById[inv.id] = delta;
-      if (delta > 0) {
-        delayedCount++;
-        delayedAmount += Number(inv.grossAmount) || 0;
-      } else {
-        acceleratedCount++;
-        acceleratedAmount += Number(inv.grossAmount) || 0;
-      }
+    if (delta === 0) continue;
+    matchedCount++;
+    shiftsById[inv.id] = delta;
+    if (delta > 0) {
+      delayedCount++;
+      delayedAmount += Number(inv.grossAmount) || 0;
+    } else {
+      acceleratedCount++;
+      acceleratedAmount += Number(inv.grossAmount) || 0;
     }
   }
   return {
@@ -394,6 +450,9 @@ export function applyWhatIfSandboxToMonthly({
   const firstOpenIdx = hasActualClosingForLatest && windowMonthKeys.length > 1 ? 1 : 0;
   const firstOpenYm = windowMonthKeys[firstOpenIdx] || "";
   const deltaByYm = new Map();
+  const confirmedDeltaByYm = new Map();
+  const pipelineDeltaByYm = new Map();
+  const customDeltaMapByYm = new Map();
   let hasActiveMutations = false;
 
   for (const inv of candidateInvoices || []) {
@@ -413,6 +472,9 @@ export function applyWhatIfSandboxToMonthly({
     if (oldYm === newYm) continue;
     deltaByYm.set(oldYm, round2((deltaByYm.get(oldYm) || 0) - invAmt));
     deltaByYm.set(newYm, round2((deltaByYm.get(newYm) || 0) + invAmt));
+    const bucketMap = inv.isPipeline ? pipelineDeltaByYm : confirmedDeltaByYm;
+    bucketMap.set(oldYm, round2((bucketMap.get(oldYm) || 0) - invAmt));
+    bucketMap.set(newYm, round2((bucketMap.get(newYm) || 0) + invAmt));
   }
 
   for (const [ym, rawAmt] of Object.entries(customDeltaByYm || {})) {
@@ -420,6 +482,7 @@ export function applyWhatIfSandboxToMonthly({
     if (!Number.isFinite(amt) || Math.abs(amt) < 0.01) continue;
     hasActiveMutations = true;
     deltaByYm.set(ym, round2((deltaByYm.get(ym) || 0) + amt));
+    customDeltaMapByYm.set(ym, round2((customDeltaMapByYm.get(ym) || 0) + amt));
   }
 
   if (!hasActiveMutations) {
@@ -428,18 +491,27 @@ export function applyWhatIfSandboxToMonthly({
       sandboxNetNums: [...baseNetNums],
       sandboxClosingNums: [...baseClosingNums],
       monthlyDeltas: new Array(n).fill(0),
+      confirmedInflowDeltas: new Array(n).fill(0),
+      pipelineInflowDeltas: new Array(n).fill(0),
+      customDeltas: new Array(n).fill(0),
     };
   }
 
   const sandboxNetNums = new Array(n).fill(0);
   const sandboxClosingNums = new Array(n).fill(0);
   const monthlyDeltas = new Array(n).fill(0);
+  const confirmedInflowDeltas = new Array(n).fill(0);
+  const pipelineInflowDeltas = new Array(n).fill(0);
+  const customDeltas = new Array(n).fill(0);
 
   for (let i = 0; i < n; i++) {
     const ym = windowMonthKeys[i] || "";
     const isActual = i === 0 && hasActualClosingForLatest;
     const d = isActual ? 0 : round2(deltaByYm.get(ym) || 0);
     monthlyDeltas[i] = d;
+    confirmedInflowDeltas[i] = isActual ? 0 : round2(confirmedDeltaByYm.get(ym) || 0);
+    pipelineInflowDeltas[i] = isActual ? 0 : round2(pipelineDeltaByYm.get(ym) || 0);
+    customDeltas[i] = isActual ? 0 : round2(customDeltaMapByYm.get(ym) || 0);
     const op = i === 0 ? round2(Number(baseOpeningNums[0]) || 0) : sandboxClosingNums[i - 1];
     if (isActual) {
       sandboxNetNums[i] = round2(Number(baseNetNums[i]) || 0);
@@ -456,6 +528,9 @@ export function applyWhatIfSandboxToMonthly({
     sandboxNetNums,
     sandboxClosingNums,
     monthlyDeltas,
+    confirmedInflowDeltas,
+    pipelineInflowDeltas,
+    customDeltas,
   };
 }
 

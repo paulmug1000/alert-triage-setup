@@ -20,10 +20,14 @@ test("Cat287.1: PushedDateText uses separate isPinned state and guards touch vs 
   assert.match(src, /window\.matchMedia\("\(hover: none\), \(pointer: coarse\)"\)/);
 
   // Guards synthetic hover/focus events and preserves pinned tooltip on blur/mouseleave
+  assert.match(src, /onPointerEnter=\{handlePointerEnterTrigger\}/);
+  assert.match(src, /if \(e\.pointerType === "mouse"\)\s*\{\s*lastPointerTypeRef\.current = "mouse";/);
   assert.match(src, /const handleMouseEnter = \(\) => \{\s*if \(isTouchLikeInteraction\(\)\) return;\s*show\(\);/);
   assert.match(src, /const handleMouseLeave = \(\) => \{\s*if \(isPinned \|\| isTouchLikeInteraction\(\)\) return;\s*closeAll\(\);/);
-  assert.match(src, /const handleFocus = \(\) => \{\s*if \(isTouchLikeInteraction\(\)\) return;\s*show\(\);/);
+  assert.match(src, /if \(!isKeyboardFocus && isTouchLikeInteraction\(\)\) return;\s*show\(\);/);
   assert.match(src, /const handleBlur = \(\) => \{\s*if \(isPinned\) return;\s*closeAll\(\);/);
+  assert.match(src, /aria-describedby=\{open && tooltip \? tooltipId : undefined\}/);
+  assert.doesNotMatch(src, /aria-label=\{tooltip\}/);
 
   // Stops propagation on touch tap so ancestor mobile cards do not open modals
   assert.match(src, /if \(isTouchLikeInteraction\(\)\)\s*\{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);/);
@@ -37,8 +41,9 @@ test("Cat287.2: PushedDateText dismisses on outside pointerdown (capture) and Es
 
   assert.match(src, /window\.addEventListener\("pointerdown", handlePointerDown, true\)/);
   assert.match(src, /tooltipRef\.current && tooltipRef\.current\.contains\(e\.target\)/);
-  assert.match(src, /window\.addEventListener\("keydown", handleKeyDown\)/);
-  assert.match(src, /if \(e\.key === "Escape"\) closeAll\(\);/);
+  assert.match(src, /useModalEscape\(Boolean\(open\), closeAll, \{ priority: MODAL_ESCAPE_PRIORITY\.POPOVER \}\)/);
+  assert.match(src, /zIndex:\s*10130/);
+  assert.match(src, /spaceAbove < 110 && spaceBelow > spaceAbove/);
 
   // Repositions while trigger remains in viewport rather than unconditionally closing on micro-scroll
   assert.match(src, /const updated = computeCoords\(\);\s*if \(updated\) setCoords\(updated\);/);

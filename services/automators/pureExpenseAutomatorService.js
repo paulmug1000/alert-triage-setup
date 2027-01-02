@@ -45,6 +45,7 @@ import {
 } from "../apTimingAndAllocationsSchemaStatus.js";
 import {
   computeScheduledApRunDateYmd,
+  diffDaysYmd,
   hasOverrideDateLapsed,
   normalizePaymentDateYmd,
 } from "../../utils/expensePaymentDateEngine.js";
@@ -2647,6 +2648,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
         const vatYes = /^yes|true|1|y$/i.test(String(primary.vat_applicable ?? "Yes"));
         const existingTr = repo.getTranchesForParent("ap_job_expense", primary.id);
+        const todayYmdExp = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
         const compiled = compileAccountingPaymentsToTranches({
           parentNetAmount: targetFullNet,
           parentGrossAmount: targetFullGross,
@@ -2662,7 +2664,12 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           fallbackPaidDateYmd: normalizePaymentDateYmd(exp.payDate),
           remainingDueDateYmd: normalizePaymentDateYmd(exp.dueDate),
           existingOpenTranches: existingTr,
+          todayYmd: todayYmdExp,
         });
+        const recYmdExp = normalizePaymentDateYmd(exp.recDate || primary.received_date);
+        const syncedOpenYmdExp = normalizePaymentDateYmd(compiled.nextOpenDateYmd || "");
+        const syncedOpenDaysExp = syncedOpenYmdExp && recYmdExp ? diffDaysYmd(recYmdExp, syncedOpenYmdExp) : null;
+        const effectiveBalDays = syncedOpenDaysExp !== null && syncedOpenDaysExp >= 0 ? syncedOpenDaysExp : balDays;
         const dbTr = compiled.tranches.map((t, idx) => ({
           domain: "ap_job_expense",
           job_expense_id: primary.id,
@@ -2690,8 +2697,8 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           pDirty = true;
         }
         if (!Array.isArray(primary.raw_cells) || Math.abs(parseMoneyLocal_(primary.raw_cells[1]) - targetFullNet) > 0.02 || String(primary.raw_cells[5] || "") !== "Part-paid") pDirty = true;
-        if (Number(primary.days_to_pay) !== balDays) {
-          primary.days_to_pay = balDays;
+        if (Number(primary.days_to_pay) !== effectiveBalDays) {
+          primary.days_to_pay = effectiveBalDays;
           pDirty = true;
         }
         for (const sib of matching) {

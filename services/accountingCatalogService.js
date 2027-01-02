@@ -1273,7 +1273,7 @@ export async function getAccountingCatalog({
     unassigned,
     assignedToCurrentJob,
     assignedToOtherJobs,
-    smartMatchingEnabled: Boolean(learnedBundle?.enabled ?? true),
+    smartMatchingEnabled: Boolean(learnedBundle?.enabled ?? false),
     learnedMatchingBundle: serializeLearnedMatchingBundleForClient(learnedBundle),
   };
   if (effectiveStage1Mode === "shadow_entity" && canUseDirectCatalog) {
@@ -2114,7 +2114,7 @@ export async function batchAssignOrUnassignJobItems({
       directBatchRes.clientName ||
       resolvedClientName ||
       (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
-    waitUntil(recordCatalogBatchAssignFeedback({ clientName: tenantClient, itemType, targetJob, assignItems: assignList, unassignKeys, pinExplicit: Boolean(rememberMapping), userEmail }));
+    try { waitUntil(recordCatalogBatchAssignFeedback({ clientId: directBatchRes.clientId || "", clientName: tenantClient, itemType, targetJob, assignItems: assignList, unassignKeys, pinExplicit: Boolean(rememberMapping), userEmail })); } catch (_) {}
     const effectiveMasterId = cleanMasterSheetId || directBatchRes.masterSheetId || "";
 
     await Promise.all([
@@ -2678,7 +2678,7 @@ export async function moveAccountingItemToJob({
       directMoveCat.clientName ||
       resolvedClientName ||
       (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
-    waitUntil(recordCatalogMoveItemFeedback({ clientName: tenantClient, itemType, item: directMoveCat.movedItem || { key: cleanKey }, sourceJob, targetJob, pinExplicit: Boolean(rememberMapping), userEmail }));
+    try { waitUntil(recordCatalogMoveItemFeedback({ clientId: directMoveCat.clientId || "", clientName: tenantClient, itemType, item: directMoveCat.expPayload || directMoveCat.movedItem || { key: cleanKey }, sourceJob, targetJob, movedFrom: directMoveCat.movedFrom || "", sourceContractorName: directMoveCat.contractorName || "", sourceOutgoingItemId: directMoveCat.outgoingItemId || null, pinExplicit: Boolean(rememberMapping), userEmail })); } catch (_) {}
     const effectiveMasterId = cleanMasterSheetId || directMoveCat.masterSheetId || "";
     const cacheScopes = directMoveCat.movedFrom === "outgoings"
       ? ["outgoings", "jobs", "views", "cash"]

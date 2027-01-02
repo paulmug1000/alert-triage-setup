@@ -138,7 +138,14 @@ export default function ExternalSheetLinkModal({
   if (!isOpen) return null;
 
   const isLinked = Boolean(currentLink?.spreadsheetId);
-  const fieldLabel = fieldType === "directCosts" ? "direct costs" : "revenue";
+  const fieldLabel =
+    fieldType === "directContractorCosts"
+      ? "contractor costs"
+      : fieldType === "directPassthroughCosts"
+        ? "pass-through costs"
+        : fieldType === "directCosts"
+          ? "direct costs"
+          : "revenue";
 
   const formatAmt = (val) => {
     const n = Number(val);
@@ -294,11 +301,19 @@ export default function ExternalSheetLinkModal({
         return;
       }
       const updatedFieldLink = data?.externalSheetLinks?.[fieldType] || null;
+      const syncedVal =
+        fieldType === "directContractorCosts"
+          ? (data.directContractorCosts ?? data.jc_contractor_costs ?? data.directCosts)
+          : fieldType === "directPassthroughCosts"
+            ? (data.directPassthroughCosts ?? data.jc_external_costs ?? data.directCosts)
+            : fieldType === "directCosts"
+              ? data.directCosts
+              : data.revenue;
       if (updatedFieldLink?.lastStatus === "error" && updatedFieldLink?.lastError) {
         setErrorMsg(updatedFieldLink.lastError);
       } else {
         setPreviewResult({
-          numericValue: fieldType === "directCosts" ? data.directCosts : data.revenue,
+          numericValue: syncedVal,
           sheetName,
           cellRef,
         });
@@ -307,7 +322,7 @@ export default function ExternalSheetLinkModal({
         onSaved({
           ...data,
           fieldType,
-          value: fieldType === "directCosts" ? data.directCosts : data.revenue,
+          value: syncedVal,
         });
       }
     } catch (e) {

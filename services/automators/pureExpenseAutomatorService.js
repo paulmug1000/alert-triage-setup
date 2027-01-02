@@ -29,7 +29,7 @@ import {
   prefersOutgoingsDestinationConfirmed_,
 } from "./pureExpenseMatchingHelpers.js";
 import { compileAccountingPaymentsToTranches } from "../../utils/paymentTranchesEngine.js";
-import { isSystemManagedCommissionExpenseLabel } from "../../utils/outgoingFyVisibilityHelpers.js";
+import { isSystemManagedCommissionExpenseLabel, extractOutgoingFyVisibility } from "../../utils/outgoingFyVisibilityHelpers.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
 import { auditRetainerInvoicesOnRepo_, detectCollapsedRepoInvoiceInputs_ } from "./pureInvoiceAutomatorService.js";
@@ -386,7 +386,7 @@ function writeOutgoingCell_(repo, item, colIdx, { nextNote = undefined, nextAmou
 function getAllActiveOutgoingItems_(repo) {
   return [...(repo.outgoingItems || [])]
     .filter((it) => {
-      if (!it || it.section === "system" || it.section === "dividend") return false;
+      if (!it || it.is_hidden === true || it.section === "system" || it.section === "dividend") return false;
       const rowNum = Number(it.sheet_row_num) || 0;
       if (rowNum === 112 || rowNum === 225 || rowNum === 226 || rowNum === 238) return false;
       const markerD = String(it.payment_timing || it.raw_scalars?.["3"] || "").trim().toUpperCase();
@@ -3595,7 +3595,15 @@ function applyLockedContractorCostsOnRepoJob_(repo, job) {
 function lookupAccBillMeta_(repo, extId) {
   const key = String(extId || "").trim().toLowerCase();
   const hit = key ? (repo?.masterBundle?.accountingDirectCosts || []).find((rec) => String(rec?.external_id ?? rec?.transaction_id ?? "").trim().toLowerCase() === key) : null;
-  return hit ? { accountCode: hit.account_code, accountName: hit.account_name || hit.category } : null;
+  return hit
+    ? {
+        accountCode: hit.account_code,
+        accountName: hit.account_name || hit.category,
+        supplierName: hit.supplier_name || "",
+        description: hit.description || "",
+        reference: hit.reference || "",
+      }
+    : null;
 }
 function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpdate = false, allowSplitDaysUpdate = false, ignoredFlags = null } = {}) {
   const hasIgnore = (hdr) => Boolean(ignoredFlags && ignoredFlags.has(String(hdr || "").trim().toLowerCase()));
@@ -3708,10 +3716,17 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid = undefined, keyInfoGri
     const amtVal = parseMoneyLocal_(rawAmtCell);
     if (!appId || isBlankAmt || Number.isNaN(amtVal)) continue;
 
+    const billMeta = lookupAccBillMeta_(repo, appId);
     const appData = {
       id: appId,
       date: b[0],
       desc: String(b[1] ?? ""),
+      supplier: billMeta?.supplierName || "",
+      supplierName: billMeta?.supplierName || "",
+      rawDescription: billMeta?.description || "",
+      reference: String(b[3] ?? billMeta?.reference ?? ""),
+      accountCode: billMeta?.accountCode || "",
+      accountName: billMeta?.accountName || "",
       amt: amtVal,
       vat: parseMoneyLocal_(b[8]),
       status: String(b[5] ?? ""),
@@ -3758,10 +3773,12 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid = undefined, keyInfoGri
         checkExpenseStaleNoteDateGrace_,
         readOutgoingNote_,
         readOutgoingAmount_,
+        extractOutgoingFyVisibility,
       };
+      const isCreateMode = String(missingCostMode || "").toLowerCase().includes("create");
       const preferOut = prefersOutgoingsDestinationConfirmed_(repo, appData);
-      const tryOutgoings = () => {
-        const outMatch = findOutgoingsMatchOnRepo_(repo, appData, monthTolerance, missingCostMode, expMatchDeps);
+      const tryOutgoings = (modeOverride = missingCostMode) => {
+        const outMatch = findOutgoingsMatchOnRepo_(repo, appData, monthTolerance, modeOverride, expMatchDeps);
         if (!outMatch) return false;
         updateOutgoingsNoteCellForExpense_(repo, outMatch.item, outMatch.colIdx, outMatch.headerDate, appData, { updateValue: true, nowDate, absorbedCommMatches });
         touchedItemIds.add(outMatch.item.id);
@@ -3775,7 +3792,10 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid = undefined, keyInfoGri
         logs.push(`[Confirmed] Matched ${confMatch.job.customer_name} | ${confMatch.job.job_name}: ${appData.desc} (£${appData.amt})`);
         return true;
       };
-      matched = preferOut ? (tryOutgoings() || tryConfirmed()) : (tryConfirmed() || tryOutgoings());
+      // Always check planned (<= £5) slots across both destinations before unforecasted month creation
+      matched = preferOut
+        ? (tryOutgoings("Look for slot") || tryConfirmed() || (isCreateMode && tryOutgoings(missingCostMode)))
+        : (tryConfirmed() || tryOutgoings("Look for slot") || (isCreateMode && tryOutgoings(missingCostMode)));
 
       if (!matched) {
         if (missingCostMode.toLowerCase().includes("create")) {

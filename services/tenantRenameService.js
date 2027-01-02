@@ -490,6 +490,7 @@ async function renameKeyedTenantTables_({
       "pulse_ye_journal_treatments",
       "pulse_alerts",
       "pulse_ignored_accounting_items",
+      "pulse_matching_affinities",
     ]) {
       const isOptionalTbl = table !== "sync_schedules";
       const { error: byIdErr } = await sb

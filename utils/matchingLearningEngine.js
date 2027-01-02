@@ -16,6 +16,8 @@
  * ============================================================================
  */
 
+import { sanitizeSpreadsheetTerms } from "./helpers.js";
+
 export const AFFINITY_KINDS = Object.freeze({
   INVOICE_CONTACT_TO_CLIENT: "invoice_contact_to_client",
   SUPPLIER_TO_CONTRACTOR: "supplier_to_contractor",
@@ -70,13 +72,25 @@ const DATE_DMY_TEXT_RE = /\b\d{1,2}(?:st|nd|rd|th)?[\s/-]+(?:jan|feb|mar|apr|may
 const DATE_NUMERIC_RE = /\b\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?\b/g;
 const INSTALMENT_RE = /\b(?:instalment|installment|part|milestone|tranche)\s+\d+(?:\s+of\s+\d+)?\b/gi;
 const HOURS_DAYS_RE = /\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|days?|x)\b/gi;
-const PO_INV_NUM_RE = /\b(?:po|inv|ref|no|bill)[\s:#-]*[a-z0-9-]*\d+[a-z0-9-]*\b/gi;
+const PO_INV_NUM_RE = /\b(?:po|inv|ref|no|bill)[\s:#-]{0,4}([a-z0-9-]{1,32})\b/gi;
 const LONG_DIGITS_RE = /\b\d{3,}\b/g;
+const PLACEHOLDER_PARTY_KEYS = new Set(["unknown", "no reference", "blank", "n a", "na", "tbc", "none"]);
 const NON_CODE_PREFIXES = new Set([
   "PO", "INV", "REF", "NO", "FY", "CN", "CR", "GB", "UK", "US", "VAT", "PAYE",
-  "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
-  "Q1", "Q2", "Q3", "Q4",
+  "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "SEPT", "OCT", "NOV", "DEC",
+  "Q1", "Q2", "Q3", "Q4", "BILL", "TX", "TXN", "EXP", "DOC", "INC", "IN", "OC",
 ]);
+
+function stripPoInvTokens_(text) {
+  return String(text || "").replace(PO_INV_NUM_RE, (full, tok) => (/\d/.test(tok) ? " " : full));
+}
+
+function hasTokenBoundaryMatch_(haystack, needle) {
+  if (!haystack || !needle) return false;
+  const h = ` ${haystack} `;
+  const n = ` ${needle} `;
+  return h.includes(n);
+}
 
 /**
  * Checks whether smart matching & learning is enabled for a tenant.
@@ -134,8 +148,9 @@ export function normalizeLearningPartyKey(raw) {
 
   const tokens = cleaned.split(" ").filter(Boolean);
   const filtered = tokens.filter((t) => !LEGAL_SUFFIX_WORDS.has(t));
-  const finalStr = (filtered.length > 0 ? filtered : tokens).join(" ").trim();
-  return finalStr.slice(0, 120);
+  const finalStr = (filtered.length > 0 ? filtered : tokens).join(" ").trim().slice(0, 120);
+  if (PLACEHOLDER_PARTY_KEYS.has(finalStr)) return "";
+  return finalStr;
 }
 
 /**
@@ -165,9 +180,9 @@ export function normalizeSimpleKey(raw, maxLen = 120) {
  * @returns {{ supplierKey: string, supplierDisplay: string, contextPhrases: string[], codePrefixes: string[], allContextKeys: Array<{ key: string, display: string }> }}
  */
 export function extractSupplierStemAndContext(supplierRaw, descriptionRaw, referenceRaw = "") {
-  const supText = String(supplierRaw ?? "").trim();
-  const descText = String(descriptionRaw ?? "").trim();
-  const refText = String(referenceRaw ?? "").trim();
+  const supText = String(supplierRaw ?? "").slice(0, 500).trim();
+  const descText = String(descriptionRaw ?? "").slice(0, 500).trim();
+  const refText = String(referenceRaw ?? "").slice(0, 300).trim();
 
   let rawStem = supText;
   if (!rawStem && descText) {
@@ -193,13 +208,12 @@ export function extractSupplierStemAndContext(supplierRaw, descriptionRaw, refer
   while ((bm = bracketRe.exec(descText)) !== null) {
     const innerRaw = String(bm[1] || "").trim();
     if (!innerRaw) continue;
-    const stripped = innerRaw
+    const stripped = stripPoInvTokens_(innerRaw
       .replace(DATE_DMY_TEXT_RE, " ")
       .replace(DATE_NUMERIC_RE, " ")
       .replace(HOURS_DAYS_RE, " ")
       .replace(MONTH_WORDS_RE, " ")
-      .replace(YEAR_RE, " ")
-      .replace(PO_INV_NUM_RE, " ");
+      .replace(YEAR_RE, " "));
     const normTokens = normalizeSimpleKey(stripped, 200)
       .split(" ")
       .filter((t) => t.length >= 2 && !NOISE_CONTEXT_WORDS.has(t) && !/^\d+$/.test(t));
@@ -216,13 +230,19 @@ export function extractSupplierStemAndContext(supplierRaw, descriptionRaw, refer
     }
   }
 
-  // Extract project/ticket code prefixes like YG2607-09 -> prefix:yg, PF2610-04 -> prefix:pf, CRM-1885 -> prefix:crm
+  // Extract project/ticket code prefixes like CRM-1885 -> prefix:crm, YG-2607 -> prefix:yg
+  // Requires an explicit separator (`-` or `_`) and rejects UUID segments and 4-digit years.
   const codePrefixes = [];
   const seenPrefixes = new Set();
-  const codeRe = /\b([A-Za-z]{2,5})[-_]?\d{3,6}(?:[-_]\d{1,4})?\b/g;
+  const uuidStripped = combinedMeta.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, " ");
+  const codeRe = /\b([A-Za-z]{2,5})[-_](\d{2,6})(?:[-_](\d{1,4}))?\b/g;
   let cm;
-  while ((cm = codeRe.exec(combinedMeta)) !== null) {
+  while ((cm = codeRe.exec(uuidStripped)) !== null) {
     const pfxUpper = cm[1].toUpperCase();
+    const numPart = cm[2] || "";
+    const trailingChar = uuidStripped[cm.index + cm[0].length] || "";
+    if (trailingChar === "-" || trailingChar === "_") continue;
+    if (/^20\d{2}$/.test(numPart) && !cm[3]) continue;
     if (NON_CODE_PREFIXES.has(pfxUpper)) continue;
     const pfxKey = `prefix:${pfxUpper.toLowerCase()}`;
     if (!seenPrefixes.has(pfxKey)) {
@@ -249,15 +269,14 @@ export function extractSupplierStemAndContext(supplierRaw, descriptionRaw, refer
  * @returns {string}
  */
 export function normalizeInvoiceLineStem(descriptionRaw) {
-  let s = String(descriptionRaw ?? "").trim();
+  let s = String(descriptionRaw ?? "").slice(0, 500).trim();
   if (!s) return "";
-  s = s
+  s = stripPoInvTokens_(s
     .replace(DATE_DMY_TEXT_RE, " ")
     .replace(DATE_NUMERIC_RE, " ")
     .replace(INSTALMENT_RE, " ")
     .replace(MONTH_WORDS_RE, " ")
-    .replace(YEAR_RE, " ")
-    .replace(PO_INV_NUM_RE, " ")
+    .replace(YEAR_RE, " "))
     .replace(LONG_DIGITS_RE, " ")
     .replace(/£\s*[\d,.]+/g, " ");
   const norm = normalizeSimpleKey(s, 140);
@@ -372,25 +391,35 @@ export function jobMatchesAffinityTarget(row, job) {
   const jobName = String(job.job_name || job.jobName || "").trim();
 
   if (targetKind === TARGET_KINDS.VAR_RETAINER_SERIES) {
+    const isVarRet = Boolean(
+      job.isVariableRetainer ||
+      job.isVariableRetainerSeries ||
+      job.varRetainerMeta ||
+      String(job.uneven_split || job.splitStr || "").trim().startsWith("[VarRetainer]")
+    );
+    if (!isVarRet) return false;
     const targetClientKey = normalizeLearningPartyKey(row.target_client_name || "");
     const targetSeriesNorm = normalizeSimpleKey(row.target_series_name || "", 80);
     if (targetClientKey && jobClientKey && targetClientKey !== jobClientKey) return false;
     const jobVarSeries = normalizeSimpleKey(extractVarRetainerSeriesName(job), 80);
     if (targetSeriesNorm && jobVarSeries && jobVarSeries === targetSeriesNorm) return true;
     const jobNameNorm = normalizeSimpleKey(jobName, 120);
-    if (targetSeriesNorm && targetSeriesNorm.length >= 3 && jobNameNorm.includes(targetSeriesNorm)) return true;
+    if (targetSeriesNorm && targetSeriesNorm.length >= 3 && hasTokenBoundaryMatch_(jobNameNorm, targetSeriesNorm)) return true;
     if (row.target_retainer_series_id && seriesId && row.target_retainer_series_id === seriesId) return true;
     return false;
   }
 
   if (targetKind === TARGET_KINDS.RETAINER_SERIES) {
     if (row.target_retainer_series_id && seriesId && row.target_retainer_series_id === seriesId) return true;
+    const jobTypeLower = String(job.job_type || job.projectRetainer || "").trim().toLowerCase();
+    const isRet = Boolean(seriesId || jobTypeLower.includes("retainer"));
+    if (!isRet) return false;
     const targetClientKey = normalizeLearningPartyKey(row.target_client_name || "");
     const targetSeriesNorm = normalizeSimpleKey(row.target_series_name || "", 80);
     if (targetClientKey && jobClientKey && targetClientKey !== jobClientKey) return false;
     if (targetSeriesNorm && targetSeriesNorm.length >= 3) {
       const jobNorm = normalizeSimpleKey(jobName, 120);
-      if (jobNorm === targetSeriesNorm || jobNorm.includes(targetSeriesNorm)) return true;
+      if (jobNorm === targetSeriesNorm || hasTokenBoundaryMatch_(jobNorm, targetSeriesNorm)) return true;
     }
     return false;
   }
@@ -552,37 +581,48 @@ export function compileLearnedMatchingBundle(rawRows = [], { enabled = true } = 
   };
 }
 
+const CLIENT_MODAL_AFFINITY_KINDS = new Set([
+  AFFINITY_KINDS.INVOICE_CONTACT_TO_CLIENT,
+  AFFINITY_KINDS.SUPPLIER_TO_CONTRACTOR,
+  AFFINITY_KINDS.SUPPLIER_TO_JOB_TARGET,
+  AFFINITY_KINDS.SUPPLIER_PHRASE_TO_TARGET,
+  AFFINITY_KINDS.INVOICE_LINE_TO_TARGET,
+]);
+
 /**
  * Compact JSON-serializable representation sent to browser assignment modals.
+ * Filters strictly to modal-relevant kinds, strips internal `metadata`, and
+ * sanitizes display fields for non-SysAdmin callers (`AGENTS.md` Rule 13).
  * @param {any} bundle
+ * @param {{ sanitizeForNonAdmin?: boolean }} [opts]
  */
-export function serializeLearnedMatchingBundleForClient(bundle) {
+export function serializeLearnedMatchingBundleForClient(bundle, { sanitizeForNonAdmin = true } = {}) {
   if (!bundle || !bundle.enabled) {
     return { enabled: false, rows: [] };
   }
+  const cleanDisp = (v) => (sanitizeForNonAdmin ? sanitizeSpreadsheetTerms(String(v || "")) : String(v || ""));
   const rows = (Array.isArray(bundle.rows) ? bundle.rows : [])
-    .filter((r) => r && r.is_active !== false && r.tier !== "suppressed")
+    .filter((r) => r && r.is_active !== false && r.tier !== "suppressed" && CLIENT_MODAL_AFFINITY_KINDS.has(r.affinity_kind))
     .map((r) => ({
       id: r.id || "",
       affinity_kind: r.affinity_kind,
       source_key: r.source_key,
-      source_display: r.source_display,
+      source_display: cleanDisp(r.source_display),
       context_key: r.context_key || "",
-      context_display: r.context_display || "",
+      context_display: cleanDisp(r.context_display),
       target_kind: r.target_kind,
       target_key: r.target_key,
-      target_display: r.target_display,
+      target_display: cleanDisp(r.target_display),
       target_job_id: r.target_job_id || null,
       target_retainer_series_id: r.target_retainer_series_id || null,
       target_outgoing_item_id: r.target_outgoing_item_id || null,
-      target_client_name: r.target_client_name || "",
-      target_series_name: r.target_series_name || "",
+      target_client_name: cleanDisp(r.target_client_name),
+      target_series_name: cleanDisp(r.target_series_name),
       positive_count: r.positive_count,
       negative_count: r.negative_count,
       is_pinned: Boolean(r.is_pinned),
       is_active: true,
       origin: r.origin || "learned",
-      metadata: r.metadata || {},
     }));
   return { enabled: true, rows };
 }
@@ -657,7 +697,7 @@ export function evaluateLearnedInvoiceClientMatch(bundle, invoiceOrClient, jobOr
   });
   if (!hit) return noMatch;
 
-  const isUmbrella = candidates.length > 1 && hit.netPositive >= 3 && hit.consistency >= 0.25;
+  const isUmbrella = candidates.length > 1;
   const isConfirmed = hit.tier === "confirmed";
   const isHigh = hit.tier === "high";
   const scoreBoost = isConfirmed ? 90 : isHigh ? 80 : 65;
@@ -681,25 +721,82 @@ export function evaluateLearnedInvoiceClientMatch(bundle, invoiceOrClient, jobOr
 }
 
 /**
+ * Wraps a base client-name scorer with learned `invoice_contact_to_client` aliases
+ * so multi-job guards and slot matchers see jobs reachable via confirmed aliases.
+ * @param {(src: any, tgt: any) => any} baseScoreFn
+ * @param {any} learnedBundle
+ * @param {{ minTier?: "emerging" | "high" | "confirmed" }} [opts]
+ */
+export function buildLearnedAwareClientScorer(baseScoreFn, learnedBundle, { minTier = "confirmed" } = {}) {
+  if (!learnedBundle?.enabled || typeof baseScoreFn !== "function") return baseScoreFn;
+  const minRank = TIER_RANK[minTier] ?? 3;
+  return (src, tgt) => {
+    const base = baseScoreFn(src, tgt);
+    if ((Number(base?.score) || 0) > 0) return base;
+    const lc = evaluateLearnedInvoiceClientMatch(learnedBundle, src, tgt);
+    if (lc.matched && (TIER_RANK[lc.tier] ?? 0) >= minRank) {
+      return {
+        score: lc.tier === "confirmed" ? 85 : lc.tier === "high" ? 75 : 65,
+        isExact: false,
+        isLearnedAlias: true,
+        isUmbrellaCandidate: lc.isUmbrellaCandidate,
+      };
+    }
+    return base;
+  };
+}
+
+function parseYmMonthIdx_(raw) {
+  const s = String(raw || "").trim();
+  let m = s.match(/^(\d{4})-(\d{2})/);
+  if (m) return Number(m[1]) * 12 + (Number(m[2]) - 1);
+  m = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3,9})[-/\s](\d{2,4})$/);
+  if (m) {
+    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    const mo = months[m[2].slice(0, 3).toLowerCase()];
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo !== undefined) return y * 12 + mo;
+  }
+  return null;
+}
+
+/**
  * Domain D1: Matches an invoice line item description against learned
  * `(contact_key, normalized_line_stem) -> target job/series`.
  * @param {any} bundle
  * @param {any} contactName
  * @param {any} lineDescription
  * @param {any[]} candidateJobs
- * @param {{ minTier?: "emerging" | "high" | "confirmed" }} [opts]
+ * @param {{ minTier?: "emerging" | "high" | "confirmed", sentDate?: any, lineAmount?: number | null }} [opts]
  */
-export function evaluateLearnedInvoiceLineTarget(bundle, contactName, lineDescription, candidateJobs = [], { minTier = "emerging" } = {}) {
+export function evaluateLearnedInvoiceLineTarget(
+  bundle,
+  contactName,
+  lineDescription,
+  candidateJobs = [],
+  { minTier = "emerging", sentDate = "", lineAmount = null } = {}
+) {
   if (!bundle || !bundle.enabled || !Array.isArray(candidateJobs) || candidateJobs.length === 0) return null;
   const srcKey = normalizeLearningPartyKey(contactName);
   const lineStem = normalizeInvoiceLineStem(lineDescription);
   if (!srcKey || !lineStem) return null;
 
+  const hasLineAmt = typeof lineAmount === "number" && Number.isFinite(lineAmount) && Math.abs(lineAmount) > 0.01;
+  const sentYmIdx = sentDate ? parseYmMonthIdx_(sentDate) : null;
+  const fitsCapacity = (job) => {
+    if (!hasLineAmt || job.uninvoicedRevenue === undefined || job.uninvoicedRevenue === null) return true;
+    const rem = Number(job.uninvoicedRevenue);
+    if (!Number.isFinite(rem)) return true;
+    if (lineAmount < 0) return true;
+    return lineAmount <= rem + 5.05;
+  };
+
   const minRank = TIER_RANK[minTier] ?? 1;
   const hits = getBucket(bundle, AFFINITY_KINDS.INVOICE_LINE_TO_TARGET, srcKey, lineStem);
   for (const row of hits) {
     if ((TIER_RANK[row.tier] ?? 0) < minRank) continue;
-    const matchingJobs = candidateJobs.filter((job) => jobMatchesAffinityTarget(row, job));
+    const matchingJobs = candidateJobs.filter((job) => jobMatchesAffinityTarget(row, job) && fitsCapacity(job));
     if (matchingJobs.length === 1) {
       return {
         matchedJob: matchingJobs[0],
@@ -714,11 +811,11 @@ export function evaluateLearnedInvoiceLineTarget(bundle, contactName, lineDescri
       };
     }
     if (matchingJobs.length > 1) {
-      // For retainer series or variable retainers with multiple open periods, let caller pick best date/slot
-      const withUninvoiced = matchingJobs.filter((j) => (Number(j.uninvoicedRevenue) || 0) > 0.01);
-      if (withUninvoiced.length === 1) {
+      const openPool = matchingJobs.filter((j) => (Number(j.uninvoicedRevenue) || 0) > 0.01);
+      const pool = openPool.length > 0 ? openPool : matchingJobs;
+      if (pool.length === 1) {
         return {
-          matchedJob: withUninvoiced[0],
+          matchedJob: pool[0],
           tier: row.tier,
           matchedBy: "learned_line_mapping",
           positiveCount: row.positive_count,
@@ -726,6 +823,28 @@ export function evaluateLearnedInvoiceLineTarget(bundle, contactName, lineDescri
           reason: `Matched previously (${row.positive_count} prior)`,
           affinity: row,
         };
+      }
+      if (sentYmIdx !== null) {
+        const ranked = pool
+          .map((j) => {
+            const jYm = parseYmMonthIdx_(j.startDate || j.start_date || j.periodYm || "");
+            const mDiff = jYm !== null ? Math.abs(jYm - sentYmIdx) : 999;
+            const rem = Number(j.uninvoicedRevenue);
+            const amtDiff = hasLineAmt && Number.isFinite(rem) ? Math.abs(rem - lineAmount) : 999999;
+            return { j, mDiff, amtDiff };
+          })
+          .sort((a, b) => a.mDiff - b.mDiff || a.amtDiff - b.amtDiff);
+        if (ranked[0].mDiff <= 2 && (ranked.length === 1 || ranked[0].mDiff < ranked[1].mDiff || ranked[0].amtDiff + 5 < ranked[1].amtDiff)) {
+          return {
+            matchedJob: ranked[0].j,
+            tier: row.tier,
+            matchedBy: "learned_line_mapping",
+            positiveCount: row.positive_count,
+            isPinned: Boolean(row.is_pinned),
+            reason: `Matched previously (${row.positive_count} prior)`,
+            affinity: row,
+          };
+        }
       }
     }
   }
@@ -930,12 +1049,21 @@ export function evaluateLearnedPartyVatDefault(bundle, kind, partyName) {
  */
 export function deriveRecurringAlertIgnoreDescriptor(alert) {
   if (!alert || typeof alert !== "object") return null;
-  const alertType = String(alert.alertType || alert.flagType || alert.type || "").trim();
+  const rawAlertType = String(alert.alertType || "").trim();
+  const rawFlagType = String(alert.flagType || "").trim();
+  const alertType =
+    (!rawAlertType || rawAlertType === "crm" || rawAlertType === "invoice") && rawFlagType
+      ? rawFlagType
+      : (rawAlertType || rawFlagType || String(alert.type || "").trim());
+  const flags = Array.isArray(alert.data?.flags) ? alert.data.flags : null;
 
   if (alertType === "crmPipeAppDiscr" || alertType === "crmConfAppDiscr") {
+    const subType = String(alert.subType || alert.summary?.subType || "").trim().toLowerCase();
+    if (subType === "field_mismatch") return null;
+    if (flags && flags.length > 0 && String(flags[0] || "").trim() !== "1") return null;
     const isPipe = alertType === "crmPipeAppDiscr";
     const sheetData = Array.isArray(alert.data?.sheetData) ? alert.data.sheetData : [];
-    const endClient = String(alert.crmEndClient || alert.summary?.client || sheetData[0] || "").trim();
+    const endClient = String(alert.crmEndClient || alert.summary?.client || alert.client || sheetData[0] || "").trim();
     const jobName = String(alert.crmJobName || alert.summary?.job || alert.summary?.jobName || sheetData[1] || "").trim();
     const clientKey = normalizeLearningPartyKey(endClient);
     const jobKey = normalizeSimpleKey(jobName, 80);
@@ -951,11 +1079,15 @@ export function deriveRecurringAlertIgnoreDescriptor(alert) {
 
   if (alertType === "invoiceDashboardDiscr" || alertType === "invoice") {
     const statusStr = String(
-      alert.summary?.status || alert.data?.accounting?.[9] || ""
+      alert.summary?.status || alert.status || alert.data?.accounting?.[9] || ""
     ).trim().toLowerCase();
     const isDraft = statusStr === "draft";
     if (!isDraft) return null;
-    const contact = String(alert.summary?.client || alert.data?.accounting?.[0] || "").trim();
+    if (flags && flags.length > 0) {
+      if (String(flags[0] || "").trim() !== "1") return null;
+      if (flags.slice(1, 8).some((f) => String(f || "").trim() === "1")) return null;
+    }
+    const contact = String(alert.summary?.client || alert.client || alert.data?.accounting?.[0] || "").trim();
     const contactKey = normalizeLearningPartyKey(contact);
     if (!contactKey) return null;
     return {

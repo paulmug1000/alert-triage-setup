@@ -22,6 +22,7 @@ import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateS
 import { VALID_CALC_BASES, VALID_PAYEE_TYPES, VALID_PAYMENT_TRIGGERS, VALID_RETAINER_DURATION_MODES, VALID_SPREAD_ANCHORS, VALID_TIMING_OVERRIDE_MODES, addMonthsToYm, computeCommissionAgreementTotal, computeJobFeeAndMarginForCommission, extractCrmCommissionPayeeName, extractCrmCommissionPayeeNames, extractDirectCostSupplierPayees, generateCommissionInstalments, getMonthEndYmd, getTodayLondonYmd, isCopiedToConfirmedFlag, isPrototypeSafeKey, isRetainerJobRow, normalizeClientCommissionsConfig, normalizeLikelihoodPct, normalizePayeeAliasKey, normalizePercentRate, parseCrmCommissionRateOrAmount, parseCrmCommissionTerms, resolveRetainerCommissionPassthroughCosts, round2, splitCommissionRateEvenly, toIsoYmdFromAny, toNum } from "./commissionsScheduleEngine.js";
 import { COMMISSION_NOTE_MARKER, ISO_YM_RE, SALARIES_SUBCOL_KEYS, SYSTEM_COMM_ROW_DELIVERY_NAME, SYSTEM_COMM_ROW_NONDELIVERY_NAME, UUID_RE, allocateFreeRowNumForSupabase_, appendAutoCommissionSalaryNote, buildPlaceCommAppId, ensureCommissionExpenseRow_, getSystemCommissionBucket, isAnySystemCommissionExpenseRow_, isEmployeeForecastOverrideMap, isSystemCommissionEmployeeRow, normText, readCommissionActualByYmMap, readPayrollSplitByYmMap, registerExternalPayeeInConfig_, resolveEmployeeMonthlyBaseSalaryForecast, runChunkedParallel_, sanitizeJsonStringField } from "./commissionsSharedHelpers.js";
 import { syncClientCommissionsBeforeRecalc } from "./commissionsService.js";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/commissionsCrudAndReconcileService.js must never run in browser code.");
@@ -4157,7 +4158,7 @@ export async function reconcileClientCrmCommissions({
           Object.assign(existingAuto, desired);
           updatedCount++;
           logs.push(
-            `[Commissions] Updated CRM commission on ${deal.customerName || "Client"} — ${deal.jobName || "Job"} (${desired.payee_display_name}).`
+            `[Commissions] Updated CRM commission on ${formatClientNameDisplay(deal.customerName)} — ${deal.jobName || "Job"} (${desired.payee_display_name}).`
           );
           continue;
         }
@@ -4185,7 +4186,7 @@ export async function reconcileClientCrmCommissions({
           Object.assign(existingRule, desired);
           updatedCount++;
           logs.push(
-            `[Commissions] Updated lead-source rule commission on ${deal.customerName || "Client"} — ${deal.jobName || "Job"} (${desired.payee_display_name}).`
+            `[Commissions] Updated lead-source rule commission on ${formatClientNameDisplay(deal.customerName)} — ${deal.jobName || "Job"} (${desired.payee_display_name}).`
           );
           continue;
         }
@@ -4205,7 +4206,7 @@ export async function reconcileClientCrmCommissions({
       }
       createdCount++;
       logs.push(
-        `[Commissions] Attached ${desired.source === "crm" ? "CRM" : "lead-source"} commission on ${deal.customerName || "Client"} — ${deal.jobName || "Job"} (${desired.payee_display_name}${desired.payee_type === "unlinked" ? " — unlinked" : ""}).`
+        `[Commissions] Attached ${desired.source === "crm" ? "CRM" : "lead-source"} commission on ${formatClientNameDisplay(deal.customerName)} — ${deal.jobName || "Job"} (${desired.payee_display_name}${desired.payee_type === "unlinked" ? " — unlinked" : ""}).`
       );
     }
 
@@ -4260,7 +4261,7 @@ export async function reconcileClientCrmCommissions({
         if (idxInAll >= 0) existingAgreements.splice(idxInAll, 1);
         updatedCount++;
         logs.push(
-          `[Commissions] Removed stale CRM split commission on ${deal.customerName || "Client"} — ${deal.jobName || "Job"} (${stale.payee_display_name || "Unlinked"}).`
+          `[Commissions] Removed stale CRM split commission on ${formatClientNameDisplay(deal.customerName)} — ${deal.jobName || "Job"} (${stale.payee_display_name || "Unlinked"}).`
         );
       }
     }

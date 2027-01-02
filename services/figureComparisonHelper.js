@@ -14,6 +14,7 @@ import {
   isNBToFindLabel,
 } from "./deepDiveHelper.js";
 import { resolveCalendarFyLabel } from "../utils/fyLabelHelper.js";
+import { NO_CLIENT_NAME_LABEL, isNoClientNamePlaceholder } from "../utils/noClientNameHelpers.js";
 
 const MONTHS_MAP = {
   jan: 0,
@@ -248,7 +249,8 @@ function normEntityName(s) {
 
 function resolveCleanClientName(rawClient, rawName) {
   const cleanClient = String(rawClient || "").trim();
-  if (!cleanClient || cleanClient.toLowerCase() === "general") return "";
+  if (!cleanClient) return "";
+  if (isNoClientNamePlaceholder(cleanClient)) return NO_CLIENT_NAME_LABEL;
   if (normEntityName(cleanClient) === normEntityName(rawName)) return "";
   return cleanClient;
 }
@@ -257,7 +259,7 @@ function stripClientPrefixFromJob(cleanClient, rawName, explicitJobName = "") {
   const expJob = String(explicitJobName || "").trim();
   if (expJob) return expJob;
   const raw = String(rawName || "").trim();
-  if (!cleanClient || !raw) return raw;
+  if (!cleanClient || !raw || isNoClientNamePlaceholder(cleanClient)) return raw;
   const escaped = cleanClient.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const stripped = raw.replace(new RegExp(`^${escaped}\\s*[-–—:]\\s*`, "i"), "").trim();
   return stripped || raw;

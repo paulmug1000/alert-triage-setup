@@ -990,7 +990,8 @@ export async function checkAndSyncClientSheetBridge(
           if (!tName || PROTOTYPE_KEYS.has(tName)) continue;
           const sId = sh.properties?.sheetId;
           const rCount = Math.max(1, Number(sh.properties?.gridProperties?.rowCount || 0));
-          preShiftPropsByTitle[tName] = { sheetId: sId, rowCount: rCount };
+          const cCount = Math.max(1, Number(sh.properties?.gridProperties?.columnCount || 0));
+          preShiftPropsByTitle[tName] = { sheetId: sId, rowCount: rCount, columnCount: cCount };
           preRowCountByTab[tName] = rCount;
         }
         const preDiffCoreBatch = [];
@@ -1035,7 +1036,7 @@ export async function checkAndSyncClientSheetBridge(
             const calcTabName = JOB_TAB_TO_CALC_TAB[op.tabName];
             const calcProps = calcTabName ? preShiftPropsByTitle[calcTabName] : null;
             const calcTabMeta = calcProps
-              ? { sheetId: calcProps.sheetId, rowCount: preRowCountByTab[calcTabName] ?? calcProps.rowCount }
+              ? { sheetId: calcProps.sheetId, rowCount: preRowCountByTab[calcTabName] ?? calcProps.rowCount, columnCount: calcProps.columnCount }
               : null;
             const normalized = normalizeJobTabStructuralOpForPool({
               op,
@@ -1708,7 +1709,7 @@ export async function checkAndSyncClientSheetBridge(
               const calcTabName = JOB_TAB_TO_CALC_TAB[tName];
               const calcProps = sheetBundle?.sheetPropsByTitle?.[calcTabName] || null;
               const lastPop0 = findLastPopulatedRow0(sheetBundle?.resultByTab?.[tName]?.values || []);
-              const exp = buildFixedPoolTailExpansionRequests({ realGid: props.sheetId, curRows: postRows, neededRows: targetRows, calcTabMeta: calcProps ? { sheetId: calcProps.sheetId, rowCount: effectiveRowCountByTab[calcTabName] || calcProps.rowCount || 0 } : null, isLastRowOccupied: lastPop0 >= postRows - 1, calcMaxColCount: Math.max(280, Number(calcProps?.columnCount) || 280) });
+              const exp = buildFixedPoolTailExpansionRequests({ realGid: props.sheetId, curRows: postRows, neededRows: targetRows, calcTabMeta: calcProps ? { sheetId: calcProps.sheetId, rowCount: effectiveRowCountByTab[calcTabName] || calcProps.rowCount || 0, columnCount: calcProps.columnCount } : null, isLastRowOccupied: lastPop0 >= postRows - 1, calcMaxColCount: Number(calcProps?.columnCount) || 253 });
               postShiftExpandBatch.push(...exp.requests);
               if (calcProps && exp.nextCalcRowCount !== null) effectiveRowCountByTab[calcTabName] = exp.nextCalcRowCount;
               if ((tName === "Confirmed" || tName === "Pipeline") && exp.formulaSeedRange) {
@@ -2960,7 +2961,7 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
         if (isFixedPoolJobTab(tName)) {
           const calcProps = sheetBundle?.sheetPropsByTitle?.[JOB_TAB_TO_CALC_TAB[tName]] || null;
           const lastPop0 = findLastPopulatedRow0(sheetBundle?.resultByTab?.[tName]?.values || []);
-          const exp = buildFixedPoolTailExpansionRequests({ realGid: props.sheetId, curRows: props.rowCount, neededRows: targetRows, calcTabMeta: calcProps ? { sheetId: calcProps.sheetId, rowCount: calcProps.rowCount || 0 } : null, isLastRowOccupied: lastPop0 >= props.rowCount - 1, calcMaxColCount: Math.max(280, Number(calcProps?.columnCount) || 280) });
+          const exp = buildFixedPoolTailExpansionRequests({ realGid: props.sheetId, curRows: props.rowCount, neededRows: targetRows, calcTabMeta: calcProps ? { sheetId: calcProps.sheetId, rowCount: calcProps.rowCount || 0, columnCount: calcProps.columnCount } : null, isLastRowOccupied: lastPop0 >= props.rowCount - 1, calcMaxColCount: Number(calcProps?.columnCount) || 253 });
           structuralBatch.push(...exp.requests);
           if ((tName === "Confirmed" || tName === "Pipeline") && exp.formulaSeedRange) {
             const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];

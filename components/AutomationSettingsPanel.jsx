@@ -600,75 +600,79 @@ export default function AutomationSettingsPanel({
         </div>
       )}
 
-      {!isSetupMode && (
-        <div
-          style={{
-            marginBottom: "18px",
-            padding: "14px 16px",
-            borderRadius: "10px",
-            background: "#F8FAFC",
-            border: "1px solid #E2E8F0",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "12px",
-          }}
-        >
-          <div style={{ flex: "1 1 280px" }}>
-            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "3px" }}>
-              Smart matching and learning
-            </div>
-            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>
-              Automatically learns from resolved alerts and manual assignments to boost suggestions and automate confirmed matches.
-            </div>
+      <div
+        id="setting-automation-smartMatchingEnabled"
+        data-setting-id="setting-automation-smartMatchingEnabled"
+        style={{
+          ...highlightStyle("setting-automation-smartMatchingEnabled"),
+          marginBottom: "18px",
+          padding: "14px 16px",
+          borderRadius: "10px",
+          background: "#F8FAFC",
+          border: "1px solid #E2E8F0",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}
+      >
+        <div style={{ flex: "1 1 280px" }}>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "3px" }}>
+            Smart matching and learning
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>
+            Automatically learns from resolved alerts and manual assignments to boost suggestions and automate confirmed matches.
+          </div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            disabled={isReadOnly}
+            onClick={() =>
+              !isReadOnly &&
+              onUpdateAutomation?.((prev) => ({
+                ...prev,
+                smartMatchingEnabled: prev?.smartMatchingEnabled === false ? true : false,
+              }))
+            }
+            style={{
+              padding: "6px 12px",
+              borderRadius: "999px",
+              fontSize: "var(--pma-text-sm, 12px)",
+              fontWeight: "600",
+              border: "1px solid",
+              borderColor: automation?.smartMatchingEnabled !== false ? "#059669" : "#CBD5E1",
+              background: automation?.smartMatchingEnabled !== false ? "#ECFDF5" : "#FFFFFF",
+              color: automation?.smartMatchingEnabled !== false ? "#047857" : "#475569",
+              cursor: isReadOnly ? "not-allowed" : "pointer",
+              opacity: isReadOnly ? 0.6 : 1,
+            }}
+          >
+            {automation?.smartMatchingEnabled !== false ? "On" : "Off"}
+          </button>
+          {canManageLearnedMappings && clientId && !isSetupMode && (
             <button
               type="button"
-              onClick={() =>
-                onUpdateAutomation?.((prev) => ({
-                  ...prev,
-                  smartMatchingEnabled: prev?.smartMatchingEnabled === false ? true : false,
-                }))
-              }
+              onClick={() => setLearnedDrawerOpen(true)}
               style={{
                 padding: "6px 12px",
-                borderRadius: "999px",
+                borderRadius: "6px",
                 fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
-                border: "1px solid",
-                borderColor: automation?.smartMatchingEnabled !== false ? "#059669" : "#CBD5E1",
-                background: automation?.smartMatchingEnabled !== false ? "#ECFDF5" : "#FFFFFF",
-                color: automation?.smartMatchingEnabled !== false ? "#047857" : "#475569",
+                border: "1px solid #CBD5E1",
+                background: "#FFFFFF",
+                color: "#334155",
                 cursor: "pointer",
               }}
             >
-              {automation?.smartMatchingEnabled !== false ? "On" : "Off"}
+              Manage learned mappings
             </button>
-            {canManageLearnedMappings && clientId && (
-              <button
-                type="button"
-                onClick={() => setLearnedDrawerOpen(true)}
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "6px",
-                  fontSize: "var(--pma-text-sm, 12px)",
-                  fontWeight: "600",
-                  border: "1px solid #CBD5E1",
-                  background: "#FFFFFF",
-                  color: "#334155",
-                  cursor: "pointer",
-                }}
-              >
-                Manage learned mappings
-              </button>
-            )}
-          </div>
+          )}
         </div>
-      )}
+      </div>
 
-      {canManageLearnedMappings && clientId && (
+      {canManageLearnedMappings && clientId && !isSetupMode && (
         <LearnedMappingsDrawer
           isOpen={learnedDrawerOpen}
           clientId={clientId}

@@ -696,7 +696,8 @@ export function selectBestSlotCandidate_(candidates) {
       (c) => c.clientNormKey !== best.clientNormKey && c.clientScore + (c.jobHintBonus || 0) >= bestTotal - 10
     );
     if (hasAmbiguousClient) return null;
-  } else if ((best.jobHintBonus || 0) === 0 && best.parentRowIdx !== undefined) {
+  }
+  if ((best.jobHintBonus || 0) === 0 && best.parentRowIdx !== undefined) {
     const bestDateDiff = best.dateDiffDays ?? 9999;
     const hasAmbiguousSameClientJob = sorted.some(
       (c) =>
@@ -835,7 +836,7 @@ function checkCapacity_(row, headerMap, newAmount, slotIndex, jobRevenue, groupR
   return newTotal <= Math.round(jobRevenue) + capacityBuffer;
 }
 
-import { evaluateLearnedInvoiceClientMatch } from "../utils/matchingLearningEngine.js";
+import { evaluateLearnedInvoiceClientMatch, evaluateLearnedInvoiceLineTarget, evaluateLearnedPartyVatDefault, buildLearnedAwareClientScorer } from "../utils/matchingLearningEngine.js";
 export function findSlotWithTolerance_(
   invoiceData,
   confirmedData,
@@ -1115,34 +1116,19 @@ export function findSlotWithTolerance_(
     checkStaleNoteDateGraceFn: checkStaleNoteDateGrace_,
     calculateUsedAmountFn: calculateUsedAmount_,
   };
+  const learnedClientScorer_ = learnedBundle?.enabled ? buildLearnedAwareClientScorer(scoreClientMatch_, learnedBundle, { minTier: "confirmed" }) : scoreClientMatch_;
   const checkCandidateBlocked_ = (clientNormKey, candidateRow, ctx, rowIdx) =>
     isCandidateBlockedByGuards_({
-      invoiceData,
-      confirmedData,
-      headerMap,
-      knownCodesMap: knownCodes,
-      consolidatedInfo: consolidatedMap.get(clientNormKey),
-      invoiceMethod,
-      candidateRow,
-      ctx,
-      rowIdx,
-      sourceAmountPence: sourceAmount,
-      scoreClientMatchFn: scoreClientMatch_,
-      normalizeTextFn: normalizeClientMatchText_,
-      diagnostics,
-      guardContext,
+      invoiceData, confirmedData, headerMap, knownCodesMap: knownCodes,
+      consolidatedInfo: consolidatedMap.get(clientNormKey), invoiceMethod, candidateRow, ctx, rowIdx,
+      sourceAmountPence: sourceAmount, scoreClientMatchFn: learnedClientScorer_,
+      normalizeTextFn: normalizeClientMatchText_, diagnostics, guardContext,
     });
 
   // Invoice-level multi-job line guard (Whole mode only)
   const invLineGuard = evaluateMultiJobLineGuard_({
-    invoiceData,
-    confirmedData,
-    headerMap,
-    knownCodesMap: knownCodes,
-    invoiceMethod,
-    sourceAmountPence: sourceAmount,
-    scoreClientMatchFn: scoreClientMatch_,
-    normalizeTextFn: normalizeClientMatchText_,
+    invoiceData, confirmedData, headerMap, knownCodesMap: knownCodes, invoiceMethod,
+    sourceAmountPence: sourceAmount, scoreClientMatchFn: learnedClientScorer_, normalizeTextFn: normalizeClientMatchText_,
   });
   if (invLineGuard.blocked) {
     if (diagnostics && typeof diagnostics === "object") {
@@ -1335,7 +1321,7 @@ export function findSlotWithTolerance_(
   if (bestPass1) return bestPass1;
 
   if (rechargedPence > 0 && feeSourceAmount > 0) {
-    const bestRechargedFee = findRechargedFeeSlot_({ invoiceData, confirmedData, headerMap, toleranceMonths, confirmedTab, autoMatchDrafts, sourceClient, feeSourceAmount, sourceDate, isForeign, isMatch, resolveJobGroupContext_, checkCandidateBlocked_, computeJobHintBonus_, computeSlotDateDiffDays_, findNextEmptySlot_, checkDateWindow_, checkJobDateWindow_, checkStaleNoteDateGrace_, isCellEmpty_, isPlaceholderInvoice_, normalizeClientMatchText_, scoreClientMatch_, selectBestSlotCandidate_ });
+    const bestRechargedFee = findRechargedFeeSlot_({ invoiceData, confirmedData, headerMap, toleranceMonths, confirmedTab, autoMatchDrafts, sourceClient, feeSourceAmount, sourceDate, isForeign, isMatch, resolveJobGroupContext_, checkCandidateBlocked_, computeJobHintBonus_, computeSlotDateDiffDays_, findNextEmptySlot_, checkDateWindow_, checkJobDateWindow_, checkStaleNoteDateGrace_, isCellEmpty_, isPlaceholderInvoice_, normalizeClientMatchText_, scoreClientMatch_: learnedClientScorer_, selectBestSlotCandidate_ });
     if (bestRechargedFee) return bestRechargedFee;
   }
 
@@ -1366,7 +1352,7 @@ export function findSlotWithTolerance_(
     isPlaceholderInvoice_,
     normalizeClientMatchText_,
     parseVariableRetainerTag_,
-    scoreClientMatch_,
+    scoreClientMatch_: learnedClientScorer_,
     selectBestSlotCandidate_,
   });
   if (creditAdjustedMatch) return creditAdjustedMatch;

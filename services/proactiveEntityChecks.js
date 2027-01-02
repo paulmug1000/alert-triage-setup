@@ -20,6 +20,7 @@
 import { isPlaceholderInvoice, isDraftInvoice, classifyRevenueMismatchInvoiceSlot, toSheetDateFormat, parseVariableRetainerTag, computeInclusiveRetainerMonths, isNoEndDateSentinel, resolveFixedRetainerPeriodTargetDirectCosts, resolveFixedRetainerPeriodTargetRevenue, resolveFixedRetainerPeriodRevenueOverride, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, buildAllocatedInvoiceRefVariants, parseAutoLogTimestampMs } from "../utils/helpers.js";
 import { extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 import { extractJobInvoiceOriginalSendDate } from "./invoiceTimingSchemaStatus.js";
+import { extractJobExpenseOriginalReceivedDate } from "./apTimingAndAllocationsSchemaStatus.js";
 import { colIndexToLetter } from "./sheetUtils.js";
 import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import { parseSalaryCellNum_ } from "./salariesService.js";
@@ -590,6 +591,7 @@ function normalizeExpenseEntity_(exp, rowOffset, slotIndex, baseRow) {
     amountNum: parseMoney_(amountRaw),
     vatApplicable: String(vatRaw ?? "").trim(),
     receivedDateRaw: recDateRaw,
+    originalReceivedDate: extractJobExpenseOriginalReceivedDate(exp) || null,
     daysToPayRaw,
     status: String(statusRaw ?? "").trim(),
     externalAppId: String(appIdRaw ?? "").trim(),
@@ -3463,9 +3465,9 @@ export function checkUninvoicedNewJobsFromEntities_(clientName, sharedData) {
           job.childBuckets[0].invoices.find((i) => i.slotIndex === 0) ||
           job.childBuckets[0].invoices[0];
         const firstChildDate = firstChildSlot0
-          ? parseConfirmedDate_(firstChildSlot0.sendDateRaw)
+          ? (parseConfirmedDate_(firstChildSlot0.originalSendDate) || parseConfirmedDate_(firstChildSlot0.sendDateRaw))
           : null;
-        if (firstChildDate && today.getTime() <= firstChildDate.getTime() + 5 * 86400000) {
+        if (firstChildDate && Math.round((today.getTime() - firstChildDate.getTime()) / 86400000) <= graceDays) {
           const secondChildSlot0 =
             job.childBuckets.length > 1
               ? job.childBuckets[1].invoices.find((i) => i.slotIndex === 0) ||
@@ -3925,17 +3927,18 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
       let triggerKind = "";
       let earliestOverdueMilestoneDate = null;
       let displayEndDate = endDateFinite ? fmtDateShort_(endDate) : "No end date";
-      if (endDateFinite && today.getTime() - endDate.getTime() > postMonthEndMs) {
+      if (endDateFinite && Math.round((today.getTime() - endDate.getTime()) / 86400000) > graceDays) {
         triggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) continue;
         let latestAnchor = startDate;
         for (const inv of job.allInvoices) {
-          const sd = parseConfirmedDate_(inv.sendDateRaw);
+          if (/^PLACE-INV/i.test(String(inv.invoiceRef || "").trim())) continue;
+          const sd = parseConfirmedDate_(inv.originalSendDate) || parseConfirmedDate_(inv.sendDateRaw);
           if (sd && sd > latestAnchor) latestAnchor = sd;
         }
         const hasRealSentOrPaid = invSums.total > 0.005;
-        if (hasRealSentOrPaid && today.getTime() - latestAnchor.getTime() > SIXTY_DAYS_MS) {
+        if (hasRealSentOrPaid && Math.round((today.getTime() - latestAnchor.getTime()) / 86400000) > 60) {
           triggerKind = "open_ended";
         } else {
           continue;
@@ -3951,8 +3954,8 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
           const cls = classifyRevenueMismatchInvoiceSlot(ref, st);
           const isExplicitManual = cls.isManualPlaceholder && (Boolean(ref) || Boolean(st));
           if (!isExplicitDraft && !isExplicitManual) continue;
-          const sd = parseConfirmedDate_(inv.sendDateRaw);
-          if (sd && today.getTime() - sd.getTime() > postMonthEndMs && inv.amountNum > 0.005) {
+          const sd = parseConfirmedDate_(inv.originalSendDate) || parseConfirmedDate_(inv.sendDateRaw);
+          if (sd && Math.round((today.getTime() - sd.getTime()) / 86400000) > graceDays && inv.amountNum > 0.005) {
             overdueMilestoneAmt = r2(overdueMilestoneAmt + inv.amountNum);
             if (!earliestOverdueMilestoneDate || sd < earliestOverdueMilestoneDate) earliestOverdueMilestoneDate = sd;
           }

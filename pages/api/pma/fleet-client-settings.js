@@ -77,11 +77,12 @@ export default async function handler(req, res) {
       });
     }
 
-    const { updatesByClient } = req.body || {};
+    const { updatesByClient, templateUpdates } = req.body || {};
 
     try {
       const result = await applyFleetClientSettingsUpdates({
         updatesByClient,
+        templateUpdates,
         updatedBy: sessionUser.email || "Admin",
       });
       return res.status(200).json(result);

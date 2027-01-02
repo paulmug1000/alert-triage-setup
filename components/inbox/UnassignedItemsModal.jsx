@@ -23,6 +23,7 @@ import {
   ContractorPlaceholderReplaceModal,
 } from "../outgoings/ContractorsRoleExtensions";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
+import { NO_CLIENT_NAME_LABEL } from "../../utils/noClientNameHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
 import { parseMoney } from "../../utils/formatMoney";
@@ -559,6 +560,7 @@ export default function UnassignedItemsModal({
           setMismatchPrompt(null);
           setReplacePrompt(null);
           setSelectedKeys(new Set());
+          setRememberMapping(false);
           if (isMobile) setMobileStep("inbox");
         }
         return res;
@@ -880,7 +882,7 @@ export default function UnassignedItemsModal({
                 const netVal = Number(it.netAmount ?? it.amount) || 0;
                 const rawDate = isInvoice ? it.sendDate : (it.recDate || it.txnDate);
                 const displayDate = formatPulseShortDate(rawDate) || "—";
-                const party = isInvoice ? (it.client || "Unknown client") : (it.supplier || "Unknown supplier");
+                const party = isInvoice ? (it.client || NO_CLIENT_NAME_LABEL) : (it.supplier || "Unknown supplier");
                 const refLine = isInvoice
                   ? [it.displayRef || it.invoiceNo, it.reference].filter(Boolean).join(" · ")
                   : [it.reference].filter(Boolean).join(" · ");
@@ -1113,7 +1115,7 @@ export default function UnassignedItemsModal({
       ? formatPulseShortDate(isInvoice ? primarySelected.sendDate : (primarySelected.recDate || primarySelected.txnDate))
       : "";
     const primaryParty = primarySelected
-      ? (isInvoice ? (primarySelected.client || "Unknown client") : (primarySelected.supplier || "Unknown supplier"))
+      ? (isInvoice ? (primarySelected.client || NO_CLIENT_NAME_LABEL) : (primarySelected.supplier || "Unknown supplier"))
       : "";
     const primaryDesc = primarySelected
       ? String(primarySelected.displayDescription || primarySelected.description || primarySelected.lineSummary || "").trim()
@@ -2276,7 +2278,7 @@ export default function UnassignedItemsModal({
                           <div style={{ minWidth: 0, flex: "1 1 260px" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
                               <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
-                                {it.partyName || (it.itemType === "invoice" ? "Unknown client" : "Unknown supplier")}
+                                {it.partyName || (it.itemType === "invoice" ? NO_CLIENT_NAME_LABEL : "Unknown supplier")}
                               </span>
                               {it.displayRef && (
                                 <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>
@@ -2820,7 +2822,7 @@ export default function UnassignedItemsModal({
                 <div key={it.id} style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
                   <span style={{ color: "#0f172a", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {isInvoice
-                      ? `${it.client || "Unknown client"}${it.displayRef || it.invoiceNo ? ` · #${String(it.displayRef || it.invoiceNo).replace(/^#/, "")}` : ""}`
+                      ? `${it.client || NO_CLIENT_NAME_LABEL}${it.displayRef || it.invoiceNo ? ` · #${String(it.displayRef || it.invoiceNo).replace(/^#/, "")}` : ""}`
                       : `${it.supplier || "Unknown supplier"}${it.reference ? ` · ${it.reference}` : ""}`}
                   </span>
                   <span style={{ color: "#334155", fontWeight: 700, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>

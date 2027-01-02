@@ -13,6 +13,7 @@ import { downloadCsv, sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSe
 import { toast, dismissToast } from "../../utils/toastManager";
 import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 import { JobPushedDateText } from "../PushedDateIndicator";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -1118,7 +1119,7 @@ export default function PortalCommissionsView({
                               <div style={{ fontWeight: 600, color: "#1e293b" }}>{agr.jobName || "Untitled job"}</div>
                             )}
                             <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
-                              {agr.customerName || ""}{agr.projectCode ? ` · ${agr.projectCode}` : ""}
+                              {formatClientNameDisplay(agr.customerName)}{agr.projectCode ? ` · ${agr.projectCode}` : ""}
                             </div>
                           </td>
                           <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
@@ -1255,7 +1256,7 @@ export default function PortalCommissionsView({
                             ) : (
                               <span>{inst.jobName || ""}</span>
                             )}
-                            {inst.customerName ? <span>{` · ${inst.customerName}`}</span> : null}
+                            <span>{` · ${formatClientNameDisplay(inst.customerName)}`}</span>
                             {instJobRev !== null && instJobRev !== undefined ? (
                               <span>{` · ${fmtMoney(instJobRev, currencySymbol, thousandsSeparator)}${isVarRet ? "/mo" : ""}`}</span>
                             ) : null}

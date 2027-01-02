@@ -8,6 +8,7 @@ import { invokeClaude, wrapUntrustedData } from "./aiGateway.js";
 import { isAutoExpensePlaceholderId_ } from "./workspaces.js";
 import { withRetry } from "./sheetsClient.js";
 import { attachSemanticActionsToOptions_, computeExpectedDaysToPay_, scanLiveExpenseMatchesForAppId_ } from "./triageAnalyzerService.js";
+import { NO_CLIENT_NAME_LABEL } from "../utils/noClientNameHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/triageAnalyzerExpenseAndCrmService.js must never run in browser code.");
@@ -1198,7 +1199,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           if (rn !== null && rn <= 110 && rn - 1 > lastVendorRow2) lastVendorRow2 = rn - 1;
           const vWords = normExpWords(vName);
           const overlap = expDescWords.some(w => vWords.includes(w)) || vWords.some(w => expDescWords.includes(w));
-          const learnedVendor = !overlap ? matchExpenseLearnedVendor_(learnedBundle, learnedBillObj, it.id, vName) : null;
+          const learnedVendor = matchExpenseLearnedVendor_(learnedBundle, learnedBillObj, it.id, vName);
           if (overlap || learnedVendor) vendorMatches.push({ outgoingItemUuid: it.id || null, sheetRow: rn, vendorName: vName, chargesVAT: vVAT, learnedMatch: learnedVendor });
         }
       } else {
@@ -1540,12 +1541,14 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       // Assemble: job matches first (1-2), vendor matches (1-2), new vendor, capped at up to 4 options
       const filteredJobSysOptions = allowJobOptions ? jobSysOptions : [];
       const filteredVendorSysOptions = allowVendorOptions ? vendorSysOptions : [];
+      const existingVendorOpts = filteredVendorSysOptions.filter((o) => !o?.isNewVendor);
+      const newVendorOpts = filteredVendorSysOptions.filter((o) => Boolean(o?.isNewVendor));
       const preferOutgoings =
         learnedExpDest?.preferredDestination === "outgoings_contractor" &&
         (learnedExpDest.tier === "high" || learnedExpDest.tier === "confirmed");
       const sysOptions = (preferOutgoings
-        ? [...filteredVendorSysOptions, ...filteredJobSysOptions]
-        : [...filteredJobSysOptions, ...filteredVendorSysOptions]
+        ? [...existingVendorOpts, ...filteredJobSysOptions, ...newVendorOpts]
+        : [...filteredJobSysOptions, ...existingVendorOpts, ...newVendorOpts]
       ).slice(0, 4);
 
       // If no Confirmed job matches were found for this expense, scan Pipeline jobs for informational matches
@@ -2118,7 +2121,7 @@ export async function analyzeCrmDiscrepancyBranch({
               }
             }
 
-            const summaryClient = client || crmClient || String(tabRows[jobRow - 1]?.[0] || "").trim() || "(No client)";
+            const summaryClient = client || crmClient || String(tabRows[jobRow - 1]?.[0] || "").trim() || NO_CLIENT_NAME_LABEL;
             const optRes = buildCrmFieldMismatchUpdateOptions_({
               fieldConfig: APP_FIELD_CONFIG,
               mismatchFields,
@@ -2153,7 +2156,7 @@ export async function analyzeCrmDiscrepancyBranch({
           }
 
           // Always add Option 2: Ignore discrepancy
-          const ignoreSummaryClient = client || crmClient || (jobRow ? String(tabRows[jobRow - 1]?.[0] || "").trim() : "") || "(No client)";
+          const ignoreSummaryClient = client || crmClient || (jobRow ? String(tabRows[jobRow - 1]?.[0] || "").trim() : "") || NO_CLIENT_NAME_LABEL;
           options.push({
             optionId: options.length + 1,
             title: `Ignore discrepancy (keep Pulse value)`,
@@ -2218,7 +2221,7 @@ export async function analyzeCrmDiscrepancyBranch({
             } catch (e) { console.log("  not_found tab search failed:", e.message); }
           }
 
-          const displayClient = resolvedNotFoundClient || "(No client)";
+          const displayClient = resolvedNotFoundClient || NO_CLIENT_NAME_LABEL;
           jobDesc = [displayClient, jobName, projectCode].filter(Boolean).join(" - ");
 
           options = [
@@ -2306,7 +2309,7 @@ export async function analyzeCrmDiscrepancyBranch({
           });
         }
 
-        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason });
+        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}) });
       }
 
       // ── Field mismatch handler (no Claude needed) ──────────────────────
@@ -2575,7 +2578,7 @@ export async function analyzeCrmDiscrepancyBranch({
           });
         }
 
-        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason });
+        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}) });
       }
 
       // ── System-generated options for CRM dashboard not_found ──────────────

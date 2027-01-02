@@ -99,7 +99,7 @@ export default async function handler(req, res) {
     });
     const baseResponseData = canManageIgnored
       ? result.data
-      : { ...result.data, ignoredItems: [] };
+      : { ...result.data, ignoredItems: [], learnedMatchingBundle: { enabled: false, rows: [] } };
     const responseData = await redactPortalDirectCostsForUser(baseResponseData, sessionUser, {
       supabase: getSupabaseAdmin(),
       clientId: auth.clientId || reqClientId,

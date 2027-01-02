@@ -4,6 +4,8 @@
  * scenario snapshot extraction, and deep-link navigation.
  */
 
+import { formatClientNameDisplay, normalizeEditableClientName } from "./noClientNameHelpers.js";
+
 const MONTHS_NUM = {
   jan: "01",
   feb: "02",
@@ -128,17 +130,19 @@ export function buildJobNoteKey(job) {
   if (projectCode) {
     return `job:code:${projectCode}`;
   }
-  const clientPart = normalizeNoteSegment(job.client || job.clientName || "general");
+  const clientPart = normalizeNoteSegment(
+    normalizeEditableClientName(job.client) || normalizeEditableClientName(job.clientName) || "general"
+  );
   const namePart = normalizeNoteSegment(job.jobName || job.name || `row-${job.rowNumber || "0"}`);
   return `job:${clientPart}::${namePart}`;
 }
 
 export function buildJobNoteLabel(job) {
   if (!job || typeof job !== "object") return "Job";
-  const client = String(job.client || "").trim();
+  const client = formatClientNameDisplay(job.client);
   const jobName = String(job.jobName || job.name || "").trim();
-  if (client && jobName) return `${client} · ${jobName}`;
-  return jobName || client || "Job";
+  if (jobName) return `${client} · ${jobName}`;
+  return client;
 }
 
 export function buildInvoiceNoteKey(job, inv, slotIndex1Based = 1) {

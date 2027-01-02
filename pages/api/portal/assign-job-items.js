@@ -222,6 +222,7 @@ export default async function handler(req, res) {
         newRetainerMonthlyFee,
         replacePlaceholderSlot: req.body?.replacePlaceholderSlot || null,
         keepManualPlaceholders: Boolean(req.body?.keepManualPlaceholders),
+        rememberMapping: Boolean(req.body?.rememberMapping),
         userEmail: sessionUser.email || "Portal User",
         automationCommanderSheetId,
         isSysAdmin,

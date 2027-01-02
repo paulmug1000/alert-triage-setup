@@ -21,6 +21,23 @@ import { FLEET_AUTOMATION_PORTAL_SETTING_DEFS } from "./fleetClientSettingsAutom
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+export const FLEET_TEMPLATE_STANDARD_ID = "__template_standard__";
+export const FLEET_TEMPLATE_SELF_SERVE_ID = "__template_self_serve__";
+
+export const FLEET_TEMPLATE_PER_CLIENT_ONLY_IDS = Object.freeze(
+  new Set([
+    "main.employmentAllowanceOpeningBalance",
+    "accounting.toolInUse",
+    "crm.toolInUse",
+    "crm.crmDrives",
+    "jobs.projectStartDate",
+    "jobs.projectEndDate",
+    "jobs.retainerDates",
+    "jobs.retainerDur",
+    "jobs.moveCrmDatesIfPast",
+  ])
+);
+
 export const FLEET_SETTING_SECTIONS = Object.freeze([
   Object.freeze({ id: "main", label: "Main" }),
   Object.freeze({ id: "customisation", label: "Customisation" }),
@@ -200,6 +217,125 @@ export function normalizeFleetSettingValue(field, rawValue, fallbackValue = unde
     if (cleaned !== "") return cleaned;
   }
   return optionValues.includes(fb) ? fb : (optionValues[0] ?? cleaned);
+}
+
+/**
+ * Returns true if the given setting definition is editable on the new-client
+ * template columns (`Standard new client` / `Self-serve new client`).
+ * @param {FleetSettingDef | null | undefined} field
+ * @returns {boolean}
+ */
+export function isFleetTemplateEditableField(field) {
+  return Boolean(
+    field &&
+      !field.retired &&
+      field.kind !== "readonly_link" &&
+      field.newClientDefaultPath
+  );
+}
+
+/**
+ * Normalizes a setting value for a specific matrix column (template vs client).
+ * Templates cap `main.fyCount` at 10 to match `newClientDefaultsConfig.js`,
+ * while active clients allow up to 12 financial years.
+ * @param {FleetSettingDef | null | undefined} field
+ * @param {any} rawValue
+ * @param {any} [fallbackValue]
+ * @param {{ isTemplate?: boolean }} [opts]
+ * @returns {string}
+ */
+export function normalizeFleetSettingValueForColumn(
+  field,
+  rawValue,
+  fallbackValue = undefined,
+  { isTemplate = false } = {}
+) {
+  if (!field) return "";
+  if (field.id === "main.fyCount") {
+    return normalizeFleetSettingValue(
+      { ...field, max: isTemplate ? 10 : 12 },
+      rawValue,
+      fallbackValue
+    );
+  }
+  return normalizeFleetSettingValue(field, rawValue, fallbackValue);
+}
+
+/**
+ * Builds the two matrix column entries representing the global new-client
+ * default templates (`Standard new client` and `Self-serve new client`).
+ * Template IDs are intentionally colon-free so `cellTextDrafts` keys
+ * (`${columnId}:${settingId}`) split cleanly with `indexOf(":")`.
+ * @param {any} newClientDefaults
+ * @param {any} [defaultKpiColourRules]
+ */
+export function buildFleetTemplateMatrixEntries(
+  newClientDefaults,
+  defaultKpiColourRules = null
+) {
+  const specs = [
+    {
+      clientId: FLEET_TEMPLATE_STANDARD_ID,
+      templateKey: "standard",
+      clientName: "Standard new client",
+      isSelfServe: false,
+      profile: newClientDefaults?.standard || null,
+    },
+    {
+      clientId: FLEET_TEMPLATE_SELF_SERVE_ID,
+      templateKey: "selfServe",
+      clientName: "Self-serve new client",
+      isSelfServe: true,
+      profile: newClientDefaults?.selfServe || null,
+    },
+  ];
+
+  return specs.map((spec) => {
+    /** @type {Record<string, string>} */
+    const values = {};
+    /** @type {Record<string, string>} */
+    const summaries = {};
+    for (const field of FLEET_SETTINGS_CATALOG) {
+      if (field.newClientDefaultPath) {
+        const raw = readNestedPath_(spec.profile, field.newClientDefaultPath);
+        values[field.id] = normalizeFleetSettingValueForColumn(
+          field,
+          raw,
+          field.defaultValue,
+          { isTemplate: true }
+        );
+      } else if (field.kpiDefaultPath) {
+        const kpiRaw = readNestedPath_(defaultKpiColourRules, field.kpiDefaultPath);
+        values[field.id] = normalizeFleetSettingValue(
+          field,
+          kpiRaw,
+          field.defaultValue
+        );
+      } else if (field.id === "customisation.kpiModeSummary") {
+        values[field.id] = "Global default";
+        summaries[field.id] = "Global default";
+      } else if (
+        field.kind === "readonly_link" ||
+        FLEET_TEMPLATE_PER_CLIENT_ONLY_IDS.has(field.id)
+      ) {
+        values[field.id] = "";
+        if (field.kind === "readonly_link") summaries[field.id] = "";
+      } else {
+        values[field.id] = normalizeFleetSettingValue(field, field.defaultValue);
+      }
+    }
+    return {
+      clientId: spec.clientId,
+      templateKey: spec.templateKey,
+      clientName: spec.clientName,
+      isTemplate: true,
+      isSelfServe: spec.isSelfServe,
+      isSetupMode: false,
+      isSandboxTest: false,
+      values,
+      summaries,
+    };
+  });
 }
 
 /**

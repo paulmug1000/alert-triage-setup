@@ -99,7 +99,7 @@ export default async function handler(req, res) {
     });
     const responseData = canManageIgnored
       ? result.data
-      : { ...result.data, ignoredItems: [] };
+      : { ...result.data, ignoredItems: [], learnedMatchingBundle: { enabled: false, rows: [] } };
     const omitJobsById = req.query.omitJobsMap === "1" || req.body?.omitJobsMap === true;
 
     return res.status(200).json({

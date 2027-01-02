@@ -1280,6 +1280,17 @@ export const PMA_SETTING_HELP = {
     articleId: "pma-settings-automations",
     adminOnly: true,
   },
+  "automation.smartMatchingEnabled": {
+    title: "Smart matching and learning",
+    summary: "Learns client billing aliases, supplier routing, line-item splits, and recurring ignore rules from confirmed placements and rules.",
+    details: "When turned off, all learned hints and automatic learned routing are paused for this client while preserving saved rules.",
+    settingId: "setting-automation-smartMatchingEnabled",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Smart matching and learning",
+    articleId: "pma-settings-automations",
+    adminOnly: true,
+  },
   "automation.inv.presets": {
     title: "Invoice automation presets",
     summary: "Quick presets that configure how unmatched accounting invoices are handled and whether invoice amount differences (>5p) auto-sync or hold in Triage.",
@@ -2105,8 +2116,8 @@ export const PMA_SETTING_HELP = {
   },
   "settings.fleetMatrix": {
     title: "Client settings matrix",
-    summary: "Single fleet-wide view of every active and setup client's settings with inline edits and bulk staging.",
-    details: "Stage individual or bulk changes across visible, standard, or self-serve clients, then review every old-to-new diff before saving. Structural items link directly to each client's settings screen.",
+    summary: "Single fleet-wide view of the Standard and Self-serve new client templates alongside every active and setup client's settings, with inline edits and bulk staging.",
+    details: "Template columns update defaults for future new clients only and never overwrite existing clients. Stage individual or bulk changes across visible, standard, or self-serve clients (and optionally templates), then review every old-to-new diff before saving. Structural items link directly to each client's settings screen.",
     settingId: "settings-fleetMatrix",
     section: "matrix",
     sectionLabel: "Client settings matrix",

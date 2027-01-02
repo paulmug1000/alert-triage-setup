@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { buildWeeklyRunningBalanceRows, formatPulseDateDmy } from "../../utils/cashflowHorizonAndBasisHelper";
 import {
   buildWeeklyItemPopover,
@@ -307,10 +308,9 @@ export default function WeeklyCashflowView({
     const displayLabel = resolveWeeklyItemDisplayLabel(it, { isTransfersMode: effectiveTransfersMode });
     const hasJobLink = Boolean(canOpenJobModal && it?.jobTarget);
     const isDirectCost = String(it?.category || "") === "direct_cost";
-    const jobLinkText =
-      it?.customerName && it?.jobName
-        ? `${it.customerName} – ${it.jobName}`
-        : it?.jobName || it?.customerName || "View job";
+    const jobLinkText = it?.jobName
+      ? `${formatClientNameDisplay(it?.customerName)} – ${it.jobName}`
+      : formatClientNameDisplay(it?.customerName);
 
     if (hasJobLink && !isDirectCost) {
       return (

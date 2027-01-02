@@ -491,6 +491,15 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
+    id: "setting-automation-smartMatchingEnabled",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Smart matching and learning",
+    label: "Smart matching and learning",
+    keywords: "smart matching learning affinities billing contact supplier rule auto ignore",
+    adminOnly: true,
+  },
+  {
     id: "setting-automation-inv-presets",
     section: "automation",
     sectionLabel: "Automations",

@@ -46,8 +46,25 @@ export function PushedDateText({
   style = {},
 }) {
   const [open, setOpen] = useState(false);
+  const [isPinned, setIsPinned] = useState(false);
   const [coords, setCoords] = useState(null);
   const triggerRef = useRef(null);
+  const tooltipRef = useRef(null);
+  const lastPointerTypeRef = useRef("mouse");
+  const lastTouchAtRef = useRef(0);
+
+  const isTouchLikeInteraction = useCallback(() => {
+    if (lastPointerTypeRef.current && lastPointerTypeRef.current !== "mouse") return true;
+    if (Date.now() - lastTouchAtRef.current < 700) return true;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(hover: none), (pointer: coarse)").matches
+    ) {
+      return true;
+    }
+    return false;
+  }, []);
 
   const computeCoords = useCallback(() => {
     if (typeof window === "undefined" || !triggerRef.current) return null;
@@ -80,42 +97,105 @@ export function PushedDateText({
     setOpen(true);
   }, [computeCoords, tooltip]);
 
-  const hide = useCallback(() => {
+  const closeAll = useCallback(() => {
+    setIsPinned(false);
     setOpen(false);
   }, []);
 
   useEffect(() => {
     if (!open) return undefined;
-    const handleViewport = () => setOpen(false);
+    const handleViewportChange = () => {
+      if (!triggerRef.current) {
+        closeAll();
+        return;
+      }
+      const rect = triggerRef.current.getBoundingClientRect();
+      const outOfView =
+        rect.bottom < 0 ||
+        rect.top > window.innerHeight ||
+        rect.right < 0 ||
+        rect.left > window.innerWidth;
+      if (outOfView) {
+        closeAll();
+        return;
+      }
+      const updated = computeCoords();
+      if (updated) setCoords(updated);
+    };
     const handlePointerDown = (e) => {
-      if (triggerRef.current && triggerRef.current.contains(e.target)) return;
-      setOpen(false);
+      if (
+        (triggerRef.current && triggerRef.current.contains(e.target)) ||
+        (tooltipRef.current && tooltipRef.current.contains(e.target))
+      ) {
+        return;
+      }
+      closeAll();
     };
-    window.addEventListener("scroll", handleViewport, true);
-    window.addEventListener("resize", handleViewport);
-    window.addEventListener("pointerdown", handlePointerDown);
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") closeAll();
+    };
+    window.addEventListener("scroll", handleViewportChange, true);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.removeEventListener("scroll", handleViewport, true);
-      window.removeEventListener("resize", handleViewport);
-      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("scroll", handleViewportChange, true);
+      window.removeEventListener("resize", handleViewportChange);
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open]);
+  }, [open, closeAll, computeCoords]);
 
   if (!isPushed) {
     return <>{children}</>;
   }
 
+  const handlePointerDownTrigger = (e) => {
+    const pType = e.pointerType || "mouse";
+    lastPointerTypeRef.current = pType;
+    if (pType !== "mouse") {
+      lastTouchAtRef.current = Date.now();
+    }
+  };
+
+  const handleTouchStartTrigger = () => {
+    lastPointerTypeRef.current = "touch";
+    lastTouchAtRef.current = Date.now();
+  };
+
+  const handleMouseEnter = () => {
+    if (isTouchLikeInteraction()) return;
+    show();
+  };
+
+  const handleMouseLeave = () => {
+    if (isPinned || isTouchLikeInteraction()) return;
+    closeAll();
+  };
+
+  const handleFocus = () => {
+    if (isTouchLikeInteraction()) return;
+    show();
+  };
+
+  const handleBlur = () => {
+    if (isPinned) return;
+    closeAll();
+  };
+
   const handleClick = (e) => {
-    if (
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(hover: none)").matches
-    ) {
+    if (isTouchLikeInteraction()) {
+      e.preventDefault();
       e.stopPropagation();
-      if (open) {
-        hide();
+      if (!tooltip) return;
+      if (isPinned) {
+        closeAll();
       } else {
-        show();
+        const next = computeCoords();
+        if (!next) return;
+        setCoords(next);
+        setIsPinned(true);
+        setOpen(true);
       }
     }
   };
@@ -126,10 +206,12 @@ export function PushedDateText({
         ref={triggerRef}
         tabIndex={tooltip ? 0 : undefined}
         aria-label={tooltip || undefined}
-        onMouseEnter={show}
-        onMouseLeave={hide}
-        onFocus={show}
-        onBlur={hide}
+        onPointerDown={handlePointerDownTrigger}
+        onTouchStart={handleTouchStartTrigger}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
         onClick={handleClick}
         style={{
           display: "inline-flex",
@@ -149,7 +231,16 @@ export function PushedDateText({
       {open && coords && typeof document !== "undefined"
         ? createPortal(
             <div
+              ref={tooltipRef}
               role="tooltip"
+              onClick={
+                isPinned
+                  ? (e) => {
+                      e.stopPropagation();
+                      closeAll();
+                    }
+                  : undefined
+              }
               style={{
                 position: "fixed",
                 left: `${coords.left}px`,
@@ -164,7 +255,7 @@ export function PushedDateText({
                 padding: "6px 10px",
                 borderRadius: "6px",
                 boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
-                pointerEvents: "none",
+                pointerEvents: isPinned ? "auto" : "none",
                 whiteSpace: "normal",
                 textAlign: "left",
                 zIndex: 10060,

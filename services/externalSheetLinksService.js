@@ -41,7 +41,7 @@ import { applyExternalSheetJobUpdatesDirect } from "./relationalViewsService.js"
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { hasForbiddenInternalPulseTabs } from "./googleSheetService.js";
 import { isCrmDeal } from "../utils/helpers.js";
-import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
+import { checkDirectCostsV2SchemaStatus, readJobCostingOptOut } from "./directCostsV2SchemaStatus.js";
 import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 
 export const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
@@ -690,19 +690,21 @@ export async function linkJobFieldToExternalSheet({
     loadTenantKeyInfo(ctx.clientId).catch(() => null),
   ]);
   const linkDcCfg = resolveDirectCostsSettings(linkTki);
-  const autoContr_ = (rev, pt = 0) => linkDcCfg.wave10Active && linkDcCfg.jobCostingPct > 0 && !job.job_costing_opt_out ? Math.round(Math.max(0, (Number(rev) || 0) - Math.max(0, Number(pt) || 0)) * linkDcCfg.jobCostingPct * 100) / 100 : 0;
+  const autoContr_ = (rev, pt = 0) => linkDcCfg.wave10Active && linkDcCfg.jobCostingPct > 0 && !readJobCostingOptOut(job) ? Math.round(Math.max(0, (Number(rev) || 0) - Math.max(0, Number(pt) || 0)) * linkDcCfg.jobCostingPct * 100) / 100 : 0;
   const linkMetaPatch = { extra_fields: nextExtra };
   const singleDirectJobPatch = { jobId: job.id };
   if (fieldType === "directContractorCosts") {
     if (v10SchemaForLink?.jobsReady) linkMetaPatch.jc_contractor_costs = preview.numericValue;
+    singleDirectJobPatch.jcContractorCosts = preview.numericValue;
     singleDirectJobPatch.directCosts = Math.round((preview.numericValue + (Number(job.jc_external_costs) || 0)) * 100) / 100;
   } else if (fieldType === "directPassthroughCosts") {
     if (v10SchemaForLink?.jobsReady) linkMetaPatch.jc_external_costs = preview.numericValue;
+    singleDirectJobPatch.jcExternalCosts = preview.numericValue;
     const siblingContr = job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined ? Number(job.jc_contractor_costs) || 0 : autoContr_(job.revenue, preview.numericValue);
     singleDirectJobPatch.directCosts = Math.round((siblingContr + preview.numericValue) * 100) / 100;
   } else {
     singleDirectJobPatch[fieldType] = preview.numericValue;
-    if (fieldType === "revenue" && (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined) && linkDcCfg.wave10Active && linkDcCfg.jobCostingPct > 0 && !job.job_costing_opt_out) {
+    if (fieldType === "revenue" && (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined) && linkDcCfg.wave10Active && linkDcCfg.jobCostingPct > 0 && !readJobCostingOptOut(job)) {
       singleDirectJobPatch.directCosts = Math.round((autoContr_(preview.numericValue, job.jc_external_costs) + (Number(job.jc_external_costs) || 0)) * 100) / 100;
     }
   }
@@ -727,6 +729,8 @@ export async function linkJobFieldToExternalSheet({
     rowNum: job.sheet_row_num,
     fieldType,
     value: preview.numericValue,
+    ...(fieldType === "directContractorCosts" ? { directContractorCosts: preview.numericValue } : {}),
+    ...(fieldType === "directPassthroughCosts" ? { directPassthroughCosts: preview.numericValue } : {}),
     link: linkObj,
     externalSheetLinks: nextLinks,
   };
@@ -1234,14 +1238,16 @@ export async function syncAllExternalSheetLinks({
         }
         if (fType === "directContractorCosts") {
           directJobPatch.jc_contractor_costs = res.value;
+          directJobPatch.jcContractorCosts = res.value;
           const siblingPt = directJobPatch.jc_external_costs !== undefined ? directJobPatch.jc_external_costs : Number(job.jc_external_costs) || 0;
           directJobPatch.directCosts = Math.round((res.value + siblingPt) * 100) / 100;
         } else if (fType === "directPassthroughCosts") {
           directJobPatch.jc_external_costs = res.value;
+          directJobPatch.jcExternalCosts = res.value;
           let siblingContr = directJobPatch.jc_contractor_costs !== undefined ? directJobPatch.jc_contractor_costs : (job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined ? Number(job.jc_contractor_costs) || 0 : 0);
           if (directJobPatch.jc_contractor_costs === undefined && (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined)) {
             const cDc = await getDcCfgForClient_(cl.id);
-            if (cDc.wave10Active && cDc.jobCostingPct > 0 && !job.job_costing_opt_out) {
+            if (cDc.wave10Active && cDc.jobCostingPct > 0 && !readJobCostingOptOut(job)) {
               const effRev = directJobPatch.revenue !== undefined ? directJobPatch.revenue : Number(job.revenue) || 0;
               siblingContr = Math.round(Math.max(0, effRev - Math.max(0, Number(res.value) || 0)) * cDc.jobCostingPct * 100) / 100;
             }
@@ -1251,7 +1257,7 @@ export async function syncAllExternalSheetLinks({
           directJobPatch[fType] = res.value;
           if (fType === "revenue" && directJobPatch.jc_contractor_costs === undefined && (job.jc_contractor_costs === null || job.jc_contractor_costs === undefined)) {
             const cDc = await getDcCfgForClient_(cl.id);
-            if (cDc.wave10Active && cDc.jobCostingPct > 0 && !job.job_costing_opt_out) {
+            if (cDc.wave10Active && cDc.jobCostingPct > 0 && !readJobCostingOptOut(job)) {
               const siblingPt = directJobPatch.jc_external_costs !== undefined ? directJobPatch.jc_external_costs : Number(job.jc_external_costs) || 0;
               directJobPatch.directCosts = Math.round((Math.round(Math.max(0, (Number(res.value) || 0) - Math.max(0, siblingPt)) * cDc.jobCostingPct * 100) / 100 + siblingPt) * 100) / 100;
             }

@@ -634,4 +634,282 @@ test("Cat268.4: /api/pma/fleet-client-settings enforces 401/403 auth, Admin role
     res400
   );
   assert.equal(res400.statusCode, 400);
+
+  // 6. Admin POST with templateUpdates -> 200 and refreshed matrix.templates
+  const resTpl200 = makeMockRes();
+  await fleetSettingsHandler(
+    {
+      method: "POST",
+      headers: {
+        host: "app.pulsedashboard.co.uk",
+        origin: "https://app.pulsedashboard.co.uk",
+        cookie: adminCookie,
+      },
+      cookies: {},
+      body: {
+        updatesByClient: [],
+        templateUpdates: {
+          selfServe: {
+            "pulse.showCashMenu": "Yes",
+            "automation.frequencies.crm": "4 hrs",
+          },
+        },
+      },
+    },
+    resTpl200
+  );
+  assert.equal(resTpl200.statusCode, 200);
+  assert.equal(resTpl200.body?.success, true);
+  assert.equal(resTpl200.body?.updatedTemplates, 1);
+  assert.equal(resTpl200.body?.totalTemplateFieldChanges, 2);
+  assert.equal(resTpl200.body?.updatedClients, 0);
+  const refreshedSelfServeTpl = resTpl200.body?.matrix?.templates?.find(
+    (t) => t.templateKey === "selfServe"
+  );
+  assert.equal(refreshedSelfServeTpl?.values?.["pulse.showCashMenu"], "Yes");
+  assert.equal(refreshedSelfServeTpl?.values?.["automation.frequencies.crm"], "4 hrs");
+});
+
+test("Cat268.5: getFleetClientSettingsMatrix returns Standard and Self-serve template columns with zero Sheets calls", async () => {
+  clearCaches();
+  const { seed } = seedThreeClients();
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: seed,
+    supabaseOptions: { strictSchema: true },
+  });
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during template matrix read"),
+  });
+
+  const matrix = await getFleetClientSettingsMatrix({ supabase });
+  assert.equal(Array.isArray(matrix.templates), true);
+  assert.equal(matrix.templates.length, 2);
+
+  const [stdTpl, ssTpl] = matrix.templates;
+  assert.equal(stdTpl.clientId, "__template_standard__");
+  assert.equal(stdTpl.clientId.includes(":"), false);
+  assert.equal(stdTpl.templateKey, "standard");
+  assert.equal(stdTpl.clientName, "Standard new client");
+  assert.equal(stdTpl.isTemplate, true);
+  assert.equal(stdTpl.isSelfServe, false);
+  assert.equal(stdTpl.values["pulse.showCashMenu"], "Yes");
+  assert.equal(stdTpl.values["automation.automationEnabled"], "Yes");
+  assert.equal(stdTpl.values["crm.defaultDealType"], "From CRM");
+  assert.equal(stdTpl.values["customisation.kpiModeSummary"], "Global default");
+  assert.equal(stdTpl.values["kpi.grossProfit.greenAbove"], "49.5%");
+  assert.equal(stdTpl.values["accounting.toolInUse"], "");
+  assert.equal(stdTpl.values["main.pulseStartDate"], "");
+
+  assert.equal(ssTpl.clientId, "__template_self_serve__");
+  assert.equal(ssTpl.clientId.includes(":"), false);
+  assert.equal(ssTpl.templateKey, "selfServe");
+  assert.equal(ssTpl.clientName, "Self-serve new client");
+  assert.equal(ssTpl.isTemplate, true);
+  assert.equal(ssTpl.isSelfServe, true);
+  assert.equal(ssTpl.values["pulse.showCashMenu"], "No");
+  assert.equal(ssTpl.values["automation.automationEnabled"], "No");
+  assert.equal(ssTpl.values["crm.defaultDealType"], "All project");
+  assert.equal(ssTpl.values["accounting.toolInUse"], "");
+
+  assert.equal(rawSheets.__calls.length, 0);
+});
+
+test("Cat268.6: template-only updates persist exact types without mutating existing clients", async () => {
+  clearCaches();
+  const { seed, c1Id, c2Id } = seedThreeClients();
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: seed,
+    supabaseOptions: { strictSchema: true },
+  });
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during template-only update"),
+  });
+
+  const beforeAlphaTki = structuredClone(
+    supabase.__getRows("tenant_key_info").find((r) => r.client_id === c1Id)
+  );
+  const beforeBetaSched = structuredClone(
+    supabase.__getRows("sync_schedules").find((r) => r.client_id === c2Id)
+  );
+  const beforeAlphaNb = structuredClone(
+    supabase.__getRows("pulse_nb_to_find").find((r) => r.client_id === c1Id)
+  );
+
+  const res = await applyFleetClientSettingsUpdates({
+    supabase,
+    updatedBy: "admin@example.com",
+    updatesByClient: [],
+    templateUpdates: {
+      standard: {
+        "main.fyCount": "5",
+        "main.vatRate": "15%",
+        "jobs.jobCostingPct": "25%",
+        "accounting.rechargedExpensesDeliveryPct": "0%",
+        "automation.automationEnabled": "No",
+        "nbToFind.perFyListsEnabled": "No",
+        "nbToFind.directCostsPct": "12%",
+        "crm.defaultDealType": "All retainer",
+      },
+    },
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.updatedClients, 0);
+  assert.equal(res.totalFieldChanges, 0);
+  assert.equal(res.updatedTemplates, 1);
+  assert.equal(res.totalTemplateFieldChanges, 8);
+  assert.equal(res.failedClients.length, 0);
+
+  const cfgRow = supabase
+    .__getRows("system_config")
+    .find((r) => r.key === "pulse_global_settings");
+  const stdCfg = cfgRow?.value?.newClientDefaults?.standard;
+  assert.ok(stdCfg);
+  assert.equal(stdCfg.main.fyCount, 5);
+  assert.equal(stdCfg.main.vatRate, 0.15);
+  assert.equal(stdCfg.main.jobCostingPct, 0.25);
+  assert.equal(stdCfg.main.useDirectContractorCosts, "Yes");
+  assert.equal(stdCfg.main.rechargedExpensesDeliveryPct, 0);
+  assert.equal(stdCfg.automation.automationEnabled, false);
+  assert.equal(stdCfg.automation.crmDefaultDealType, "All retainer");
+  assert.equal(stdCfg.nbToFind.perFyListsEnabled, false);
+  assert.equal(stdCfg.nbToFind.directCostsPct, "12%");
+  // Untouched fields preserved
+  assert.equal(stdCfg.automation.crm.monthsForOthers, "6");
+
+  // Existing clients must remain untouched
+  assert.deepEqual(
+    supabase.__getRows("tenant_key_info").find((r) => r.client_id === c1Id),
+    beforeAlphaTki
+  );
+  assert.deepEqual(
+    supabase.__getRows("sync_schedules").find((r) => r.client_id === c2Id),
+    beforeBetaSched
+  );
+  assert.deepEqual(
+    supabase.__getRows("pulse_nb_to_find").find((r) => r.client_id === c1Id),
+    beforeAlphaNb
+  );
+  assert.equal(rawSheets.__calls.length, 0);
+});
+
+test("Cat268.7: combined templateUpdates + updatesByClient succeeds and template guards reject invalid payloads", async () => {
+  clearCaches();
+  const { seed, c1Id } = seedThreeClients();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: seed,
+    supabaseOptions: { strictSchema: true },
+  });
+
+  // Unknown template key
+  await assert.rejects(
+    () =>
+      applyFleetClientSettingsUpdates({
+        supabase,
+        templateUpdates: { enterprise: { "main.vatRate": "10%" } },
+      }),
+    (err) => err.statusCode === 400
+  );
+
+  // Prototype key
+  await assert.rejects(
+    () =>
+      applyFleetClientSettingsUpdates({
+        supabase,
+        templateUpdates: JSON.parse('{"__proto__":{"main.vatRate":"10%"}}'),
+      }),
+    (err) => err.statusCode === 400
+  );
+
+  // Non-template settings rejected
+  for (const forbidden of [
+    "accounting.toolInUse",
+    "kpi.grossProfit.greenAbove",
+    "main.pulseStartDate",
+  ]) {
+    await assert.rejects(
+      () =>
+        applyFleetClientSettingsUpdates({
+          supabase,
+          templateUpdates: { standard: { [forbidden]: "x" } },
+        }),
+      (err) => err.statusCode === 400
+    );
+  }
+
+  // Cross-field invariants on templates
+  await assert.rejects(
+    () =>
+      applyFleetClientSettingsUpdates({
+        supabase,
+        templateUpdates: {
+          standard: {
+            "customisation.revenueFocus": "Income",
+            "customisation.useDirectPassthroughCosts": "No",
+          },
+        },
+      }),
+    (err) => err.statusCode === 400
+  );
+  await assert.rejects(
+    () =>
+      applyFleetClientSettingsUpdates({
+        supabase,
+        templateUpdates: {
+          standard: {
+            "jobs.jobCostingPct": "10%",
+            "customisation.useDirectContractorCosts": "No",
+          },
+        },
+      }),
+    (err) => err.statusCode === 400
+  );
+
+  // Combined template + client update
+  const combined = await applyFleetClientSettingsUpdates({
+    supabase,
+    updatedBy: "admin@example.com",
+    templateUpdates: {
+      selfServe: { "pulse.showTaxes": "Yes" },
+    },
+    updatesByClient: [
+      {
+        clientId: c1Id,
+        clientName: "Alpha Studio",
+        changes: { "pulse.showTaxes": "Yes" },
+      },
+    ],
+  });
+  assert.equal(combined.success, true);
+  assert.equal(combined.updatedTemplates, 1);
+  assert.equal(combined.updatedClients, 1);
+  assert.equal(
+    combined.matrix.templates.find((t) => t.templateKey === "selfServe")?.values?.["pulse.showTaxes"],
+    "Yes"
+  );
+  assert.equal(
+    combined.matrix.clients.find((c) => c.clientId === c1Id)?.values?.["pulse.showTaxes"],
+    "Yes"
+  );
+});
+
+test("Cat268.8: FleetClientSettingsMatrixView renders no spreadsheet cell references", () => {
+  const baseDir = path.dirname(fileURLToPath(import.meta.url));
+  const viewSrc = fs.readFileSync(
+    path.resolve(baseDir, "../../components/FleetClientSettingsMatrixView.jsx"),
+    "utf8"
+  );
+  const tableSrc = fs.readFileSync(
+    path.resolve(baseDir, "../../components/globalSettings/FleetMatrixTableSection.jsx"),
+    "utf8"
+  );
+  assert.equal(viewSrc.includes("field.cellRef"), false, "field.cellRef must not be referenced in matrix view");
+  assert.equal(tableSrc.includes("field.cellRef"), false, "field.cellRef must not be referenced in matrix table section");
+  assert.equal(/cell ref/i.test(viewSrc), false, "Placeholder/copy must not mention cell ref");
+  assert.equal(/cell ref/i.test(tableSrc), false, "Table section must not mention cell ref");
+  assert.ok(viewSrc.includes("visibleTemplates"));
+  assert.ok(viewSrc.includes("templateUpdates"));
+  assert.ok(tableSrc.includes("visibleTemplates"));
 });

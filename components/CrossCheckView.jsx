@@ -7,6 +7,7 @@ import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { formatAccountingToolDisplay, formatJobEndDateDisplay } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 
 const REASON_TAGS = [
   "FX / rounding",
@@ -1841,7 +1842,7 @@ export default function CrossCheckView({
                         style={{ borderBottom: "1px solid #f1f5f9", cursor: "pointer" }}
                       >
                         <td style={{ padding: "8px 10px", fontWeight: 600 }}>
-                          {ji.customerName} — {ji.jobName} {ji.projectCode ? `[${ji.projectCode}]` : ""}
+                          {formatClientNameDisplay(ji.customerName)} — {ji.jobName} {ji.projectCode ? `[${ji.projectCode}]` : ""}
                         </td>
                         <td style={{ padding: "8px 10px", color: "#64748b" }}>{formatJobEndDateDisplay(ji.endDate)}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right" }}>{fmtMoney(ji.lifetimeRecognised, currency)}</td>
@@ -2026,7 +2027,7 @@ export default function CrossCheckView({
               <div>
                 <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
                   {activeDrill.kind === "job_lifetime"
-                    ? `${activeDrill.jobIssue.customerName} — ${activeDrill.jobIssue.jobName}`
+                    ? `${formatClientNameDisplay(activeDrill.jobIssue.customerName)} — ${activeDrill.jobIssue.jobName}`
                     : `${activeDrill.rowDef.label} (${activeDrill.monthObj.label})`}
                 </h2>
                 <div style={{ marginTop: "6px" }}>
@@ -2262,7 +2263,7 @@ export default function CrossCheckView({
                       <tbody>
                         {activeDrill.drilldown.revPhasingJobs.slice(0, 25).map((j) => (
                           <tr key={j.jobId} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                            <td style={{ padding: "6px" }}>{j.customerName} — {j.jobName}</td>
+                            <td style={{ padding: "6px" }}>{formatClientNameDisplay(j.customerName)} — {j.jobName}</td>
                             <td style={{ padding: "6px", textAlign: "right" }}>{fmtMoney(j.recognisedRevenue, currency)}</td>
                             <td style={{ padding: "6px", textAlign: "right" }}>{fmtMoney(j.invoicedRevenue, currency)}</td>
                             <td style={{ padding: "6px", textAlign: "right", fontWeight: 600 }}>{fmtMoney(j.phasingShift, currency)}</td>
@@ -2423,7 +2424,7 @@ export default function CrossCheckView({
                                     </div>
                                   </td>
                                   <td style={{ padding: "5px 6px", color: "#64748b" }}>{pi.sendDate}</td>
-                                  <td style={{ padding: "5px 6px" }}>{pi.customerName}{pi.jobName ? ` — ${pi.jobName}` : ""}</td>
+                                  <td style={{ padding: "5px 6px" }}>{formatClientNameDisplay(pi.customerName)}{pi.jobName ? ` — ${pi.jobName}` : ""}</td>
                                   <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
                                     {fmtMoney(pi.amount, currency)}
                                   </td>

@@ -927,6 +927,26 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
               if (record[uk] === undefined) record[uk] = null;
             }
           }
+          if (tblLower === "pulse_matching_affinities") {
+            const tup = `${record.client_id}||${record.affinity_kind}||${record.source_key}||${record.context_key ?? ""}||${record.target_kind}||${record.target_key}`;
+            const dup = rows.some((r) => `${r.client_id}||${r.affinity_kind}||${r.source_key}||${r.context_key ?? ""}||${r.target_kind}||${r.target_key}` === tup);
+            if (dup) {
+              return { data: null, error: { message: 'duplicate key value violates unique constraint "uq_pulse_matching_affinities_tuple"', code: "23505" }, count: null, status: 409 };
+            }
+            const fkChecks = [
+              ["target_job_id", "pulse_jobs"],
+              ["target_retainer_series_id", "pulse_retainer_series"],
+              ["target_outgoing_item_id", "pulse_outgoing_items"],
+            ];
+            for (const [fkCol, fkTbl] of fkChecks) {
+              if (record[fkCol]) {
+                const refRows = ensureTable(fkTbl);
+                if (!refRows.some((rr) => rr.id === record[fkCol])) {
+                  return { data: null, error: { message: `insert or update on table "pulse_matching_affinities" violates foreign key constraint on "${fkCol}"`, code: "23503" }, count: null, status: 409 };
+                }
+              }
+            }
+          }
           if (record.id === undefined) record.id = crypto.randomUUID();
           if (record.created_at === undefined) record.created_at = new Date().toISOString();
           rows.push(record);

@@ -4,6 +4,7 @@ import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/sear
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import {
   NO_LEAD_SOURCE_LABEL,
   NO_PRODUCT_LINE_LABEL,
@@ -909,7 +910,7 @@ export function PipelineTrendsWeekPopover({
         const it = m.item || {};
         rows.push([
           m.statusLabel,
-          it.customerName || "",
+          formatClientNameDisplay(it.customerName),
           it.jobName || "",
           it.jobType || "",
           ...(hasProductLines ? [it.productLineLabel || NO_PRODUCT_LINE_LABEL] : []),
@@ -940,7 +941,7 @@ export function PipelineTrendsWeekPopover({
     const rows = [headers];
     for (const it of filteredItems) {
       rows.push([
-        it.customerName || "",
+        formatClientNameDisplay(it.customerName),
         it.jobName || "",
         it.jobType || "",
         ...(hasProductLines ? [it.productLineLabel || NO_PRODUCT_LINE_LABEL] : []),
@@ -1233,7 +1234,7 @@ export function PipelineTrendsWeekPopover({
                               {m.statusLabel}
                             </span>
                           </td>
-                          <td style={{ padding: "7px 10px", fontWeight: 600, color: "#0f172a" }}>{it.customerName || "—"}</td>
+                          <td style={{ padding: "7px 10px", fontWeight: 600, color: "#0f172a" }}>{formatClientNameDisplay(it.customerName)}</td>
                           <td style={{ padding: "7px 10px", color: "#334155" }}>{it.jobName || "—"}</td>
                           {hasProductLines && <td style={{ padding: "7px 10px", color: "#475569" }}>{it.productLineLabel || NO_PRODUCT_LINE_LABEL}</td>}
                           <td style={{ padding: "7px 10px", color: "#475569" }}>{it.leadSourceLabel || NO_LEAD_SOURCE_LABEL}</td>
@@ -1280,7 +1281,7 @@ export function PipelineTrendsWeekPopover({
               <tbody>
                 {filteredItems.map((it, itemIdx) => (
                   <tr key={it.id || `${it.dealFingerprint}-${itemIdx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                    <td style={{ padding: "7px 12px", fontWeight: 600, color: "#0f172a" }}>{it.customerName || "—"}</td>
+                    <td style={{ padding: "7px 12px", fontWeight: 600, color: "#0f172a" }}>{formatClientNameDisplay(it.customerName)}</td>
                     <td style={{ padding: "7px 10px", color: "#334155" }}>{it.jobName || "—"}</td>
                     <td style={{ padding: "7px 10px", color: "#475569", whiteSpace: "nowrap" }}>
                       {it.jobType}

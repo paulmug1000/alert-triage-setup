@@ -3,6 +3,7 @@ import Spinner from "../Spinner";
 import { findTopOptionAJobMatch } from "./OptionAJobAssignModal";
 import { findTopMonthlyContractorMatch } from "../../utils/invoiceJobMatchScoring";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 export default function UnassignedInboxTray({
   domain = "invoices",
@@ -383,7 +384,7 @@ export default function UnassignedInboxTray({
                         </div>
                         <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {domain === "invoices"
-                            ? `${item.client || ""}${item.displayDescription ? ` — ${item.displayDescription}` : ""}`
+                            ? `${formatClientNameDisplay(item.client)}${item.displayDescription ? ` — ${item.displayDescription}` : ""}`
                             : `${item.displayDescription || ""}${item.reference ? ` (${item.reference})` : ""}`}
                         </div>
                         {domain === "invoices" && isCredit && Array.isArray(item.allocatedInvoiceNumbers) && item.allocatedInvoiceNumbers.length > 0 && (
@@ -419,7 +420,7 @@ export default function UnassignedInboxTray({
                             fontWeight: 700,
                             cursor: "pointer",
                           }}
-                          title={`Confirm match: ${topJobMatch.job.client} — ${topJobMatch.job.jobName}`}
+                          title={`Confirm match: ${formatClientNameDisplay(topJobMatch.job.client)} — ${topJobMatch.job.jobName}`}
                         >
                           Confirm: {topJobMatch.job.jobName}
                         </button>

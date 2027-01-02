@@ -2492,18 +2492,19 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
       let triggerKind = "";
       let earliestOverdueMilestoneDate = null;
       const displayEndDate = endDateFinite ? fmtDate(endDate) : "No end date";
-      if (endDateFinite && (today.getTime() - endDate.getTime()) > postMonthEndMs) {
+      if (endDateFinite && Math.round((today.getTime() - endDate.getTime()) / 86400000) > graceDays) {
         triggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) { r += jobRows.length; continue; }
         let latestAnchor = startDate;
         for (let jr = 0; jr < jobRows.length; jr++) {
           for (const s of invSlotDefs) {
+            if (/^PLACE-INV/i.test(String(jobRows[jr].row[s.ref] || "").trim())) continue;
             const sd = parseConfirmedDate_(jobRows[jr].row[s.send]);
             if (sd && sd > latestAnchor) latestAnchor = sd;
           }
         }
-        if (totalRealInvoiced > 0.005 && (today.getTime() - latestAnchor.getTime()) > SIXTY_DAYS_MS) {
+        if (totalRealInvoiced > 0.005 && Math.round((today.getTime() - latestAnchor.getTime()) / 86400000) > 60) {
           triggerKind = "open_ended";
         } else {
           r += jobRows.length; continue;
@@ -2522,7 +2523,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
             if (!isExplicitDraft && !isExplicitManual) continue;
             const sd = parseConfirmedDate_(jRow[s.send]);
             const amt = parseMoney_(jRow[s.amt]);
-            if (sd && (today.getTime() - sd.getTime()) > postMonthEndMs && amt > 0.005) {
+            if (sd && Math.round((today.getTime() - sd.getTime()) / 86400000) > graceDays && amt > 0.005) {
               overdueMilestoneAmt = r2(overdueMilestoneAmt + amt);
               if (!earliestOverdueMilestoneDate || sd < earliestOverdueMilestoneDate) {
                 earliestOverdueMilestoneDate = sd;
@@ -3337,9 +3338,9 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const fmtDate = (d) => `${d.getDate()}-${months[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
     const expSlots = [
-      { desc: 75, amt: 76, rec: 77, st: 79, ref: 81 },
-      { desc: 82, amt: 83, rec: 84, st: 86, ref: 88 },
-      { desc: 89, amt: 90, rec: 91, st: 93, ref: 95 },
+      { desc: 75, amt: 76, rec: 78, st: 80, ref: 81 },
+      { desc: 82, amt: 83, rec: 85, st: 87, ref: 88 },
+      { desc: 89, amt: 90, rec: 92, st: 94, ref: 95 },
     ];
 
     let r = 1;
@@ -3347,7 +3348,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
       const row = data[r];
       const revenue = row[32], directCosts = row[33], jobType = String(row[35] || "").toLowerCase(), startVal = row[37], endVal = row[38];
 
-      if (!revenue || !startVal) { r++; continue; }
+      if (!startVal) { r++; continue; }
 
       const directCostsAmt = parseFloat(String(directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
       if (directCostsAmt <= 0) { r += collectJobRows_(data, r).length; continue; }
@@ -3475,20 +3476,21 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
       let earliestOverdueMilestoneDate = null;
       const displayEndDate = endDateFinite ? fmtDate(endDate) : "No end date";
       if (isVarRet) {
-        if (!endDateFinite || (today.getTime() - endDate.getTime()) <= postEndGraceMs) { r += jobRows.length; continue; }
+        if (!endDateFinite || Math.round((today.getTime() - endDate.getTime()) / 86400000) <= graceDays) { r += jobRows.length; continue; }
         expTriggerKind = "var_retainer";
-      } else if (endDateFinite && (today.getTime() - endDate.getTime()) > postEndGraceMs) {
+      } else if (endDateFinite && Math.round((today.getTime() - endDate.getTime()) / 86400000) > graceDays) {
         expTriggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) { r += jobRows.length; continue; }
         let latestAnchor = startDate;
         for (let jr = 0; jr < jobRows.length; jr++) {
           for (let s = 0; s < expSlots.length; s++) {
+            if (/^PLACE-EXP/i.test(String(jobRows[jr].row[expSlots[s].ref] || "").trim())) continue;
             const rd = parseConfirmedDate_(jobRows[jr].row[expSlots[s].rec]);
             if (rd && rd > latestAnchor) latestAnchor = rd;
           }
         }
-        if ((today.getTime() - latestAnchor.getTime()) > SIXTY_DAYS_MS) {
+        if (Math.round((today.getTime() - latestAnchor.getTime()) / 86400000) > 60) {
           expTriggerKind = "open_ended";
         } else {
           r += jobRows.length; continue;
@@ -3509,7 +3511,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
             if (!idStr && !descStr && !stStr) continue;
             if (!isPlaceholderExpense(idStr, descStr, stStr) && !isDraftExpense(idStr, stStr)) continue;
             const rd = parseConfirmedDate_(jRow[expSlots[s].rec]);
-            if (rd && (today.getTime() - rd.getTime()) > postEndGraceMs) {
+            if (rd && Math.round((today.getTime() - rd.getTime()) / 86400000) > graceDays) {
               overdueMilestoneAmt += amtNum;
               if (!earliestOverdueMilestoneDate || rd < earliestOverdueMilestoneDate) {
                 earliestOverdueMilestoneDate = rd;

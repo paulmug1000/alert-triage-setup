@@ -430,6 +430,12 @@ test("Cat89.8: Manual slot/outgoings feedback pins on rememberMapping and UI pop
   const sb = makeStrictSb({
     clients: [{ id: CLIENT_ID, client_name: "Acme", normalized_key: "acme", status: "active", metadata: {} }],
     tenant_key_info: [{ client_id: CLIENT_ID, client_name: "Acme", normalized_key: "acme", automation_config: { smartMatchingEnabled: true } }],
+    pulse_jobs: [{ id: JOB_A_ID, client_id: CLIENT_ID, tab_type: "confirmed", customer_name: "Yondr", job_name: "Editorial", job_type: "Project", uneven_split: "" }],
+    pulse_outgoing_items: [{ id: CONTRACTOR_ID, client_id: CLIENT_ID, section: "contractor", name: "Hayley Goodrich" }],
+    accounting_direct_costs: [
+      { id: "99999999-9999-4999-8999-999999999901", client_id: CLIENT_ID, external_id: "EXP-900", supplier_name: "Time For Copywriters", description: "Time For Copywriters", reference: "EXP-900" },
+      { id: "99999999-9999-4999-8999-999999999902", client_id: CLIENT_ID, external_id: "BILL-900", supplier_name: "Hayley Goodlich", description: "Nov work", reference: "BILL-900" },
+    ],
     pulse_matching_affinities: [],
   });
   const fs = await import("node:fs");
@@ -491,7 +497,8 @@ test("Cat89.8: Manual slot/outgoings feedback pins on rememberMapping and UI pop
       contractorName: "Hayley Goodrich",
       outgoingItemUuid: CONTRACTOR_ID,
       rememberMapping: true,
-      blocks: [{ appId: "BILL-900", description: "Hayley Goodlich" }],
+      blocks: [{ appId: "BILL-900", description: "Nov work" }],
+      addedBlocks: [{ appId: "BILL-900", description: "Nov work" }],
     },
     userEmail: "user@test.com",
   });

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../../Spinner";
 import { toast } from "../../../utils/toastManager";
 import { sanitizeSpreadsheetTerms, stripCurrency } from "../../../utils/helpers";
+import { formatClientNameDisplay } from "../../../utils/noClientNameHelpers";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -282,7 +283,7 @@ export default function BillLineSplitterPanel({
                           <option value="">Select job...</option>
                           {confirmedJobs.map((j) => (
                             <option key={j.jobUuid || j.id} value={j.jobUuid || j.id}>
-                              {j.client} — {j.jobName}
+                              {formatClientNameDisplay(j.client)} — {j.jobName}
                             </option>
                           ))}
                         </select>

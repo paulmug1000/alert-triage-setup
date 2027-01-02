@@ -34,16 +34,22 @@ import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcE
 import { readJobCostingOptOut } from "./directCostsV2SchemaStatus.js";
 
 /** Resolves deductible pass-through direct costs for a retainer commission period/agreement. */
-export function resolveRetainerCommissionPassthroughCosts({ period = null, job = null, fallbackJob = null, allDirectCosts = 0, tenantKeyInfo = null } = {}) {
+export function resolveRetainerCommissionPassthroughCosts({ period = null, retainerSeries = null, job = null, fallbackJob = null, allDirectCosts = 0, tenantKeyInfo = null } = {}) {
   const dcCfg = resolveDirectCostsSettings(tenantKeyInfo);
   const srcJob = job || fallbackJob || null;
   const hasVal = (v) => v !== null && v !== undefined && String(v).trim() !== "";
   if (dcCfg.wave10Active) {
     if (!dcCfg.useDirectPassthroughCosts) return 0;
     if (!dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) return round2(Math.max(0, toNum(allDirectCosts, 0)));
-    if (hasVal(period?.passthrough_costs)) return round2(Math.max(0, toNum(period.passthrough_costs, 0)));
-    if (hasVal(srcJob?.jc_external_costs)) return round2(Math.max(0, toNum(srcJob.jc_external_costs, 0)));
-    return 0;
+    let ptVal = null;
+    if (hasVal(period?.passthrough_costs)) ptVal = round2(Math.max(0, toNum(period.passthrough_costs, 0)));
+    else if (hasVal(retainerSeries?.base_passthrough_costs)) ptVal = round2(Math.max(0, toNum(retainerSeries.base_passthrough_costs, 0)));
+    else if (hasVal(srcJob?.jc_external_costs)) ptVal = round2(Math.max(0, toNum(srcJob.jc_external_costs, 0)));
+    if (ptVal === null) return 0;
+    if (allDirectCosts >= 0 && hasVal(period?.direct_costs)) {
+      return Math.min(round2(Math.max(0, toNum(allDirectCosts, 0))), ptVal);
+    }
+    return ptVal;
   }
   const isLegacyJc = Boolean(srcJob?.is_job_costing || String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting");
   return isLegacyJc ? round2(Math.max(0, toNum(srcJob?.jc_external_costs, 0))) : round2(Math.max(0, toNum(allDirectCosts, 0)));
@@ -792,7 +798,9 @@ export function computeJobFeeAndMarginForCommission(job, invoices = [], tenantKe
   }
 
   directCosts = round2(Math.max(0, directCosts));
-  const deductibleCosts = (isJc || hasDualCols) ? externalCosts : directCosts;
+  const deductibleCosts = isV10
+    ? (!dcCfg?.useDirectPassthroughCosts ? 0 : (!dcCfg.useDirectContractorCosts ? directCosts : externalCosts))
+    : ((isJc || hasDualCols) ? externalCosts : directCosts);
   const grossMargin = round2(feeRevenue - deductibleCosts);
   const allDirectMargin = round2(feeRevenue - directCosts);
   return { feeRevenue, directCosts, externalCosts, deductibleCosts, grossMargin, allDirectMargin, isJobCosting: isJc || hasDualCols };
@@ -1454,7 +1462,7 @@ export function generateCommissionInstalments({
         const rawPeriodDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
         const fallbackBaseDc = round2(Math.max(0, toNum(retainerSeries?.base_direct_costs ?? pJob?.direct_costs, 0)));
         const pAllDirectDc = hasPeriodDcOv ? rawPeriodDc : fallbackBaseDc;
-        const pPtDc = resolveRetainerCommissionPassthroughCosts({ period: p, job: pJob, fallbackJob: job, allDirectCosts: pAllDirectDc, tenantKeyInfo });
+        const pPtDc = resolveRetainerCommissionPassthroughCosts({ period: p, retainerSeries, job: pJob, fallbackJob: job, allDirectCosts: pAllDirectDc, tenantKeyInfo });
         const pAmt = computeCommissionAgreementTotal({
           agreement,
           feeRevenue: pFee,
@@ -1640,7 +1648,7 @@ export function generateCommissionInstalments({
           const p0Rev = p0 ? toNum(p0.revenue, 0) : 0;
           const feeRev = round2(Math.max(0, p0Rev > 0 ? p0Rev : toNum(retainerSeries.base_revenue, 0)));
           const allDc = round2(Math.max(0, p0 && (Boolean(p0.metadata?.directCostOverridden) || String(p0.period_status || "") === "closed_pin" || toNum(p0.direct_costs, 0) > 0) ? toNum(p0.direct_costs, 0) : toNum(retainerSeries.base_direct_costs, 0)));
-          const ptDc = resolveRetainerCommissionPassthroughCosts({ period: p0, job, fallbackJob: Array.isArray(seriesJobs) ? seriesJobs[0] : null, allDirectCosts: allDc, tenantKeyInfo });
+          const ptDc = resolveRetainerCommissionPassthroughCosts({ period: p0, retainerSeries, job, fallbackJob: Array.isArray(seriesJobs) ? seriesJobs[0] : null, allDirectCosts: allDc, tenantKeyInfo });
           return { feeRevenue: feeRev, grossMargin: round2(feeRev - ptDc), allDirectMargin: round2(feeRev - allDc) };
         })()
       : computeJobFeeAndMarginForCommission(job, invoices, tenantKeyInfo);

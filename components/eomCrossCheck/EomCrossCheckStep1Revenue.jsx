@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/searchHelpers";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import {
@@ -553,7 +554,7 @@ export default function EomCrossCheckStep1Revenue({
                     <QuickLinkChip
                       key={`${pi.invoiceRef}-${idx}`}
                       tone="amber"
-                      label={`${pi.invoiceRef} · ${pi.customerName} (${fmtCrossCheckMoney(pi.amount, currencySymbol)})`}
+                      label={`${pi.invoiceRef} · ${formatClientNameDisplay(pi.customerName)} (${fmtCrossCheckMoney(pi.amount, currencySymbol)})`}
                       onClick={() =>
                         pi.job?.jobUuid
                           ? onOpenJob?.({ ...pi.job, clientName: selectedClient, endClientName: pi.job.customerName })
@@ -812,7 +813,7 @@ export default function EomCrossCheckStep1Revenue({
                   <tr key={ji.jobUuid || ji.jobId} style={{ borderBottom: "1px solid #f1f5f9" }}>
                     <td style={{ padding: "6px 8px" }}>
                       <QuickLinkChip
-                        label={`${ji.customerName} — ${ji.jobName}`}
+                        label={`${formatClientNameDisplay(ji.customerName)} — ${ji.jobName}`}
                         tone="slate"
                         onClick={() =>
                           onOpenJob?.({

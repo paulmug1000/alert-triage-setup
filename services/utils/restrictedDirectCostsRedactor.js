@@ -127,6 +127,7 @@ export async function redactPortalDirectCostsForUser(payload, sessionUser, { sup
   const next = {
     ...payload,
     ignoredItems: [],
+    learnedMatchingBundle: { enabled: false, rows: [] },
   };
   if (Array.isArray(payload.monthlyContractors)) {
     next.monthlyContractors = filterArr(payload.monthlyContractors);

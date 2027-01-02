@@ -386,6 +386,7 @@ export function stepWave10BillJobBudgetPatch_({
   workingContr,
   workingPt,
   isWave10 = false,
+  dcCfg = null,
 }) {
   const priorTot = subtractPrior ? (Number(priorBucket?.total) || 0) : 0;
   const priorC = subtractPrior ? (Number(priorBucket?.contractor) || 0) : 0;
@@ -410,13 +411,28 @@ export function stepWave10BillJobBudgetPatch_({
   const nextPt = isPt
     ? ROUND2((toFiniteOrNull_(workingPt) ?? 0) - priorP + deltaNet)
     : (prevPtNull && priorP === 0 ? null : ROUND2((toFiniteOrNull_(workingPt) ?? 0) - priorP));
-  const nextDc = ROUND2((nextContr ?? 0) + (nextPt ?? 0));
-  const clearFormulaKeys = isPt ? ["jc_external_costs", "direct_costs"] : ["jc_contractor_costs", "direct_costs"];
+  const useAutoContr = Boolean(
+    isWave10 &&
+    nextContr === null &&
+    dcCfg?.useDirectContractorCosts &&
+    Number(dcCfg.jobCostingPct) > 0 &&
+    !readJobCostingOptOut(job)
+  );
+  const autoContr = useAutoContr
+    ? ROUND2(Math.max(0, (Number(job?.revenue) || 0) - Math.max(0, nextPt ?? 0)) * Number(dcCfg.jobCostingPct))
+    : 0;
+  const nextDc = ROUND2((useAutoContr ? autoContr : (nextContr ?? 0)) + (nextPt ?? 0));
+  const clearFormulaKeySet = new Set();
+  if (isPt) clearFormulaKeySet.add("jc_external_costs");
+  else clearFormulaKeySet.add("jc_contractor_costs");
+  if (subtractPrior && priorC !== 0) clearFormulaKeySet.add("jc_contractor_costs");
+  if (subtractPrior && priorP !== 0) clearFormulaKeySet.add("jc_external_costs");
+  if (!useAutoContr) clearFormulaKeySet.add("direct_costs");
   return {
     nextDc,
     nextContr,
     nextPt,
-    clearFormulaKeys,
+    clearFormulaKeys: [...clearFormulaKeySet],
     patch: { id: job.id, direct_costs: nextDc, jc_contractor_costs: nextContr, jc_external_costs: nextPt },
   };
 }
@@ -448,6 +464,7 @@ export function applyClearedBillBudgetFormulas(job, prevPatch = {}, step = {}) {
     if (nextSf._exact) delete nextSf._exact[fk];
     if (fk === "jc_contractor_costs") {
       delete nextCf["0:10"];
+      delete nextCf["fg:0:10"];
       if (nextRs) {
         if (step.nextContr === null || step.nextContr === undefined) delete nextRs["10"];
         else nextRs["10"] = step.nextContr;
@@ -455,6 +472,7 @@ export function applyClearedBillBudgetFormulas(job, prevPatch = {}, step = {}) {
     }
     if (fk === "jc_external_costs") {
       delete nextCf["0:16"];
+      delete nextCf["fg:0:16"];
       if (nextRs) {
         if (step.nextPt === null || step.nextPt === undefined) delete nextRs["16"];
         else nextRs["16"] = step.nextPt;
@@ -462,8 +480,12 @@ export function applyClearedBillBudgetFormulas(job, prevPatch = {}, step = {}) {
     }
     if (fk === "direct_costs") {
       delete nextCf["0:33"];
+      delete nextCf["fg:0:33"];
       if (nextRs) nextRs["33"] = step.nextDc;
     }
+  }
+  if (nextRs && step.nextDc !== undefined) {
+    nextRs["33"] = step.nextDc;
   }
   return {
     ...prevPatch,
@@ -523,4 +545,45 @@ export function mergePreservedExpenseCategoryMeta_(expPayload, parsedExp, expSou
     tenantKeyInfo,
     { jobExpensesReady }
   );
+}
+
+/**
+ * Fires best-effort learning feedback hooks after a supplier bill allocation commit.
+ */
+export async function fireBillAllocationLearningFeedback_({
+  supabase,
+  clientId,
+  clientName,
+  tenantKeyInfo,
+  acctRow,
+  createdRecords = [],
+  targetJobsById,
+  targetOutgoingsById,
+  userEmail = "",
+}) {
+  if (!Array.isArray(createdRecords) || createdRecords.length === 0) return;
+  const hooks = await import("./matchingLearningFeedbackHooks.js").catch(() => null);
+  if (!hooks) return;
+  const bill = {
+    external_id: acctRow?.external_id || "",
+    supplierName: acctRow?.supplier_name || "",
+    description: acctRow?.description || "",
+  };
+  const seenJobs = new Set();
+  const seenOutgs = new Set();
+  for (const cr of createdRecords) {
+    if (cr.targetDomain === "job_expense" && cr.jobUuid && !seenJobs.has(cr.jobUuid)) {
+      seenJobs.add(cr.jobUuid);
+      const targetJob = targetJobsById?.get(cr.jobUuid) || null;
+      if (targetJob && typeof hooks.recordExpenseJobPlacementFeedback === "function") {
+        await hooks.recordExpenseJobPlacementFeedback({ supabase, clientId, clientName, tenantKeyInfo, bill, targetJob, pinExplicit: false, userEmail }).catch(() => {});
+      }
+    } else if (cr.targetDomain === "contractor_entry" && cr.outgoingItemId && !seenOutgs.has(cr.outgoingItemId)) {
+      seenOutgs.add(cr.outgoingItemId);
+      const outgRow = targetOutgoingsById?.get(cr.outgoingItemId) || null;
+      if (outgRow && typeof hooks.recordOutgoingsContractorBillFeedback === "function") {
+        await hooks.recordOutgoingsContractorBillFeedback({ supabase, clientId, clientName, tenantKeyInfo, bill, contractorName: outgRow.name || "", outgoingItemId: outgRow.id, pinExplicit: false, userEmail }).catch(() => {});
+      }
+    }
+  }
 }

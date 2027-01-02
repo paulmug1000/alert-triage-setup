@@ -4,51 +4,35 @@ import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import FleetSettingsReviewModal from "./globalSettings/FleetSettingsReviewModal";
 import FleetMatrixUnsavedModal from "./globalSettings/FleetMatrixUnsavedModal";
+import FleetMatrixTableSection from "./globalSettings/FleetMatrixTableSection";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
 import {
   FLEET_SETTINGS_BY_ID,
   FLEET_SETTINGS_CATALOG,
   FLEET_SETTING_SECTIONS,
+  buildFleetTemplateMatrixEntries,
   formatFleetSettingDisplayLabel,
-  normalizeFleetSettingValue,
+  isFleetTemplateEditableField,
+  normalizeFleetSettingValueForColumn,
   resolveFleetDefaultDisplayValue,
 } from "../utils/fleetClientSettingsCatalog";
 import {
   applyIncomeModeCoercionsToDraft,
+  applyJobCostingPctCoercionToDraft,
   computeFleetMatrixValidationConflicts,
-  getIncomeModeStageWarning,
+  getDirectCostsStageWarning,
 } from "../utils/fleetMatrixStagingHelpers";
 
 const CLIENT_FILTER_PILLS = [
   { id: "all", label: "All clients" },
+  { id: "templates", label: "Templates" },
   { id: "live", label: "Live" },
   { id: "setup", label: "In setup" },
   { id: "standard", label: "Standard" },
   { id: "selfServe", label: "Self-serve" },
   { id: "sandbox", label: "Sandbox" },
 ];
-
-const BULK_SCOPE_OPTIONS = [
-  { value: "visible", label: "All visible clients" },
-  { value: "standard", label: "Standard visible" },
-  { value: "selfServe", label: "Self-serve visible" },
-];
-
-const SETTING_COL_WIDTH = 270;
-const BULK_COL_WIDTH = 235;
-const CLIENT_COL_WIDTH = 178;
-
-const compactInputStyle = {
-  width: "100%",
-  padding: "4px 7px",
-  borderRadius: "5px",
-  border: "1px solid #CBD5E1",
-  fontSize: "12px",
-  background: "#FFFFFF",
-  color: "#0F172A",
-  boxSizing: "border-box",
-};
 
 const chipBtnStyle = (active) => ({
   padding: "5px 11px",
@@ -67,6 +51,7 @@ export default function FleetClientSettingsMatrixView({
   isAdmin = false,
   onRegisterNavGuard,
   onOpenClientSetting,
+  onOpenGlobalDefaults,
   onClientsChanged,
 }) {
   const effectiveIsAdmin = Boolean(isAdmin || user?.isAdmin || user?.role === "Admin");
@@ -76,6 +61,7 @@ export default function FleetClientSettingsMatrixView({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [clients, setClients] = useState([]);
+  const [templates, setTemplates] = useState([]);
   const [newClientDefaults, setNewClientDefaults] = useState(null);
   const [defaultKpiColourRules, setDefaultKpiColourRules] = useState(null);
 
@@ -115,9 +101,16 @@ export default function FleetClientSettingsMatrixView({
       const res = await fetch("/api/pma/fleet-client-settings", { signal: ac.signal });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to load client settings matrix.");
-      setClients(Array.isArray(data.clients) ? data.clients : []);
-      setNewClientDefaults(data.newClientDefaults || null);
-      setDefaultKpiColourRules(data.defaultKpiColourRules || null);
+      const nextClients = Array.isArray(data.clients) ? data.clients : [];
+      const nextDefaults = data.newClientDefaults || null;
+      const nextKpi = data.defaultKpiColourRules || null;
+      const nextTemplates = Array.isArray(data.templates)
+        ? data.templates
+        : buildFleetTemplateMatrixEntries(nextDefaults, nextKpi);
+      setClients(nextClients);
+      setTemplates(nextTemplates);
+      setNewClientDefaults(nextDefaults);
+      setDefaultKpiColourRules(nextKpi);
     } catch (err) {
       if (err?.name !== "AbortError") setErrorMsg(err?.message || "Failed to load client settings matrix.");
     } finally {
@@ -130,52 +123,75 @@ export default function FleetClientSettingsMatrixView({
     return () => loadAbortRef.current?.abort();
   }, [loadMatrix]);
 
+  const allColumns = useMemo(() => [...templates, ...clients], [templates, clients]);
+  const columnById = useMemo(() => new Map(allColumns.map((c) => [c.clientId, c])), [allColumns]);
+
   const effectiveStagedByClient = useMemo(() => {
     const merged = {};
     for (const [cid, changes] of Object.entries(stagedByClient)) {
       if (changes && typeof changes === "object") merged[cid] = { ...changes };
     }
-    const clientById = new Map(clients.map((c) => [c.clientId, c]));
     for (const [k, raw] of Object.entries(cellTextDrafts)) {
       const sep = k.indexOf(":");
       if (sep <= 0) continue;
       const cid = k.slice(0, sep);
       const sid = k.slice(sep + 1);
-      const c = clientById.get(cid);
+      const col = columnById.get(cid);
       const f = FLEET_SETTINGS_BY_ID[sid];
-      if (!c || !f) continue;
-      const normVal = normalizeFleetSettingValue(f, raw, c.values?.[f.id]);
-      const baseVal = c.values?.[f.id] ?? "";
+      if (!col || !f) continue;
+      if (col.isTemplate && !isFleetTemplateEditableField(f)) continue;
+      const normVal = normalizeFleetSettingValueForColumn(f, raw, col.values?.[f.id], {
+        isTemplate: Boolean(col.isTemplate),
+      });
+      const baseVal = col.values?.[f.id] ?? "";
       if (!merged[cid]) merged[cid] = {};
       if (String(normVal) === String(baseVal)) delete merged[cid][sid];
       else merged[cid][sid] = normVal;
       if (Object.keys(merged[cid]).length === 0) delete merged[cid];
     }
     return merged;
-  }, [clients, stagedByClient, cellTextDrafts]);
+  }, [columnById, stagedByClient, cellTextDrafts]);
 
   const stagedGroups = useMemo(() => {
-    const clientById = new Map(clients.map((c) => [c.clientId, c]));
     const groups = [];
     for (const [clientId, changes] of Object.entries(effectiveStagedByClient)) {
-      const client = clientById.get(clientId);
-      if (!client || !changes || typeof changes !== "object") continue;
+      const col = columnById.get(clientId);
+      if (!col || !changes || typeof changes !== "object") continue;
       const diffs = [];
       for (const [settingId, newValue] of Object.entries(changes)) {
-        const oldValue = client.values?.[settingId] ?? "";
+        const oldValue = col.values?.[settingId] ?? "";
         if (String(oldValue) !== String(newValue)) {
           diffs.push({ settingId, oldValue, newValue });
         }
       }
       if (diffs.length > 0) {
-        groups.push({ clientId, clientName: client.clientName, diffs });
+        groups.push({
+          clientId,
+          clientName: col.clientName,
+          isTemplate: Boolean(col.isTemplate),
+          templateKey: col.templateKey || null,
+          isSelfServe: Boolean(col.isSelfServe),
+          diffs,
+        });
       }
     }
-    return groups.sort((a, b) => a.clientName.localeCompare(b.clientName));
-  }, [clients, effectiveStagedByClient]);
+    return groups.sort((a, b) => {
+      if (a.isTemplate !== b.isTemplate) return a.isTemplate ? -1 : 1;
+      if (a.isTemplate && b.isTemplate) {
+        if (a.isSelfServe !== b.isSelfServe) return a.isSelfServe ? 1 : -1;
+      }
+      return a.clientName.localeCompare(b.clientName);
+    });
+  }, [columnById, effectiveStagedByClient]);
 
   const totalStagedChanges = useMemo(() => stagedGroups.reduce((s, g) => s + g.diffs.length, 0), [stagedGroups]);
-  const hasRecalcChanges = useMemo(() => stagedGroups.some((g) => g.diffs.some((d) => Number(FLEET_SETTINGS_BY_ID[d.settingId]?.tier) === 2)), [stagedGroups]);
+  const hasRecalcChanges = useMemo(
+    () =>
+      stagedGroups.some(
+        (g) => !g.isTemplate && g.diffs.some((d) => Number(FLEET_SETTINGS_BY_ID[d.settingId]?.tier) === 2)
+      ),
+    [stagedGroups]
+  );
   const isDirty = totalStagedChanges > 0;
 
   useEffect(() => {
@@ -216,7 +232,16 @@ export default function FleetClientSettingsMatrixView({
     { priority: MODAL_ESCAPE_PRIORITY.CONFIRM, isSaving: Boolean(saving) }
   );
 
+  const visibleTemplates = useMemo(() => {
+    return templates.filter((tpl) => {
+      if (clientFilter === "standard") return !tpl.isSelfServe;
+      if (clientFilter === "selfServe") return tpl.isSelfServe;
+      return true;
+    });
+  }, [templates, clientFilter]);
+
   const visibleClients = useMemo(() => {
+    if (clientFilter === "templates") return [];
     const parsedClientSearch = compileSearchQuery(clientSearch);
     return clients.filter((c) => {
       if (clientFilter === "sandbox") {
@@ -244,6 +269,24 @@ export default function FleetClientSettingsMatrixView({
     [stagedByClient]
   );
 
+  const getClientDefaultValue = useCallback(
+    (client, field) => {
+      if (!field || field.kind === "readonly_link") return null;
+      if (field.newClientDefaultPath) {
+        const matchingTpl = templates.find((t) => Boolean(t.isSelfServe) === Boolean(client.isSelfServe));
+        if (matchingTpl) {
+          return getEffectiveValue(matchingTpl, field.id);
+        }
+      }
+      return resolveFleetDefaultDisplayValue(field, {
+        isSelfServe: client.isSelfServe,
+        newClientDefaults,
+        defaultKpiColourRules,
+      });
+    },
+    [templates, getEffectiveValue, newClientDefaults, defaultKpiColourRules]
+  );
+
   const stagedSettingIds = useMemo(() => {
     const set = new Set();
     for (const g of stagedGroups) {
@@ -259,11 +302,17 @@ export default function FleetClientSettingsMatrixView({
       if (activeSectionFilter !== "all" && field.section !== activeSectionFilter) return false;
       if (showStagedOnly && isDirty && !stagedSettingIds.has(field.id)) return false;
       if (!parsedSettingSearch.isEmpty) {
-        if (!matchesCompiledSearchQuery([field.label, field.group, field.section, field.keywords, field.cellRef], parsedSettingSearch)) return false;
+        if (!matchesCompiledSearchQuery([field.label, field.group, field.section, field.keywords], parsedSettingSearch)) return false;
       }
-      if (showDiffsOnly && visibleClients.length > 1) {
-        const distinct = new Set(visibleClients.map((c) => String(getEffectiveValue(c, field.id) ?? "")));
-        if (distinct.size <= 1) return false;
+      if (showDiffsOnly) {
+        const comparedCols =
+          field.newClientDefaultPath || field.kpiDefaultPath
+            ? [...visibleTemplates, ...visibleClients]
+            : visibleClients;
+        if (comparedCols.length > 1) {
+          const distinct = new Set(comparedCols.map((c) => String(getEffectiveValue(c, field.id) ?? "")));
+          if (distinct.size <= 1) return false;
+        }
       }
       return true;
     });
@@ -274,6 +323,7 @@ export default function FleetClientSettingsMatrixView({
     showStagedOnly,
     isDirty,
     stagedSettingIds,
+    visibleTemplates,
     visibleClients,
     getEffectiveValue,
   ]);
@@ -290,41 +340,43 @@ export default function FleetClientSettingsMatrixView({
   }, [visibleSettings]);
 
   const stageClientValue = useCallback(
-    (client, field, rawValue) => {
+    (col, field, rawValue) => {
       if (isReadOnly || !field || field.kind === "readonly_link") return;
-      const nextVal = normalizeFleetSettingValue(field, rawValue, client.values?.[field.id]);
-      const baseVal = client.values?.[field.id] ?? "";
+      if (col.isTemplate && !isFleetTemplateEditableField(field)) return;
+      const nextVal = normalizeFleetSettingValueForColumn(field, rawValue, col.values?.[field.id], {
+        isTemplate: Boolean(col.isTemplate),
+      });
+      const baseVal = col.values?.[field.id] ?? "";
 
-      const stageWarn = getIncomeModeStageWarning(field.id, nextVal, getEffectiveValue(client, "customisation.revenueFocus"), client.clientName);
-      if (stageWarn) { toast.warning(stageWarn, { id: "fleet-matrix-guard", duration: 5000 }); return; }
-
-      const effJobPctRaw = getEffectiveValue(client, "jobs.jobCostingPct");
-      const effJobPct = parseFloat(String(effJobPctRaw ?? "0").replace(/[%\s,]/g, "")) || 0;
-      if (field.id === "customisation.useDirectContractorCosts" && String(nextVal) === "No" && effJobPct > 0) {
-        toast.warning(`${client.clientName}: Direct contractor costs cannot be set to No while job costing % is above 0%.`, { id: "fleet-matrix-guard", duration: 5000 });
+      const stageWarn = getDirectCostsStageWarning(
+        field.id,
+        nextVal,
+        {
+          effectiveRevenueFocus: getEffectiveValue(col, "customisation.revenueFocus"),
+          effectiveJobCostingPct: getEffectiveValue(col, "jobs.jobCostingPct"),
+        },
+        col.clientName
+      );
+      if (stageWarn) {
+        toast.warning(stageWarn, { id: "fleet-matrix-guard", duration: 5000 });
         return;
       }
 
       setStagedByClient((prev) => {
-        const prevClient = prev[client.clientId] ? { ...prev[client.clientId] } : {};
-        if (String(nextVal) === String(baseVal)) delete prevClient[field.id];
-        else prevClient[field.id] = nextVal;
-        if (field.id === "customisation.revenueFocus" && nextVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, client.values);
+        const prevCol = prev[col.clientId] ? { ...prev[col.clientId] } : {};
+        if (String(nextVal) === String(baseVal)) delete prevCol[field.id];
+        else prevCol[field.id] = nextVal;
+        if (field.id === "customisation.revenueFocus" && nextVal === "Income") {
+          applyIncomeModeCoercionsToDraft(prevCol, col.values);
+        }
         if (field.id === "jobs.jobCostingPct") {
-          const nextPct = parseFloat(String(nextVal ?? "0").replace(/[%\s,]/g, "")) || 0;
-          if (nextPct > 0) {
-            if (String(client.values?.["customisation.useDirectContractorCosts"] ?? "") !== "Yes") {
-              prevClient["customisation.useDirectContractorCosts"] = "Yes";
-            } else {
-              delete prevClient["customisation.useDirectContractorCosts"];
-            }
-          }
+          applyJobCostingPctCoercionToDraft(prevCol, nextVal, col.values);
         }
         const next = { ...prev };
-        if (Object.keys(prevClient).length === 0) {
-          delete next[client.clientId];
+        if (Object.keys(prevCol).length === 0) {
+          delete next[col.clientId];
         } else {
-          next[client.clientId] = prevClient;
+          next[col.clientId] = prevCol;
         }
         return next;
       });
@@ -359,7 +411,12 @@ export default function FleetClientSettingsMatrixView({
         if (bulkScope === "selfServe") return c.isSelfServe;
         return true;
       });
-      if (targetClients.length === 0) return;
+      const targetTemplates =
+        bulkScope === "visibleAndTemplates" && isFleetTemplateEditableField(field)
+          ? visibleTemplates
+          : [];
+      const targets = [...targetTemplates, ...targetClients];
+      if (targets.length === 0) return;
 
       const raw =
         overrideRawVal !== undefined
@@ -374,43 +431,63 @@ export default function FleetClientSettingsMatrixView({
                   : field.options[0]
                 : "";
 
-      const normVal = normalizeFleetSettingValue(field, raw);
       let stagedCount = 0;
-      let skippedIncomeCount = 0;
+      let skippedCount = 0;
+      let sampleNorm = "";
 
       setStagedByClient((prev) => {
         const next = { ...prev };
-        for (const c of targetClients) {
+        for (const c of targets) {
+          const normVal = normalizeFleetSettingValueForColumn(field, raw, undefined, {
+            isTemplate: Boolean(c.isTemplate),
+          });
+          if (!sampleNorm) sampleNorm = normVal;
           const effRevFocus = next[c.clientId]?.["customisation.revenueFocus"] ?? c.values?.["customisation.revenueFocus"];
-          if (getIncomeModeStageWarning(field.id, normVal, effRevFocus, c.clientName)) { skippedIncomeCount++; continue; }
+          const effJobPct = next[c.clientId]?.["jobs.jobCostingPct"] ?? c.values?.["jobs.jobCostingPct"];
+          if (
+            getDirectCostsStageWarning(
+              field.id,
+              normVal,
+              { effectiveRevenueFocus: effRevFocus, effectiveJobCostingPct: effJobPct },
+              c.clientName
+            )
+          ) {
+            skippedCount++;
+            continue;
+          }
           const baseVal = c.values?.[field.id] ?? "";
-          const prevClient = next[c.clientId] ? { ...next[c.clientId] } : {};
+          const prevCol = next[c.clientId] ? { ...next[c.clientId] } : {};
           if (String(normVal) === String(baseVal)) {
-            if (Object.prototype.hasOwnProperty.call(prevClient, field.id)) delete prevClient[field.id];
+            if (Object.prototype.hasOwnProperty.call(prevCol, field.id)) delete prevCol[field.id];
           } else {
-            prevClient[field.id] = normVal;
+            prevCol[field.id] = normVal;
             stagedCount++;
           }
-          if (field.id === "customisation.revenueFocus" && normVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, c.values);
-          if (Object.keys(prevClient).length === 0) delete next[c.clientId];
-          else next[c.clientId] = prevClient;
+          if (field.id === "customisation.revenueFocus" && normVal === "Income") {
+            applyIncomeModeCoercionsToDraft(prevCol, c.values);
+          }
+          if (field.id === "jobs.jobCostingPct") {
+            applyJobCostingPctCoercionToDraft(prevCol, normVal, c.values);
+          }
+          if (Object.keys(prevCol).length === 0) delete next[c.clientId];
+          else next[c.clientId] = prevCol;
         }
         return next;
       });
 
-      if (skippedIncomeCount > 0) {
+      if (skippedCount > 0) {
         toast.warning(
-          `Staged ${stagedCount} update(s). Skipped ${skippedIncomeCount} client(s) in Income mode (requires Pass-through direct costs).`,
+          `Staged ${stagedCount} update(s). Skipped ${skippedCount} item(s) protected by direct costs rules.`,
           { id: "fleet-matrix-bulk", duration: 6000 }
         );
       } else if (stagedCount > 0) {
         toast.success(
-          `Staged "${formatFleetSettingDisplayLabel(field, normVal)}" for ${stagedCount} ${stagedCount === 1 ? "client" : "clients"}.`,
+          `Staged "${formatFleetSettingDisplayLabel(field, sampleNorm)}" for ${stagedCount} ${stagedCount === 1 ? "column" : "columns"}.`,
           { id: "fleet-matrix-bulk", duration: 4000 }
         );
       }
     },
-    [isReadOnly, visibleClients, bulkScope, bulkDrafts]
+    [isReadOnly, visibleClients, visibleTemplates, bulkScope, bulkDrafts]
   );
 
   const handleApplyDefaultsBulk = useCallback(
@@ -425,11 +502,7 @@ export default function FleetClientSettingsMatrixView({
       setStagedByClient((prev) => {
         const next = { ...prev };
         for (const c of targetClients) {
-          const defVal = resolveFleetDefaultDisplayValue(field, {
-            isSelfServe: c.isSelfServe,
-            newClientDefaults,
-            defaultKpiColourRules,
-          });
+          const defVal = getClientDefaultValue(c, field);
           if (defVal === null) continue;
           const baseVal = c.values?.[field.id] ?? "";
           const prevClient = next[c.clientId] ? { ...next[c.clientId] } : {};
@@ -440,6 +513,7 @@ export default function FleetClientSettingsMatrixView({
             stagedCount++;
           }
           if (field.id === "customisation.revenueFocus" && defVal === "Income") applyIncomeModeCoercionsToDraft(prevClient, c.values);
+          if (field.id === "jobs.jobCostingPct") applyJobCostingPctCoercionToDraft(prevClient, defVal, c.values);
           if (Object.keys(prevClient).length === 0) delete next[c.clientId];
           else next[c.clientId] = prevClient;
         }
@@ -452,7 +526,7 @@ export default function FleetClientSettingsMatrixView({
         });
       }
     },
-    [isReadOnly, visibleClients, bulkScope, newClientDefaults, defaultKpiColourRules]
+    [isReadOnly, visibleClients, bulkScope, getClientDefaultValue]
   );
 
   const handleDiscardAll = () => {
@@ -464,8 +538,8 @@ export default function FleetClientSettingsMatrixView({
   };
 
   const validationConflicts = useMemo(
-    () => computeFleetMatrixValidationConflicts(clients, stagedByClient, getEffectiveValue),
-    [clients, stagedByClient, getEffectiveValue]
+    () => computeFleetMatrixValidationConflicts(allColumns, stagedByClient, getEffectiveValue),
+    [allColumns, stagedByClient, getEffectiveValue]
   );
 
   const handleConfirmSave = async () => {
@@ -473,31 +547,64 @@ export default function FleetClientSettingsMatrixView({
     setSaving(true);
     setReviewError("");
     try {
-      const updatesByClient = stagedGroups.map((g) => ({
-        clientId: g.clientId,
-        clientName: g.clientName,
-        changes: Object.fromEntries(g.diffs.map((d) => [d.settingId, d.newValue])),
-      }));
+      const updatesByClient = [];
+      const templateUpdates = {};
+      for (const g of stagedGroups) {
+        const changeMap = Object.fromEntries(g.diffs.map((d) => [d.settingId, d.newValue]));
+        if (g.isTemplate && g.templateKey) {
+          templateUpdates[g.templateKey] = changeMap;
+        } else {
+          updatesByClient.push({
+            clientId: g.clientId,
+            clientName: g.clientName,
+            changes: changeMap,
+          });
+        }
+      }
+      const hasTemplates = Object.keys(templateUpdates).length > 0;
       const res = await fetch("/api/pma/fleet-client-settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ updatesByClient }),
+        body: JSON.stringify({
+          updatesByClient,
+          ...(hasTemplates ? { templateUpdates } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok && !data.matrix) {
         throw new Error(data.error || "Failed to save client settings.");
       }
       if (data.matrix?.clients) {
+        const nextDefaults = data.matrix.newClientDefaults || null;
+        const nextKpi = data.matrix.defaultKpiColourRules || null;
         setClients(data.matrix.clients);
-        setNewClientDefaults(data.matrix.newClientDefaults || null);
-        setDefaultKpiColourRules(data.matrix.defaultKpiColourRules || null);
+        setTemplates(
+          Array.isArray(data.matrix.templates)
+            ? data.matrix.templates
+            : buildFleetTemplateMatrixEntries(nextDefaults, nextKpi)
+        );
+        setNewClientDefaults(nextDefaults);
+        setDefaultKpiColourRules(nextKpi);
       }
       setStagedByClient({});
       setCellTextDrafts({});
       setShowReviewModal(false);
-      onClientsChanged?.();
+      if ((data.updatedClients || 0) > 0) {
+        onClientsChanged?.();
+      }
 
-      const msg = `Saved ${data.totalFieldChanges || 0} change(s) across ${data.updatedClients || 0} client(s).`;
+      const parts = [];
+      if ((data.updatedTemplates || 0) > 0) {
+        parts.push(
+          `${data.totalTemplateFieldChanges || 0} template change(s) across ${data.updatedTemplates} template(s)`
+        );
+      }
+      if ((data.updatedClients || 0) > 0) {
+        parts.push(
+          `${data.totalFieldChanges || 0} change(s) across ${data.updatedClients} client(s)`
+        );
+      }
+      const msg = `Saved ${parts.join(" and ") || "0 changes"}.`;
       if (Array.isArray(data.failedClients) && data.failedClients.length > 0) {
         toast.warning(
           `${msg} Failed: ${data.failedClients.map((f) => f.clientName).join(", ")}.`,
@@ -535,282 +642,6 @@ export default function FleetClientSettingsMatrixView({
     );
   }
 
-  const renderBulkControl = (field) => {
-    if (field.kind === "readonly_link") {
-      return (
-        <span style={{ fontSize: "11px", color: "#94A3B8" }}>
-          Edit per client
-        </span>
-      );
-    }
-    const rawVal =
-      bulkDrafts[field.id] !== undefined
-        ? bulkDrafts[field.id]
-        : field.defaultValue !== undefined
-          ? field.defaultValue
-          : Array.isArray(field.options) && field.options.length > 0
-            ? typeof field.options[0] === "object"
-              ? field.options[0].value
-              : field.options[0]
-            : "";
-
-    const hasDefault = Boolean(field.newClientDefaultPath || field.kpiDefaultPath);
-
-    return (
-      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-        <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
-          {field.kind === "select" ? (
-            <select
-              disabled={isReadOnly}
-              value={String(rawVal)}
-              onChange={(e) =>
-                setBulkDrafts((prev) => ({ ...prev, [field.id]: e.target.value }))
-              }
-              style={{ ...compactInputStyle, flex: 1, minWidth: 0 }}
-            >
-              {(field.options || []).map((opt) => {
-                const isObj = typeof opt === "object" && opt !== null;
-                const val = isObj ? opt.value : opt;
-                const lbl = isObj ? opt.label : (field.optionLabels?.[opt] || opt);
-                return (
-                  <option key={String(val)} value={val}>
-                    {lbl}
-                  </option>
-                );
-              })}
-            </select>
-          ) : (
-            <input
-              type="text"
-              disabled={isReadOnly}
-              value={String(rawVal)}
-              onChange={(e) =>
-                setBulkDrafts((prev) => ({ ...prev, [field.id]: e.target.value }))
-              }
-              placeholder={field.kind === "percent" ? "e.g. 20%" : "Value"}
-              style={{ ...compactInputStyle, flex: 1, minWidth: 0 }}
-            />
-          )}
-          <button
-            type="button"
-            disabled={isReadOnly}
-            onClick={() => handleStageBulk(field)}
-            style={{
-              padding: "4px 7px",
-              borderRadius: "5px",
-              border: "1px solid #BFDBFE",
-              background: "#EFF6FF",
-              color: "#1D4ED8",
-              fontSize: "11px",
-              fontWeight: "600",
-              cursor: isReadOnly ? "not-allowed" : "pointer",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            Stage all
-          </button>
-        </div>
-        {hasDefault && (
-          <button
-            type="button"
-            disabled={isReadOnly}
-            onClick={() => handleApplyDefaultsBulk(field)}
-            style={{
-              alignSelf: "flex-start",
-              padding: 0,
-              border: "none",
-              background: "none",
-              color: "#64748B",
-              fontSize: "10.5px",
-              textDecoration: "underline",
-              cursor: isReadOnly ? "not-allowed" : "pointer",
-            }}
-          >
-            Use default for each
-          </button>
-        )}
-      </div>
-    );
-  };
-
-  const renderClientCell = (client, field) => {
-    if (field.kind === "readonly_link") {
-      const summary = client.summaries?.[field.id] ?? client.values?.[field.id] ?? "—";
-      return (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "6px",
-          }}
-        >
-          <span
-            style={{
-              fontSize: "11.5px",
-              color: "#475569",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-            title={summary}
-          >
-            {summary || "—"}
-          </span>
-          <button
-            type="button"
-            onClick={() =>
-              onOpenClientSetting?.(
-                client.clientName,
-                field.jumpSection || field.section,
-                field.jumpSettingId || ""
-              )
-            }
-            style={{
-              padding: "2px 6px",
-              borderRadius: "4px",
-              border: "1px solid #CBD5E1",
-              background: "#FFFFFF",
-              color: "#0047AB",
-              fontSize: "10.5px",
-              fontWeight: "600",
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
-          >
-            Open
-          </button>
-        </div>
-      );
-    }
-
-    const baseVal = client.values?.[field.id] ?? "";
-    const effVal = getEffectiveValue(client, field.id);
-    const isStaged = String(effVal) !== String(baseVal);
-    const defVal = resolveFleetDefaultDisplayValue(field, {
-      isSelfServe: client.isSelfServe,
-      newClientDefaults,
-      defaultKpiColourRules,
-    });
-    const differsFromDefault =
-      highlightDefaults && defVal !== null && String(effVal) !== String(defVal);
-
-    const draftKey = `${client.clientId}:${field.id}`;
-    const displayText =
-      cellTextDrafts[draftKey] !== undefined ? cellTextDrafts[draftKey] : String(effVal);
-    const isIncomeClient = getEffectiveValue(client, "customisation.revenueFocus") === "Income";
-    const effJobPctNum = parseFloat(String(getEffectiveValue(client, "jobs.jobCostingPct") ?? "0").replace(/[%\s,]/g, "")) || 0;
-    const isContrBlockedByJobPct = field.id === "customisation.useDirectContractorCosts" && effJobPctNum > 0;
-    const isJobPctDisabled = isReadOnly;
-
-    return (
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "4px",
-        }}
-        title={
-          isStaged
-            ? `Original: ${field.optionLabels?.[baseVal] ?? formatFleetSettingDisplayLabel(field, baseVal)}`
-            : differsFromDefault
-              ? `Default: ${field.optionLabels?.[defVal] ?? formatFleetSettingDisplayLabel(field, defVal)}`
-              : undefined
-        }
-      >
-        {field.kind === "select" ? (
-          <select
-            disabled={isReadOnly}
-            value={String(effVal)}
-            onChange={(e) => stageClientValue(client, field, e.target.value)}
-            style={{
-              ...compactInputStyle,
-              flex: 1,
-              minWidth: 0,
-              borderColor: isStaged ? "#F59E0B" : differsFromDefault ? "#93C5FD" : "#CBD5E1",
-              background: isStaged ? "#FFFBEB" : "#FFFFFF",
-              fontWeight: isStaged ? "600" : "400",
-            }}
-          >
-            {(field.options || []).map((opt) => {
-              const isObj = typeof opt === "object" && opt !== null;
-              const val = isObj ? opt.value : opt;
-              const lbl = isObj ? opt.label : (field.optionLabels?.[opt] || opt);
-              const optDisabled =
-                (isIncomeClient &&
-                  field.id === "customisation.useDirectPassthroughCosts" &&
-                  String(val) === "No") ||
-                (isContrBlockedByJobPct && String(val) === "No");
-              return (
-                <option key={String(val)} value={val} disabled={optDisabled}>
-                  {lbl}
-                </option>
-              );
-            })}
-            {!((field.options || []).some((o) =>
-              String(typeof o === "object" && o !== null ? o.value : o) === String(effVal)
-            )) && (
-              <option value={String(effVal)}>{field.optionLabels?.[effVal] || String(effVal)}</option>
-            )}
-          </select>
-        ) : (
-          <input
-            type="text"
-            disabled={isJobPctDisabled}
-            value={displayText}
-            onChange={(e) => {
-              const v = e.target.value;
-              setCellTextDrafts((prev) => ({ ...prev, [draftKey]: v }));
-            }}
-            onBlur={(e) => {
-              const raw = e.target.value;
-              setCellTextDrafts((prev) => {
-                const next = { ...prev };
-                delete next[draftKey];
-                return next;
-              });
-              stageClientValue(client, field, raw);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.currentTarget.blur();
-              }
-            }}
-            style={{
-              ...compactInputStyle,
-              flex: 1,
-              minWidth: 0,
-              borderColor: isStaged ? "#F59E0B" : differsFromDefault ? "#93C5FD" : "#CBD5E1",
-              background: isStaged ? "#FFFBEB" : "#FFFFFF",
-              fontWeight: isStaged ? "600" : "400",
-            }}
-          />
-        )}
-        {isStaged && (
-          <button
-            type="button"
-            title="Revert change"
-            onClick={() => revertSingleCell(client.clientId, field.id)}
-            style={{
-              padding: "2px 5px",
-              borderRadius: "4px",
-              border: "1px solid #FCD34D",
-              background: "#FEF3C7",
-              color: "#92400E",
-              fontSize: "10px",
-              fontWeight: "700",
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
-          >
-            ↺
-          </button>
-        )}
-      </div>
-    );
-  };
-
   return (
     <div>
       {/* Top Bar */}
@@ -844,6 +675,7 @@ export default function FleetClientSettingsMatrixView({
             <HelpTooltip helpKey="settings.fleetMatrix" isAdmin={effectiveIsAdmin} />
           </div>
           <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748B", marginTop: "2px" }}>
+            {visibleTemplates.length} {visibleTemplates.length === 1 ? "template" : "templates"} ·{" "}
             {visibleClients.length} visible {visibleClients.length === 1 ? "client" : "clients"} ·{" "}
             {visibleSettings.length} {visibleSettings.length === 1 ? "setting" : "settings"}
             {totalStagedChanges > 0 ? ` · ${totalStagedChanges} staged` : ""}
@@ -893,7 +725,6 @@ export default function FleetClientSettingsMatrixView({
             type="button"
             disabled={!isDirty || isReadOnly || saving}
             onClick={() => {
-              const clientById = new Map(clients.map((x) => [x.clientId, x]));
               let nextDiffCount = 0;
               const flushed = {};
               for (const [cid, ch] of Object.entries(stagedByClient)) {
@@ -902,18 +733,21 @@ export default function FleetClientSettingsMatrixView({
               Object.entries(cellTextDrafts).forEach(([k, raw]) => {
                 const sep = k.indexOf(":");
                 if (sep <= 0) return;
-                const c = clientById.get(k.slice(0, sep));
+                const c = columnById.get(k.slice(0, sep));
                 const f = FLEET_SETTINGS_BY_ID[k.slice(sep + 1)];
                 if (!c || !f) return;
+                if (c.isTemplate && !isFleetTemplateEditableField(f)) return;
                 stageClientValue(c, f, raw);
-                const nv = normalizeFleetSettingValue(f, raw, c.values?.[f.id]);
+                const nv = normalizeFleetSettingValueForColumn(f, raw, c.values?.[f.id], {
+                  isTemplate: Boolean(c.isTemplate),
+                });
                 const bv = c.values?.[f.id] ?? "";
                 if (!flushed[c.clientId]) flushed[c.clientId] = {};
                 if (String(nv) === String(bv)) delete flushed[c.clientId][f.id];
                 else flushed[c.clientId][f.id] = nv;
               });
               for (const [cid, ch] of Object.entries(flushed)) {
-                const c = clientById.get(cid);
+                const c = columnById.get(cid);
                 if (!c || !ch) continue;
                 for (const [sid, nv] of Object.entries(ch)) {
                   if (String(c.values?.[sid] ?? "") !== String(nv)) nextDiffCount++;
@@ -959,7 +793,7 @@ export default function FleetClientSettingsMatrixView({
             type="text"
             value={settingSearch}
             onChange={(e) => setSettingSearch(e.target.value)}
-            placeholder="Filter settings by keyword or cell ref..."
+            placeholder="Filter settings by keyword..."
             style={{
               flex: "1 1 240px",
               padding: "7px 10px",
@@ -996,7 +830,7 @@ export default function FleetClientSettingsMatrixView({
               checked={showDiffsOnly}
               onChange={(e) => setShowDiffsOnly(e.target.checked)}
             />
-            Show differences across clients only
+            Show differences only
           </label>
           <label
             style={{
@@ -1109,334 +943,43 @@ export default function FleetClientSettingsMatrixView({
           </div>
         </div>
       ) : (
-        <div
-          style={{
-            background: "#FFFFFF",
-            border: "1px solid #E2E8F0",
-            borderRadius: "10px",
-            overflow: "auto",
-            maxHeight: "72vh",
-            boxShadow: "0 1px 3px rgba(0,0,0,0.03)",
-          }}
-        >
-          <table
-            style={{
-              borderCollapse: "separate",
-              borderSpacing: 0,
-              width: "max-content",
-              minWidth: "100%",
-              fontSize: "12px",
-            }}
-          >
-            <thead>
-              <tr>
-                <th
-                  style={{
-                    position: "sticky",
-                    top: 0,
-                    left: 0,
-                    zIndex: 30,
-                    width: SETTING_COL_WIDTH,
-                    minWidth: SETTING_COL_WIDTH,
-                    maxWidth: SETTING_COL_WIDTH,
-                    background: "#F8FAFC",
-                    borderBottom: "2px solid #CBD5E1",
-                    borderRight: "1px solid #E2E8F0",
-                    padding: "10px 12px",
-                    textAlign: "left",
-                    color: "#0F172A",
-                    fontWeight: "700",
-                    verticalAlign: "bottom",
-                  }}
-                >
-                  Setting
-                </th>
-                <th
-                  style={{
-                    position: "sticky",
-                    top: 0,
-                    left: SETTING_COL_WIDTH,
-                    zIndex: 29,
-                    width: BULK_COL_WIDTH,
-                    minWidth: BULK_COL_WIDTH,
-                    maxWidth: BULK_COL_WIDTH,
-                    background: "#F8FAFC",
-                    borderBottom: "2px solid #CBD5E1",
-                    borderRight: "2px solid #CBD5E1",
-                    padding: "8px 10px",
-                    textAlign: "left",
-                    color: "#0F172A",
-                    fontWeight: "700",
-                  }}
-                >
-                  <div style={{ marginBottom: "4px", fontSize: "11.5px" }}>Bulk update scope</div>
-                  <select
-                    value={bulkScope}
-                    onChange={(e) => setBulkScope(e.target.value)}
-                    style={{ ...compactInputStyle, fontWeight: "600" }}
-                  >
-                    {BULK_SCOPE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </th>
-                {visibleClients.map((client) => {
-                  const stagedCount = Object.keys(stagedByClient[client.clientId] || {}).length;
-                  return (
-                    <th
-                      key={client.clientId}
-                      style={{
-                        position: "sticky",
-                        top: 0,
-                        zIndex: 20,
-                        width: CLIENT_COL_WIDTH,
-                        minWidth: CLIENT_COL_WIDTH,
-                        maxWidth: CLIENT_COL_WIDTH,
-                        background: stagedCount > 0 ? "#FFFBEB" : "#F8FAFC",
-                        borderBottom: "2px solid #CBD5E1",
-                        borderRight: "1px solid #E2E8F0",
-                        padding: "8px 10px",
-                        textAlign: "left",
-                        verticalAlign: "top",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onOpenClientSetting?.(client.clientName, "main", "")}
-                        style={{
-                          border: "none",
-                          background: "none",
-                          padding: 0,
-                          color: "#0047AB",
-                          fontWeight: "700",
-                          fontSize: "12px",
-                          cursor: "pointer",
-                          textAlign: "left",
-                          display: "block",
-                          maxWidth: "100%",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                        title={`Open ${client.clientName} settings`}
-                      >
-                        {client.clientName}
-                      </button>
-                      <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "4px" }}>
-                        {client.isSelfServe && (
-                          <span
-                            style={{
-                              fontSize: "10px",
-                              fontWeight: "600",
-                              background: "#E0E7FF",
-                              color: "#3730A3",
-                              padding: "1px 5px",
-                              borderRadius: "4px",
-                            }}
-                          >
-                            Self-serve
-                          </span>
-                        )}
-                        {client.isSetupMode && (
-                          <span
-                            style={{
-                              fontSize: "10px",
-                              fontWeight: "600",
-                              background: "#FEF3C7",
-                              color: "#92400E",
-                              padding: "1px 5px",
-                              borderRadius: "4px",
-                            }}
-                          >
-                            Setup
-                          </span>
-                        )}
-                        {stagedCount > 0 && (
-                          <span
-                            style={{
-                              fontSize: "10px",
-                              fontWeight: "700",
-                              background: "#FDE68A",
-                              color: "#78350F",
-                              padding: "1px 5px",
-                              borderRadius: "4px",
-                            }}
-                          >
-                            {stagedCount} staged
-                          </span>
-                        )}
-                      </div>
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {groupedRows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={2 + visibleClients.length}
-                    style={{ padding: "36px", textAlign: "center", color: "#64748B" }}
-                  >
-                    No settings match the active filters.
-                  </td>
-                </tr>
-              ) : (
-                groupedRows.map(({ section, fields }) => {
-                  const isCollapsed = Boolean(collapsedSections[section.id]);
-                  return (
-                    <React.Fragment key={section.id}>
-                      <tr>
-                        <td
-                          colSpan={2 + visibleClients.length}
-                          style={{
-                            position: "sticky",
-                            left: 0,
-                            background: "#EFF6FF",
-                            borderBottom: "1px solid #BFDBFE",
-                            borderTop: "1px solid #BFDBFE",
-                            padding: "6px 12px",
-                          }}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCollapsedSections((prev) => ({
-                                ...prev,
-                                [section.id]: !prev[section.id],
-                              }))
-                            }
-                            style={{
-                              border: "none",
-                              background: "none",
-                              padding: 0,
-                              color: "#1E3A8A",
-                              fontWeight: "700",
-                              fontSize: "12px",
-                              cursor: "pointer",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "8px",
-                            }}
-                          >
-                            <span>{isCollapsed ? "▸" : "▾"}</span>
-                            <span>{section.label}</span>
-                            <span style={{ color: "#3B82F6", fontWeight: "600", fontSize: "11px" }}>
-                              ({fields.length})
-                            </span>
-                          </button>
-                        </td>
-                      </tr>
-                      {!isCollapsed &&
-                        fields.map((field, idx) => {
-                          const rowBg = idx % 2 === 0 ? "#FFFFFF" : "#FAFCFF";
-                          return (
-                            <tr key={field.id}>
-                              <td
-                                style={{
-                                  position: "sticky",
-                                  left: 0,
-                                  zIndex: 12,
-                                  width: SETTING_COL_WIDTH,
-                                  minWidth: SETTING_COL_WIDTH,
-                                  maxWidth: SETTING_COL_WIDTH,
-                                  background: rowBg,
-                                  borderBottom: "1px solid #E2E8F0",
-                                  borderRight: "1px solid #E2E8F0",
-                                  padding: "7px 12px",
-                                  verticalAlign: "middle",
-                                }}
-                              >
-                                <div style={{ fontWeight: "600", color: "#0F172A", lineHeight: "1.3" }}>
-                                  {field.label}
-                                </div>
-                                <div
-                                  style={{
-                                    fontSize: "10.5px",
-                                    color: "#64748B",
-                                    marginTop: "2px",
-                                    display: "flex",
-                                    gap: "6px",
-                                    alignItems: "center",
-                                    flexWrap: "wrap",
-                                  }}
-                                >
-                                  <span>{field.group}</span>
-                                  {field.cellRef && (
-                                    <span style={{ fontFamily: "monospace", color: "#94A3B8" }}>
-                                      {field.cellRef}
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td
-                                style={{
-                                  position: "sticky",
-                                  left: SETTING_COL_WIDTH,
-                                  zIndex: 11,
-                                  width: BULK_COL_WIDTH,
-                                  minWidth: BULK_COL_WIDTH,
-                                  maxWidth: BULK_COL_WIDTH,
-                                  background: rowBg,
-                                  borderBottom: "1px solid #E2E8F0",
-                                  borderRight: "2px solid #CBD5E1",
-                                  padding: "7px 10px",
-                                  verticalAlign: "middle",
-                                }}
-                              >
-                                {renderBulkControl(field)}
-                              </td>
-                              {visibleClients.map((client) => {
-                                const baseVal = client.values?.[field.id] ?? "";
-                                const effVal = getEffectiveValue(client, field.id);
-                                const isStaged =
-                                  field.kind !== "readonly_link" &&
-                                  String(effVal) !== String(baseVal);
-                                const defVal = resolveFleetDefaultDisplayValue(field, {
-                                  isSelfServe: client.isSelfServe,
-                                  newClientDefaults,
-                                  defaultKpiColourRules,
-                                });
-                                const differsFromDefault =
-                                  highlightDefaults &&
-                                  field.kind !== "readonly_link" &&
-                                  defVal !== null &&
-                                  String(effVal) !== String(defVal);
-
-                                return (
-                                  <td
-                                    key={client.clientId}
-                                    style={{
-                                      width: CLIENT_COL_WIDTH,
-                                      minWidth: CLIENT_COL_WIDTH,
-                                      maxWidth: CLIENT_COL_WIDTH,
-                                      background: isStaged
-                                        ? "#FEF3C7"
-                                        : differsFromDefault
-                                          ? "#F0F9FF"
-                                          : rowBg,
-                                      borderBottom: "1px solid #E2E8F0",
-                                      borderRight: "1px solid #F1F5F9",
-                                      padding: "6px 8px",
-                                      verticalAlign: "middle",
-                                    }}
-                                  >
-                                    {renderClientCell(client, field)}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          );
-                        })}
-                    </React.Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+        <FleetMatrixTableSection
+          groupedRows={groupedRows}
+          visibleTemplates={visibleTemplates}
+          visibleClients={visibleClients}
+          collapsedSections={collapsedSections}
+          onToggleSection={(sectionId) =>
+            setCollapsedSections((prev) => ({ ...prev, [sectionId]: !prev[sectionId] }))
+          }
+          bulkScope={bulkScope}
+          onChangeBulkScope={setBulkScope}
+          bulkDrafts={bulkDrafts}
+          onChangeBulkDraft={(fieldId, val) =>
+            setBulkDrafts((prev) => ({ ...prev, [fieldId]: val }))
+          }
+          onStageBulk={handleStageBulk}
+          onApplyDefaultsBulk={handleApplyDefaultsBulk}
+          stagedByClient={stagedByClient}
+          cellTextDrafts={cellTextDrafts}
+          onChangeCellTextDraft={(draftKey, val) =>
+            setCellTextDrafts((prev) => ({ ...prev, [draftKey]: val }))
+          }
+          onClearCellTextDraft={(draftKey) =>
+            setCellTextDrafts((prev) => {
+              const next = { ...prev };
+              delete next[draftKey];
+              return next;
+            })
+          }
+          getEffectiveValue={getEffectiveValue}
+          getClientDefaultValue={getClientDefaultValue}
+          highlightDefaults={highlightDefaults}
+          isReadOnly={isReadOnly}
+          onStageClientValue={stageClientValue}
+          onRevertSingleCell={revertSingleCell}
+          onOpenClientSetting={onOpenClientSetting}
+          onOpenGlobalDefaults={onOpenGlobalDefaults}
+        />
       )}
 
       <FleetSettingsReviewModal

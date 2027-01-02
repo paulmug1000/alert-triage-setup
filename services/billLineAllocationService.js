@@ -20,6 +20,7 @@
  */
 
 import crypto from "node:crypto";
+import { waitUntil } from "@vercel/functions";
 import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
 import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
 import { isMissingStage7RpcError } from "./stage7SchemaStatus.js";
@@ -40,7 +41,7 @@ import {
 import { normalizePaymentDateYmd, diffDaysYmd } from "../utils/expensePaymentDateEngine.js";
 import { classifyExpenseCostCategoryFromCoa, normalizeExpenseCostCategory } from "../utils/directCostCategoryHelper.js";
 import { attachExpenseCostCategoryPayload, checkDirectCostsV2SchemaStatus, readExpenseCostCategory } from "./directCostsV2SchemaStatus.js";
-import { applyClearedBillBudgetFormulas, resolveDefaultExpenseCategoryForTenant, stepWave10BillJobBudgetPatch_ } from "./directCostsV2JobReadWriteHelpers.js";
+import { applyClearedBillBudgetFormulas, fireBillAllocationLearningFeedback_, resolveDefaultExpenseCategoryForTenant, stepWave10BillJobBudgetPatch_ } from "./directCostsV2JobReadWriteHelpers.js";
 import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "./nativeMasterComparisonService.js";
@@ -268,9 +269,10 @@ export async function allocateSupplierBillAcrossTargets({
   const [status, tki, dcV2St] = await Promise.all([
     checkApPhase1SchemaStatus({ supabase }),
     loadTenantKeyInfo(cid, { supabase, bypassCache: true }).catch(() => null),
-    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobExpensesReady: false })),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobExpensesReady: false, jobsReady: false })),
   ]);
   const isWave10Tenant = isWave10DirectCostsV2Active(tki);
+  const dcCfg = resolveDirectCostsSettings(tki);
   const defaultExpCat = resolveDefaultExpenseCategoryForTenant(tki);
 
   let acctRow = null;
@@ -446,6 +448,9 @@ export async function allocateSupplierBillAcrossTargets({
         existingOverheadAllocs.reduce((s, r) => s + parseMoneyNum(r.net_amount), 0)
       );
 
+  if (!replaceExistingAllocations && Math.abs(existingSum) > 0.005 && Math.sign(existingSum + legNetSum) !== 0 && Math.sign(existingSum + legNetSum) !== Math.sign(billTotals.netGbp)) {
+    throw new Error("Combined allocated net direction must match the bill direction.");
+  }
   if (Math.abs(existingSum + legNetSum) > Math.abs(billTotals.netGbp) + 0.02) {
     throw new Error(
       `Total allocated net (£${ROUND2(existingSum + legNetSum).toFixed(2)}) exceeds the bill net total (£${billTotals.netGbp.toFixed(2)}).`
@@ -460,7 +465,7 @@ export async function allocateSupplierBillAcrossTargets({
       if (!targetJobsById.has(leg.jobUuid)) {
         const { data: job, error: jobErr } = await supabase
           .from("pulse_jobs")
-          .select("id, customer_name, job_name, direct_costs, jc_contractor_costs, jc_external_costs, tab_type, field_formulas, semantic_formulas, custom_formulas, raw_scalars")
+          .select(`id, customer_name, job_name, revenue, direct_costs, jc_contractor_costs, jc_external_costs, extra_fields${dcV2St?.jobsReady ? ", job_costing_opt_out" : ""}, tab_type, field_formulas, semantic_formulas, custom_formulas, raw_scalars`)
           .eq("client_id", cid)
           .eq("id", leg.jobUuid)
           .eq("tab_type", "confirmed")
@@ -787,6 +792,7 @@ export async function allocateSupplierBillAcrossTargets({
             workingContr: rpcJobContrWorking.get(job.id) ?? null,
             workingPt: rpcJobPtWorking.get(job.id) ?? null,
             isWave10: isWave10Tenant,
+            dcCfg,
           });
           rpcSubtractedJobs.add(job.id);
           rpcJobDcWorking.set(job.id, step.nextDc);
@@ -1089,6 +1095,7 @@ export async function allocateSupplierBillAcrossTargets({
             workingContr: job.jc_contractor_costs ?? null,
             workingPt: job.jc_external_costs ?? null,
             isWave10: isWave10Tenant,
+            dcCfg,
           });
           subtractedJobBudgets.add(job.id);
           const nextPatch = applyClearedBillBudgetFormulas(job, {}, step);
@@ -1356,6 +1363,8 @@ export async function allocateSupplierBillAcrossTargets({
       expenseIds: [canonicalExtId],
     }).catch(() => {});
   }
+
+  waitUntil(fireBillAllocationLearningFeedback_({ supabase, clientId: cid, clientName: resolvedClientName, tenantKeyInfo: tki, acctRow, createdRecords, targetJobsById, targetOutgoingsById, userEmail: actor }).catch(() => {}));
 
   if (touchedTabs.size > 0 && sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live") {
     try {

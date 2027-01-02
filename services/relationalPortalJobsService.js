@@ -15,6 +15,7 @@
  */
 
 import { resolveZeroSafeDaysToPay } from "../utils/daysToPayHelpers.js";
+import { normalizeJobClientFieldsForSave } from "../utils/noClientNameHelpers.js";
 import { repointJobTransitionForeignKeys } from "./utils/jobTransitionFkHelpers.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { sanitizeFormulaInput, sanitizeJobSlice } from "./userPermissions.js";
@@ -897,7 +898,7 @@ export async function savePortalJobDirect({
   const isWave10V2 = isWave10DirectCostsV2Active(tkiDirect);
   const dcCfg = resolveDirectCostsSettings(tkiDirect);
   const effThousandsSep = tkiDirect?.thousands_separator || (String(tkiDirect?.currency_symbol || "").trim() === "€" ? "." : ",");
-  job = normalizeJobMoneyFieldsForSave(job, effThousandsSep);
+  job = normalizeJobClientFieldsForSave(normalizeJobMoneyFieldsForSave(job, effThousandsSep));
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
 
   // Validate [SPLIT] against KeyInfo!D16 (via tenant_key_info when pure_entity),

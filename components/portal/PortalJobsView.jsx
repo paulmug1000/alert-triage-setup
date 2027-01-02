@@ -30,6 +30,7 @@ import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
 import { HighlightText } from "../jobsViewHelpers";
 import { CrmRowStatusPills } from "../jobs/JobsRoleExtensions";
 import { copyPushedDateFields, resolveJobDisplayDates } from "../../utils/pipelineDateShiftHelpers";
+import { formatClientNameDisplay, isNoClientNamePlaceholder, normalizeEditableClientName } from "../../utils/noClientNameHelpers";
 import PortalJobEditModal, { formInputStyle } from "./PortalJobEditModal";
 import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
@@ -1314,7 +1315,7 @@ export default function PortalJobsView({
           const opt = key !== undefined ? optimisticJobs[key] : null;
           if (opt?._deletedOptimistic) {
             const sameIdentity = !opt._deletedJobName || (
-              String(j.client || "").trim().toLowerCase() === opt._deletedClient &&
+              normalizeEditableClientName(j.client).toLowerCase() === opt._deletedClient &&
               String(j.jobName || "").trim().toLowerCase() === opt._deletedJobName
             );
             if (sameIdentity) return null;
@@ -1750,11 +1751,11 @@ export default function PortalJobsView({
     const set = new Set();
     (data?.existingClients || []).forEach((c) => {
       const s = String(c || "").trim();
-      if (s) set.add(s);
+      if (s && !isNoClientNamePlaceholder(s)) set.add(s);
     });
     (jobsData?.all || []).forEach((j) => {
       const s = String(j?.client || "").trim();
-      if (s) set.add(s);
+      if (s && !isNoClientNamePlaceholder(s)) set.add(s);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [data?.existingClients, jobsData?.all]);
@@ -2879,9 +2880,9 @@ export default function PortalJobsView({
         ...job,
         id: job.id,
         rowNumber: firstM.rowNumber || job.rowNumber,
-        client: job.client || "",
+        client: normalizeEditableClientName(job.client),
         jobName: job.seriesName || job.jobName || "",
-        originalClient: job.client || "",
+        originalClient: normalizeEditableClientName(job.client),
         originalSeriesName: job.seriesName || job.jobName || "",
         type: "Confirmed",
         likelihood: "100%",
@@ -2963,7 +2964,8 @@ export default function PortalJobsView({
       originalType: job?.type || "",
       originalIsVariableRetainer: Boolean(job?.isVariableRetainer),
       originalCopiedToConf: Boolean(job?.copiedToConf || job?.copiedToConfirmed),
-      originalClient: job?.client || "",
+      client: normalizeEditableClientName(job?.client),
+      originalClient: normalizeEditableClientName(job?.client),
       originalJobName: job?.jobName || "",
       originalProjectCode: job?.projectCode || "",
       invoiceFrequency: detectRetainerCadence(job).intervalMonths === 3 ? "quarterly" : "monthly",
@@ -3024,12 +3026,12 @@ export default function PortalJobsView({
     const targetJobId = String(externalOpenJobTarget.jobId || externalOpenJobTarget.jobUuid || "").trim();
     const rawCode = String(externalOpenJobTarget.projectCode || "").trim().toLowerCase();
     const targetCode = ["-", "n/a", "none"].includes(rawCode) ? "" : rawCode;
-    const targetCustomer = String(
+    const targetCustomer = normalizeEditableClientName(
       externalOpenJobTarget.customerName ||
       externalOpenJobTarget.endClientName ||
       (typeof externalOpenJobTarget.client === "string" ? externalOpenJobTarget.client : "") ||
       ""
-    ).trim().toLowerCase();
+    ).toLowerCase();
     const rawJobStr = String(externalOpenJobTarget.jobName || "").trim();
     const strippedVarTag = rawJobStr.replace(/\s*\[VAR-RET:[^\]]*\]/i, "").trim();
     const strippedMonthSuffix = strippedVarTag.replace(/\s+-\s+[A-Za-z]{3,9}\s+\d{2,4}$/, "").trim();
@@ -3080,7 +3082,7 @@ export default function PortalJobsView({
         const targetLower = rawJobStr.toLowerCase();
         const byCustName = pool.find(
           (j) =>
-            String(j?.client || "").trim().toLowerCase() === targetCustomer &&
+            normalizeEditableClientName(j?.client).toLowerCase() === targetCustomer &&
             (String(j?.jobName || "").trim().toLowerCase() === targetLower ||
               String(j?.seriesName || "").trim().toLowerCase() === targetLower)
         );
@@ -3135,7 +3137,7 @@ export default function PortalJobsView({
     };
     if (!matched && nameCandidates.length > 0) {
       const customerNameMatches = candidates.filter((j) => {
-        const jCust = String(j?.client || "").trim().toLowerCase();
+        const jCust = normalizeEditableClientName(j?.client).toLowerCase();
         if (targetCustomer && jCust !== targetCustomer) return false;
         return matchesJobNames(j);
       });
@@ -3598,7 +3600,7 @@ export default function PortalJobsView({
       if (canManageAdvanced) {
         setCrmUnlockPrompt({
           crmDisplayName,
-          jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+          jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
           isConfirmed: false,
         });
       } else {
@@ -3650,7 +3652,7 @@ export default function PortalJobsView({
       if (canManageAdvanced) {
         setCrmUnlockPrompt({
           crmDisplayName,
-          jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+          jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
           isConfirmed: true,
         });
       } else {
@@ -3789,7 +3791,7 @@ export default function PortalJobsView({
             if (mKey !== undefined && mKey !== null) {
               next[mKey] = {
                 _deletedOptimistic: true,
-                _deletedClient: String(m.client || targetJob.client || "").trim().toLowerCase(),
+                _deletedClient: normalizeEditableClientName(m.client || targetJob.client || "").toLowerCase(),
                 _deletedJobName: String(m.jobName || "").trim().toLowerCase(),
               };
             }
@@ -3799,7 +3801,7 @@ export default function PortalJobsView({
         if (jobKey !== undefined && jobKey !== null) {
           next[jobKey] = {
             _deletedOptimistic: true,
-            _deletedClient: String(targetJob.client || "").trim().toLowerCase(),
+            _deletedClient: normalizeEditableClientName(targetJob.client || "").toLowerCase(),
             _deletedJobName: String(targetJob.jobName || "").trim().toLowerCase(),
           };
         }
@@ -3831,8 +3833,9 @@ export default function PortalJobsView({
   const handleSaveJob = async (e, { confirmFormulaOverride = false, closedMonthSpreadMode = "" } = {}) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (isReadOnly) return;
-    if (!editingJob.client?.trim() || !editingJob.jobName?.trim()) {
-      setSaveError("Client name and job name are required.");
+    const allowBlankClient = Boolean(isPersistedEditingJob && !normalizeEditableClientName(editingJob.originalClient));
+    if ((!allowBlankClient && !editingJob.client?.trim()) || !editingJob.jobName?.trim()) {
+      setSaveError(allowBlankClient ? "Job name is required." : "Client name and job name are required.");
       return;
     }
 
@@ -4221,6 +4224,7 @@ export default function PortalJobsView({
         ? `${targetType.toLowerCase()}-${resData.rowNumber}`
         : (resData.jobUuid ? `${targetType.toLowerCase()}-${resData.jobUuid}` : savedJob.id);
       savedJob.id = canonicalId;
+      savedJob.client = formatClientNameDisplay(jobToSave.client);
       savedJob.type = targetType;
       savedJob.revNum = isNaN(parsedRev) ? 0 : parsedRev;
       savedJob.costsNum = isNaN(parsedDc) ? 0 : parsedDc;
@@ -4296,7 +4300,7 @@ export default function PortalJobsView({
     const rowsData = (filteredJobs || []).map((j) => {
       const effDates = resolveJobDisplayDates(j);
       return [
-        j.type || "", j.client || "", j.jobName || "", j.projectRetainer || "",
+        j.type || "", formatClientNameDisplay(j.client), j.jobName || "", j.projectRetainer || "",
         j.revenue ? formatGBP(j.revenue) : "",
         ...(dcUi.showJobDirectCosts ? [j.directCosts ? formatGBP(j.directCosts) : ""] : []),
         formatLikelihood(j.likelihood) || "", formatDateDMmmYy(effDates.displayStartDate), formatDateDMmmYy(effDates.displayEndDate),

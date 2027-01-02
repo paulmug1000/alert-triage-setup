@@ -38,6 +38,7 @@ import {
 } from "../relationalJobsService.js";
 import { preloadClientRelationalInputsBundle } from "../relationalInputsService.js";
 import { isPlaceholderExpense, formatInvoiceRefForDisplay } from "../../utils/helpers.js";
+import { createEmptyLearnedMatchingBundle, isSmartMatchingEnabled } from "../../utils/matchingLearningEngine.js";
 import { preloadClientRelationalMasterBundle } from "../relationalMasterService.js";
 import {
   buildJobInvoiceOriginalSendPatch,
@@ -798,9 +799,10 @@ export async function loadPureAutomatorRepo(
       .catch(() => null),
   ]);
 
-  const matchingLearningBundle = matchingLearningBundleRes || null;
-
   const tenantKeyInfo = tenantKeyInfoRes || {};
+  const matchingLearningBundle = isSmartMatchingEnabled(tenantKeyInfo)
+    ? (matchingLearningBundleRes || null)
+    : createEmptyLearnedMatchingBundle(false);
   const dualCal = tenantKeyInfo?.fy_start_date
     ? computeDualFyCalendars(tenantKeyInfo)
     : null;

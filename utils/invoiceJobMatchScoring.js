@@ -565,7 +565,7 @@ export function scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparat
   }
 
   // Direct costs scoring (aligned with expense alert card matching in triageAnalyzerExpenseAndCrmService)
-  const supplierText = String(item.supplier || "").trim();
+  const supplierText = String(item.supplier || item.supplierName || item.contactName || "").trim();
   const descParts = [
     item.displayDescription || "",
     item.secondaryDescription || "",
@@ -756,11 +756,35 @@ export function scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparat
     }
   }
 
-  // Signal 6: Date proximity
+  let learnedJobPts = 0;
+  let learnedMatchedVia = "";
+  if (activeBundle?.enabled) {
+    const learnedExp = evaluateLearnedExpenseJobMatch(
+      activeBundle,
+      { supplierName: supplierText, description: descText, reference: item.reference || "" },
+      job
+    );
+    if (learnedExp.matched) {
+      learnedMatchedVia = learnedExp.matchedVia || "";
+      if (learnedExp.tier === "confirmed") learnedJobPts = Math.max(learnedJobPts, learnedMatchedVia === "supplier_phrase" ? 65 : 58);
+      else if (learnedExp.tier === "high") learnedJobPts = Math.max(learnedJobPts, 50);
+      else learnedJobPts = Math.max(learnedJobPts, 38);
+      hasIdentityMatch = true;
+    }
+  }
+
+  // Signal 6: Date proximity (including nearest upcoming month for Variable Retainers on prior-month bills)
   const itemYm = toAssignmentMonthKey(item.recDate || item.txnDate);
   const jobYm = toAssignmentMonthKey(job.startDate);
   if (job.isVariableRetainer && itemYm && jobYm && itemYm === jobYm) {
     datePts = 15;
+  } else if (job.isVariableRetainer && billDateYmd) {
+    const vStartYmd = parseInvoiceDateToYmd(job.startDate || "");
+    if (vStartYmd) {
+      const vDiff = Math.abs(diffDaysBetweenYmd(billDateYmd, vStartYmd) ?? 9999);
+      if (vDiff <= 35) datePts = Math.max(datePts, 10);
+      else if (vDiff <= 65) datePts = Math.max(datePts, 6);
+    }
   }
   if (billDateYmd && matchedSlot?.dateYmd) {
     const rawDiff = diffDaysBetweenYmd(billDateYmd, matchedSlot.dateYmd);
@@ -783,20 +807,6 @@ export function scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparat
       if (afterStart !== null && afterStart >= -31 && (beforeEnd === null || beforeEnd >= -35)) {
         datePts = 5;
       }
-    }
-  }
-
-  let learnedJobPts = 0;
-  if (activeBundle?.enabled) {
-    const learnedExp = evaluateLearnedExpenseJobMatch(
-      activeBundle,
-      { supplierName: supplierText, description: descText, reference: item.reference || "" },
-      job
-    );
-    if (learnedExp.matched) {
-      if (learnedExp.tier === "confirmed") learnedJobPts = Math.max(learnedJobPts, learnedExp.matchedVia === "supplier_phrase" ? 65 : 58);
-      else if (learnedExp.tier === "high") learnedJobPts = Math.max(learnedJobPts, 50);
-      else learnedJobPts = Math.max(learnedJobPts, 38);
     }
   }
 
@@ -903,6 +913,7 @@ export function findTopOptionAJobMatch(itemType, item, jobsById = {}, { thousand
   let bestStartYmd = "";
   let bestRowNum = Infinity;
   let bestName = "";
+  const billDateYmd = !isInvoice ? parseInvoiceDateToYmd(item?.recDate || item?.txnDate || "") : "";
 
   for (const job of jobs) {
     const score = scoreOptionAJobCandidate(itemType, item, job, { thousandsSeparator, learnedBundle });
@@ -925,7 +936,9 @@ export function findTopOptionAJobMatch(itemType, item, jobsById = {}, { thousand
       isBetter = true;
     } else if (score === bestScore) {
       if (budgetFits !== bestBudgetFits) isBetter = budgetFits;
-      else if (startYmd !== bestStartYmd) isBetter = startYmd > bestStartYmd;
+      else if (startYmd !== bestStartYmd) isBetter = billDateYmd && startYmd && bestStartYmd
+        ? Math.abs(diffDaysBetweenYmd(billDateYmd, startYmd) ?? 9999) < Math.abs(diffDaysBetweenYmd(billDateYmd, bestStartYmd) ?? 9999)
+        : startYmd > bestStartYmd;
       else if (rowNum !== bestRowNum) isBetter = rowNum < bestRowNum;
       else isBetter = name.localeCompare(bestName) < 0;
     }

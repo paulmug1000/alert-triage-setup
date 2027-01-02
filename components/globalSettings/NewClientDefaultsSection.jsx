@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import HelpTooltip from "../HelpTooltip";
 import { parseAccountingFloat } from "../../utils/helpers";
 import {
@@ -100,10 +100,19 @@ function formatFrequencyLabel(freq) {
 export default function NewClientDefaultsSection({
   value,
   onChange,
+  initialProfileKey = "standard",
   isAdmin = false,
   isReadOnly = false,
 }) {
-  const [activeProfileKey, setActiveProfileKey] = useState("standard");
+  const [activeProfileKey, setActiveProfileKey] = useState(() =>
+    initialProfileKey === "selfServe" ? "selfServe" : "standard"
+  );
+
+  useEffect(() => {
+    if (initialProfileKey === "selfServe" || initialProfileKey === "standard") {
+      setActiveProfileKey(initialProfileKey);
+    }
+  }, [initialProfileKey]);
   const [pctDrafts, setPctDrafts] = useState({});
   const [numDrafts, setNumDrafts] = useState({});
   const [expandedAuto, setExpandedAuto] = useState({

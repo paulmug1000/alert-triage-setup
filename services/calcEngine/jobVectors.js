@@ -141,67 +141,54 @@ export function parseDateToExcelSerial(val) {
     return utcYmdToSerial(val.getUTCFullYear(), val.getUTCMonth() + 1, val.getUTCDate());
   }
   const s = String(val).trim();
-  if (!s) return null;
-
-  // Numeric serial stored as string (ignore small numbers like "30" unless clearly a modern date serial > 10000)
+  if (!s || s === "—" || s === "-" || /^(?:tbc|tbd|n\/?a|unknown|pending|no end date)\b/i.test(s) || /^q[1-4]\b/i.test(s)) return null;
   if (/^\d+(\.\d+)?$/.test(s)) {
     const n = Number(s);
     return Number.isFinite(n) && n > 10000 ? Math.trunc(n) : null;
   }
-
-  // ISO YYYY-MM-DD (optionally with timestamp)
-  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
-  if (m) {
-    const y = Number(m[1]);
-    const mo = Number(m[2]);
-    const d = Number(m[3]);
-    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
-  }
-
-  // UK DD/MM/YYYY or D/M/YY
+  const toSerialIfValid = (y, mo, d) => {
+    const yr = y < 100 ? y + (y >= 70 ? 1900 : 2000) : y;
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= daysInUtcMonth(yr, mo) ? utcYmdToSerial(yr, mo, d) : null;
+  };
+  let m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:[T\s].*)?$/);
+  if (m) return toSerialIfValid(Number(m[1]), Number(m[2]), Number(m[3]));
   m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m) return toSerialIfValid(Number(m[3]), Number(m[2]), Number(m[1]));
+  m = s.match(/^(\d{1,2})[\s\-\/]+([A-Za-z]{3,9})[\s\-\/]+(\d{2,4})$/);
   if (m) {
-    const d = Number(m[1]);
-    const mo = Number(m[2]);
-    let y = Number(m[3]);
-    if (y < 100) y += y >= 70 ? 1900 : 2000;
-    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
-  }
-
-  // D-MMM-YY or D-MMM-YYYY or D MMM YYYY (e.g., "1-Apr-25", "30 Sep 2026")
-  m = s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3,9})[\s\-](\d{2,4})$/);
-  if (m) {
-    const d = Number(m[1]);
     const mo = MONTH_INDEX_BY_ABBR.get(m[2].slice(0, 3).toLowerCase());
-    let y = Number(m[3]);
-    if (y < 100) y += y >= 70 ? 1900 : 2000;
-    if (mo && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
+    return mo ? toSerialIfValid(Number(m[3]), mo, Number(m[1])) : null;
   }
-
-  // MMM-YY / MMM YYYY fallback -> 1st of month
-  m = s.match(/^([A-Za-z]{3,9})[\s\-](\d{2,4})$/);
+  m = s.match(/^([A-Za-z]{3,9})[\s\-\/]+(\d{2,4})$/);
   if (m) {
     const mo = MONTH_INDEX_BY_ABBR.get(m[1].slice(0, 3).toLowerCase());
-    let y = Number(m[2]);
-    if (y < 100) y += y >= 70 ? 1900 : 2000;
-    if (mo) return utcYmdToSerial(y, mo, 1);
+    return mo ? toSerialIfValid(Number(m[2]), mo, 1) : null;
   }
-
-  // Timezone-safe UTC parse for non-ISO month-name date-only strings like "May 15, 2026" (B01-16)
-  if (!/(?:[Zz]|[+\-]\d{2}:?\d{2}|GMT|UTC|\d{1,2}:\d{2})$/i.test(s)) {
-    const parsedUtc = Date.parse(`${s} UTC`);
-    if (Number.isFinite(parsedUtc)) {
-      const dt = new Date(parsedUtc);
-      return utcYmdToSerial(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
-    }
+  // Strict anchored fallback for US/RFC English month-name dates only (rejects "TBC 2025", "Q2 2025", etc.)
+  const sm = s.match(STRICT_EN_DATE_US_RE);
+  if (sm) {
+    const mo = MONTH_INDEX_BY_ABBR.get(sm[1].slice(0, 3).toLowerCase());
+    return mo ? toSerialIfValid(Number(sm[3]), mo, Number(sm[2])) : null;
   }
-  const parsed = Date.parse(s);
-  if (Number.isFinite(parsed)) {
-    const dt = new Date(parsed);
-    return utcYmdToSerial(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  const rfc = s.match(STRICT_EN_DATE_RFC_RE);
+  if (rfc) {
+    const mo = MONTH_INDEX_BY_ABBR.get(rfc[2].slice(0, 3).toLowerCase());
+    return mo ? toSerialIfValid(Number(rfc[3]), mo, Number(rfc[1])) : null;
+  }
+  const wd = s.match(STRICT_EN_DATE_WD_RE);
+  if (wd) {
+    const mo = MONTH_INDEX_BY_ABBR.get(wd[1].slice(0, 3).toLowerCase());
+    return mo ? toSerialIfValid(Number(wd[3]), mo, Number(wd[2])) : null;
   }
   return null;
 }
+
+const EN_MO_RE_SRC = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?";
+const EN_WD_RE_SRC = "(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)";
+const EN_TIME_TAIL_SRC = "(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:AM|PM|Z|GMT|UTC|[+-]\\d{2}:?\\d{2}))?)?";
+const STRICT_EN_DATE_US_RE = new RegExp(`^(${EN_MO_RE_SRC})\\s+(\\d{1,2}),?\\s+(\\d{4}|\\d{2})${EN_TIME_TAIL_SRC}$`, "i");
+const STRICT_EN_DATE_RFC_RE = new RegExp(`^${EN_WD_RE_SRC},?\\s+(\\d{1,2})\\s+(${EN_MO_RE_SRC})\\s+(\\d{4})${EN_TIME_TAIL_SRC}$`, "i");
+const STRICT_EN_DATE_WD_RE = new RegExp(`^${EN_WD_RE_SRC}\\s+(${EN_MO_RE_SRC})\\s+(\\d{1,2})\\s+(\\d{4})${EN_TIME_TAIL_SRC}$`, "i");
 
 // ============================================================================
 // INTERNAL NUMERIC / FORMULA / SPLIT HELPERS

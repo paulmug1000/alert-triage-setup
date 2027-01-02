@@ -13,7 +13,8 @@
 
 import { synthesizeAccountingInvoiceRow } from "../relationalMasterService.js";
 import { formatInvoiceNoByRule_ } from "../invoiceMatchingHelpers.js";
-import { normalizeInvoiceRef } from "../nativeInvoiceAutomatorService.js";
+import { parseMoney } from "../../utils/formatMoney.js";
+import { normalizeInvoiceRef, parsePaymentDate_ } from "../nativeInvoiceAutomatorService.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -26,11 +27,7 @@ function round2_(n) {
 }
 
 function parseMoneyLocal_(val) {
-  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
-  if (val === null || val === undefined || val === "") return 0;
-  const cleaned = String(val).replace(/[^0-9.\-]/g, "");
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : 0;
+  return parseMoney(val, 0);
 }
 
 function parsePaymentArrayLocal_(raw) {
@@ -47,12 +44,7 @@ function parsePaymentArrayLocal_(raw) {
 }
 
 function parsePaymentDateLocal_(val) {
-  if (!val) return null;
-  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
-  const s = String(val).trim();
-  if (!s) return null;
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? null : d;
+  return parsePaymentDate_(val);
 }
 
 /**

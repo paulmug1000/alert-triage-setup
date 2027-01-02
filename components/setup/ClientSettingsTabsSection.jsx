@@ -4154,6 +4154,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                   }
                   clientName={selectedClientName}
                   canManageLearnedMappings={Boolean(effectiveIsAdmin)}
+                  isReadOnly={Boolean(user?.isReadOnly)}
                 />
               )}
 

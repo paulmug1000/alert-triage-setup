@@ -25,7 +25,7 @@
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
 import { buildAccountingInvoicePaymentSummary_ } from "./pureInvoiceAutomatorHelpers.js";
-import { evaluateLearnedInvoiceClientMatch, evaluateLearnedPartyVatDefault } from "../../utils/matchingLearningEngine.js";
+import { buildLearnedAwareClientScorer, evaluateLearnedInvoiceClientMatch, evaluateLearnedPartyVatDefault } from "../../utils/matchingLearningEngine.js";
 import { compileAccountingPaymentsToTranches } from "../../utils/paymentTranchesEngine.js";
 import {
   loadClientCustomerPaymentStats,
@@ -2284,20 +2284,6 @@ export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
 // 4. PART-PAID INVOICE SPLIT & FULL-PAYMENT RESOLUTION ON REPO
 // ============================================================================
 
-function parsePaymentArrayLocal_(rawVal) {
-  if (!rawVal) return [];
-  if (Array.isArray(rawVal)) return rawVal;
-  if (typeof rawVal === "string" && rawVal.trim().startsWith("[")) {
-    try {
-      const parsed = JSON.parse(rawVal);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
-
 function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date() } = {}) {
   const logs = [];
   let updateCount = 0;
@@ -3633,6 +3619,9 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
           isPlaceholderInvoice_,
           normalizeInvoiceRef
         );
+        const learnedClientScorer = repo.matchingLearningBundle?.enabled
+          ? buildLearnedAwareClientScorer(scoreClientMatch_, repo.matchingLearningBundle, { minTier: "confirmed" })
+          : scoreClientMatch_;
         let invLevelGuardBlocked = false;
         if (nonZeroLines.length >= 2) {
           const mg = evaluateMultiJobLineGuard_({
@@ -3642,7 +3631,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
             knownCodesMap,
             invoiceMethod,
             sourceAmountPence: Math.round(srcNet * 100),
-            scoreClientMatchFn: scoreClientMatch_,
+            scoreClientMatchFn: learnedClientScorer,
             normalizeTextFn: normalizeClientMatchText_,
           });
           if (mg?.blocked) {
@@ -3800,7 +3789,11 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
 
         maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef);
         const _learnedInvVat = repo.matchingLearningBundle?.enabled ? evaluateLearnedPartyVatDefault(repo.matchingLearningBundle, "inv_contact", srcClient) : null;
-        if (_learnedInvVat?.tier === "confirmed" && _learnedInvVat.vatApplicable && !job.vat_applicable) { job.vat_applicable = _learnedInvVat.vatApplicable; }
+        if (_learnedInvVat?.tier === "confirmed" && _learnedInvVat.vatApplicable && !job.vat_applicable) {
+          job.vat_applicable = _learnedInvVat.vatApplicable;
+          repo.syncJobRawScalars?.(job, { vat_applicable: job.vat_applicable });
+          repo.upsertJob?.("Confirmed", job);
+        }
 
         const placedInv = upsertSlotInvoiceOnJob_(repo, job, rowOffset, slotIdx, (inv) => {
           const wasPlaceholder = !inv.invoice_ref || isPlaceholderInvoice_(inv.invoice_ref);

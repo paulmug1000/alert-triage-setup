@@ -1687,7 +1687,7 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         ignoredByEmail,
         ignoredByName,
         ...(cleanReviewAfterDate ? { reviewAfterDate: cleanReviewAfterDate } : {}),
-        ...(alsoIgnoreInInbox ? { permanentlyIgnoredInInbox: true } : {}),
+        ...(alsoIgnoreInInbox && String(alert?.data?.flags?.[0] || "").trim() === "1" && !isCrmIgnore ? { permanentlyIgnoredInInbox: true } : {}),
       });
       if (memoryRow && (!memoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow.clientName))) {
         rowsToUpdate.push({ rowIndex: memoryRow.rowIndex, row: { ...memoryRow, status: "ignored", ignoreReason: ignoreReason || "", dataSnapshot } });
@@ -1821,20 +1821,22 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
             spreadsheetId: grp.spreadsheetId,
           }).catch(() => null);
           if (!sbCtx?.clientId) continue;
-          const ignRes = await ignoreAccountingItemsForClient({
-            clientId: sbCtx.clientId,
-            clientName: sbCtx.clientName || grp.clientName,
-            clientSheetId: sbCtx.clientSheetId || "",
-            masterSheetId: sbCtx.masterSheetId || "",
-            items: grp.items,
-            ignoreReason: ignoreReason || "",
-            sessionUser,
-            sheets,
-            acSheetId: acId,
-            skipAlertSync: true,
-            skipActivityLog: true,
-          });
-          inboxIgnoredCount += ignRes.ignoredCount || 0;
+          for (let ci = 0; ci < grp.items.length; ci += 100) {
+            const ignRes = await ignoreAccountingItemsForClient({
+              clientId: sbCtx.clientId,
+              clientName: sbCtx.clientName || grp.clientName,
+              clientSheetId: sbCtx.clientSheetId || "",
+              masterSheetId: sbCtx.masterSheetId || "",
+              items: grp.items.slice(ci, ci + 100),
+              ignoreReason: ignoreReason || "",
+              sessionUser,
+              sheets,
+              acSheetId: acId,
+              skipAlertSync: true,
+              skipActivityLog: true,
+            });
+            inboxIgnoredCount += ignRes.ignoredCount || 0;
+          }
         }
       } catch (inboxIgnErr) {
         console.warn("[handleBulkIgnoreAlerts] alsoIgnoreInInbox warning:", inboxIgnErr?.message || inboxIgnErr);
@@ -2773,18 +2775,28 @@ export async function handleUnignoreAlert(req, res, sheets) {
       summary: `Unignored alert: ${memoryRow.alertType || memoryRow.alertSummary}`,
       details: { fingerprintHash, alertType: memoryRow.alertType, clientName: memoryRow.clientName }
     });
-    if (memoryRow.cachedOptionsJSON) {
-      scheduleWaitUntil_(async () => {
-        const { mirrorUnignoreAlertToPulseAlerts } = await import("./relationalAlertsService.js");
-        await mirrorUnignoreAlertToPulseAlerts({
-          fingerprintHash,
-          clientName: memoryRow.clientName || "",
-        });
-      }, 0);
-    }
+    scheduleWaitUntil_(async () => {
+      const { mirrorUnignoreAlertToPulseAlerts } = await import("./relationalAlertsService.js");
+      await mirrorUnignoreAlertToPulseAlerts({
+        fingerprintHash,
+        clientName: memoryRow.clientName || "",
+      });
+    }, 0);
     scheduleWaitUntil_(async () => {
       let snap = null;
       try { snap = memoryRow.dataSnapshot ? JSON.parse(memoryRow.dataSnapshot) : null; } catch (_) { }
+      if (snap?.permanentlyIgnoredInInbox && (snap.invoiceNo || snap.transactionId)) {
+        const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+        const { unignoreAccountingItemsForClient } = await import("./ignoredAccountingItemsService.js");
+        const sbCtx = await resolveSupabaseSheetContext({ clientName: memoryRow.clientName || "" }).catch(() => null);
+        if (sbCtx?.clientId) {
+          await unignoreAccountingItemsForClient({
+            clientId: sbCtx.clientId,
+            itemType: snap.invoiceNo ? "invoice" : "direct_cost",
+            itemKeys: [String(snap.invoiceNo || snap.transactionId).trim()],
+          }).catch(() => {});
+        }
+      }
       await recordAlertUnignoreFeedback({
         clientName: memoryRow.clientName || "",
         alert: snap || { alertType: memoryRow.alertType, clientName: memoryRow.clientName },

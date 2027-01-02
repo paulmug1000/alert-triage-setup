@@ -16,6 +16,7 @@ import { PushedDateIcon } from "../PushedDateIndicator";
 import JobCommissionsModal from "../JobCommissionsModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../utils/pulseNotesKeys";
+import { NO_CLIENT_NAME_LABEL, formatClientNameDisplay, normalizeEditableClientName } from "../../utils/noClientNameHelpers";
 import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
 import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, MarkPipelineAlreadyConfirmedButton, AdminDeleteJobDiagnostics, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
 import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
@@ -470,7 +471,7 @@ export default function PortalJobEditModal({ ctx }) {
                 onRequestUnlock={() =>
                   setCrmUnlockPrompt({
                     crmDisplayName,
-                    jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                    jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
                     isConfirmed: String(editingJob.type || "").toLowerCase() === "confirmed",
                   })
                 }
@@ -525,15 +526,19 @@ export default function PortalJobEditModal({ ctx }) {
                   )}
 
                   {/* Row 1: Client Name (25%) | Job Name (75%) */}
+                  {(() => {
+                    const isClientRequired = !(isPersistedEditingJob && !normalizeEditableClientName(editingJob.originalClient));
+                    return (
                   <div className="modal-form-row modal-form-row-1" style={{ display: "grid", gridTemplateColumns: "1fr 3fr", gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("client")}>
-                      <label style={formLabelStyle} title="Compulsory field">Client name *</label>
+                      <label style={formLabelStyle} title={isClientRequired ? "Compulsory field" : undefined}>{isClientRequired ? "Client name *" : "Client name"}</label>
                       <input
                         type="text"
-                        required
+                        required={isClientRequired}
                         list="pulse-jobs-existing-clients-list"
                         disabled={isEditFieldLocked("client")}
                         title={getFieldLockTitle("client")}
+                        placeholder={NO_CLIENT_NAME_LABEL}
                         value={editingJob.client || ""}
                         onChange={(e) => setEditingJob({ ...editingJob, client: e.target.value })}
                         style={getFieldInputStyle("client", false)}
@@ -557,6 +562,8 @@ export default function PortalJobEditModal({ ctx }) {
                       />
                     </div>
                   </div>
+                    );
+                  })()}
 
                   {/* Row 2: Type | Status | Invoicing frequency (Retainer) | % likelihood (Pipeline) */}
                   {(() => {
@@ -835,7 +842,7 @@ export default function PortalJobEditModal({ ctx }) {
                           jobUuid: editingJob.jobUuid || null,
                           tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
                           rowNum: editingJob.rowNumber,
-                          jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                          jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
                           fieldType,
                           currentLink: currentLink || null,
                         })
@@ -880,7 +887,7 @@ export default function PortalJobEditModal({ ctx }) {
                                       jobUuid: editingJob.jobUuid || null,
                                       tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
                                       rowNum: editingJob.rowNumber,
-                                      jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                      jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
                                       fieldType: "revenue",
                                       currentLink: editingJob.externalSheetLinks?.revenue || null,
                                     })
@@ -1167,7 +1174,7 @@ export default function PortalJobEditModal({ ctx }) {
                                   jobUuid: editingJob.jobUuid || null,
                                   tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
                                   rowNum: editingJob.rowNumber,
-                                  jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                  jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
                                   fieldType: "revenue",
                                   currentLink: editingJob.externalSheetLinks?.revenue || null,
                                 })
@@ -1307,7 +1314,7 @@ export default function PortalJobEditModal({ ctx }) {
                                   jobUuid: editingJob.jobUuid || null,
                                   tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
                                   rowNum: editingJob.rowNumber,
-                                  jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                  jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
                                   fieldType: "directCosts",
                                   currentLink: editingJob.externalSheetLinks?.directCosts || null,
                                 })
@@ -1857,7 +1864,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                       jobUuid: mf.jobUuid || null,
                                                       tabName: monthTabName,
                                                       rowNum: mf.rowNumber,
-                                                      jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""} (${mf.monthLabel})`,
+                                                      jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""} (${mf.monthLabel})`,
                                                       fieldType: "revenue",
                                                       currentLink: mf.externalSheetLinks?.revenue || null,
                                                     })
@@ -1992,7 +1999,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                       jobUuid: mf.jobUuid || null,
                                                       tabName: monthTabName,
                                                       rowNum: mf.rowNumber,
-                                                      jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""} (${mf.monthLabel})`,
+                                                      jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""} (${mf.monthLabel})`,
                                                       fieldType: "directCosts",
                                                       currentLink: mf.externalSheetLinks?.directCosts || null,
                                                     })
@@ -2333,7 +2340,7 @@ export default function PortalJobEditModal({ ctx }) {
                         externalSheetLinkingEnabled={Boolean(externalSheetLinkingEnabled)}
                         isSysAdmin={Boolean(isSysAdmin)}
                         invoiceNumberFormatting={invoiceNumberFormatting || "Full"}
-                        jobLabel={`${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`}
+                        jobLabel={`${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`}
                         tabName={String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed"}
                         externalLinkSaveSeq={extLinkSaveSeq}
                         onOpenExternalFieldLink={(linkTarget) => setExtLinkModalTarget(linkTarget)}
@@ -2607,7 +2614,7 @@ export default function PortalJobEditModal({ ctx }) {
                             onRequireUnlock={() =>
                               setCrmUnlockPrompt({
                                 crmDisplayName,
-                                jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
+                                jobLabel: `${formatClientNameDisplay(editingJob.client)} - ${editingJob.jobName || ""}`,
                                 isConfirmed: false,
                               })
                             }
@@ -2916,7 +2923,7 @@ export default function PortalJobEditModal({ ctx }) {
               <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 12px", marginBottom: "12px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 <div style={{ marginBottom: "4px" }}>
                   <span style={{ color: "#7f1d1d", fontWeight: 600, display: "inline-block", width: "64px" }}>Client:</span>
-                  <strong style={{ color: "#1e293b" }}>{deleteJobPrompt.client || "—"}</strong>
+                  <strong style={{ color: "#1e293b" }}>{formatClientNameDisplay(deleteJobPrompt.client)}</strong>
                 </div>
                 <div>
                   <span style={{ color: "#7f1d1d", fontWeight: 600, display: "inline-block", width: "64px" }}>Status:</span>
@@ -2967,7 +2974,7 @@ export default function PortalJobEditModal({ ctx }) {
                             const k = String(j.jobUuid || j.id || j.rowNumber || i);
                             return (
                               <option key={k} value={k}>
-                                {j.client ? `${j.client} — ` : ""}{j.jobName}
+                                {formatClientNameDisplay(j.client)} — {j.jobName}
                               </option>
                             );
                           })}
@@ -3527,7 +3534,16 @@ export default function PortalJobEditModal({ ctx }) {
           if (savedInfo?.fieldType) {
             setEditingJob((prev) => {
               if (!prev) return prev;
-              const nextLinkVal = (savedInfo.removed || savedInfo.unlinked) ? null : (savedInfo.link || { linked: true });
+              const isUnlink = Boolean(savedInfo.removed || savedInfo.unlinked);
+              const nextLinkVal = isUnlink ? null : (savedInfo.link || { linked: true });
+              const hasSyncedVal = !isUnlink && savedInfo.value !== undefined && savedInfo.value !== null;
+              const scalarFieldKey =
+                savedInfo.fieldType === "revenue" ? "revenue"
+                  : savedInfo.fieldType === "directContractorCosts" ? "contractorCosts"
+                    : savedInfo.fieldType === "directPassthroughCosts" ? "externalCosts"
+                      : savedInfo.fieldType === "directCosts" ? "directCosts"
+                        : null;
+              const scalarPatch = hasSyncedVal && scalarFieldKey ? { [scalarFieldKey]: String(savedInfo.value) } : {};
               if (prev.isVariableRetainerSeries && (savedInfo.jobUuid || savedInfo.rowNum)) {
                 const nextMonths = (prev.varMonthForecasts || []).map((mf) => {
                   const matches = savedInfo.jobUuid
@@ -3536,6 +3552,7 @@ export default function PortalJobEditModal({ ctx }) {
                   if (!matches) return mf;
                   return {
                     ...mf,
+                    ...scalarPatch,
                     externalSheetLinks: {
                       ...(mf.externalSheetLinks || {}),
                       [savedInfo.fieldType]: nextLinkVal,
@@ -3546,6 +3563,7 @@ export default function PortalJobEditModal({ ctx }) {
               }
               return {
                 ...prev,
+                ...scalarPatch,
                 externalSheetLinks: {
                   ...(prev.externalSheetLinks || {}),
                   [savedInfo.fieldType]: nextLinkVal,

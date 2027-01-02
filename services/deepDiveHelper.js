@@ -4,6 +4,7 @@
  */
 
 import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/noEndDateHelpers.js";
+import { formatClientNameDisplay, normalizeEditableClientName } from "../utils/noClientNameHelpers.js";
 import { resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import { resolveOutgoingMonthlyCashAndVatVectors } from "../utils/outgoingsCashScheduleHelpers.js";
 import { filterJobExpensesForBucket, resolveJobDualCostTotals, resolveScenarioDualFlags } from "../utils/scenarioDualDirectCostsHelper.js";
@@ -806,7 +807,7 @@ export const PulseMath = {
       const tContr = hasTierDual
         ? (rawTierContr !== null ? pm(rawTierContr) * fxMult : (dc > tPt ? Math.max(0, dc - tPt) : (isDualV10 && dualFlags?.useContr && dualFlags?.jobCostingPct > 0 && !(job.jobCostingOptOut || job.job_costing_opt_out) ? Math.round(Math.max(0, rev - Math.max(0, tPt)) * dualFlags.jobCostingPct * 100) / 100 : 0)))
         : (matchedTier ? splitPair(dc).c : jobContrDc * fxMult);
-      const retRev = rev * prob, retDC = dc * prob, retContr = tContr * prob, retPt = tPt * prob;
+      const retRev = rev * prob, retDC = (hasTierDual ? tContr + tPt : dc) * prob, retContr = tContr * prob, retPt = tPt * prob;
       if (valueType === "revenue") return isIncomeMode ? retRev - (isDualV10 ? retPt : retDC) : retRev;
       return pickDc(retDC, retContr, retPt);
     }
@@ -868,7 +869,7 @@ export function buildJobLinkTarget(job) {
   const jobId = job.jobUuid ? String(job.jobUuid).trim() : null;
   const retainerSeriesId = job.retainerSeriesId ? String(job.retainerSeriesId).trim() : null;
   const projectCode = String(job.projectCode || "").trim();
-  const customerName = String(job.client || "").trim();
+  const customerName = normalizeEditableClientName(job.client);
   const jobName = seriesName || rawJobName;
   if (!jobId && !retainerSeriesId && !projectCode && !rawJobName && !seriesName) {
     return null;
@@ -1006,11 +1007,12 @@ export const DeepDiveEngine = {
           detail = `Project | ${formattedJobAmount}${datesStr}`;
         }
 
+        const jobClientDisp = formatClientNameDisplay(job.client);
         const jobTarget = buildJobLinkTarget(job);
         results.push({
-          jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
+          jobKey: String(job.jobUuid || job.id || `${jobClientDisp}|${job.jobName || ""}|${job.rowNumber || ""}`),
           ...(jobTarget ? { jobTarget } : {}),
-          client: job.client || "General",
+          client: jobClientDisp,
           name: job.jobName || "",
           jobName: job.jobName || "",
           amount: monthlyAmount,
@@ -1421,7 +1423,7 @@ export const CashDeepDiveEngine = {
               const jobTarget = buildJobLinkTarget(job);
               const invData = {
                 ...(jobTarget ? { jobTarget } : {}),
-                client: job.client,
+                client: formatClientNameDisplay(job.client),
                 jobName: job.jobName,
                 type: job.projectRetainer || "Retainer",
                 ref: ref || "",
@@ -1466,7 +1468,7 @@ export const CashDeepDiveEngine = {
             const jobTarget = buildJobLinkTarget(job);
             const invData = {
               ...(jobTarget ? { jobTarget } : {}),
-              client: job.client,
+              client: formatClientNameDisplay(job.client),
               jobName: job.jobName,
               type: job.projectRetainer || "Project",
               ref: ref || "",
@@ -1646,11 +1648,12 @@ export const CashDeepDiveEngine = {
               const desc = isDirCash
                 ? `Direct cost (Month ${monthCount})`
                 : (ref ? `${ref} (Month ${monthCount})` : `Retainer Month ${monthCount}`);
+              const jobClientDisp = formatClientNameDisplay(job.client);
               const jobTarget = buildJobLinkTarget(job);
               results.push({
-                jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
+                jobKey: String(job.jobUuid || job.id || `${jobClientDisp}|${job.jobName || ""}|${job.rowNumber || ""}`),
                 ...(jobTarget ? { jobTarget } : {}),
-                client: job.client,
+                client: jobClientDisp,
                 name: job.jobName,
                 desc: isPipelineType ? "" : desc,
                 amount: Math.round(amount * 100) / 100,
@@ -1726,15 +1729,16 @@ export const CashDeepDiveEngine = {
               } else if (isSplitTranche && !actualDesc.toLowerCase().includes("part") && !actualDesc.toLowerCase().includes("bal")) {
                 actualDesc = `${actualDesc} (part payment)`;
               }
-              const jobLabel = job.client ? `${job.client} – ${job.jobName || ""}` : (job.jobName || "");
+              const jobClientDisp = formatClientNameDisplay(job.client);
+              const jobLabel = job.jobName ? `${jobClientDisp} – ${job.jobName}` : jobClientDisp;
               const grossRounded = Math.round(leg.amount * 100) / 100;
               const netRounded = Math.round(-Math.abs(leg.rawBaseAmount) * 100) / 100;
               const vatRounded = itemVatYes ? Math.round((grossRounded - netRounded) * 100) / 100 : 0;
               const jobTarget = buildJobLinkTarget(job);
               results.push({
-                jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
+                jobKey: String(job.jobUuid || job.id || `${jobClientDisp}|${job.jobName || ""}|${job.rowNumber || ""}`),
                 ...(jobTarget ? { jobTarget } : {}),
-                client: job.client,
+                client: jobClientDisp,
                 name: job.jobName,
                 desc: isPipelineType ? "" : actualDesc,
                 ...(isDirCash
@@ -1744,7 +1748,7 @@ export const CashDeepDiveEngine = {
                       isVendorTbc: vendorInfo ? vendorInfo.isVendorTbc : false,
                       isPassThrough: vendorInfo ? vendorInfo.isPassThrough : Boolean(isPassThrough),
                       billDesc: isPipelineType ? "" : (vendorInfo?.billDesc || ""),
-                      jobClient: job.client || "",
+                      jobClient: jobClientDisp,
                       jobName: job.jobName || "",
                       jobLabel,
                       amountNet: netRounded,

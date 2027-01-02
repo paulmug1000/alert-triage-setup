@@ -1966,6 +1966,9 @@ export async function invalidateClientSettingsCaches_({
   );
   clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: shouldInvalidateCrmPreview });
   invalidateTenantKeyInfoCache(clientName, clientId || null);
+  if (clientId) {
+    import("./matchingLearningService.js").then((m) => m.invalidateClientMatchingLearningCache?.(clientId)).catch(() => {});
+  }
   invalidateMasterEngineCache(clientName, "master");
   invalidateMasterEngineCache(clientName, "client");
   invalidateClientRelationalFinancialsCache(clientName);
@@ -2006,7 +2009,7 @@ export async function invalidateClientSettingsCaches_({
       invalidationOps.push(del2TierCache(`pma_expenses_${cacheTargetId}`).catch(() => { }));
     }
     invalidationOps.push(
-      invalidatePmaClientCache(cacheTargetId || null, masterSheetId, ["outgoings", "views", "cash", "jobs", "setup", "commissions", "salaries", "settings"]).catch(() => { })
+      invalidatePmaClientCache(cacheTargetId || null, masterSheetId, ["outgoings", "views", "cash", "jobs", "invoices", "setup", "commissions", "salaries", "settings"]).catch(() => { })
     );
   }
   if (shouldRefreshDirectory) {

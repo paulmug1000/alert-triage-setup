@@ -598,7 +598,7 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
     const TOLERANCE = 1.00;
 
     for (const job of confirmedJobs) {
-      if (!job.revenueRaw || !job.startRaw) continue;
+      if (!job.startRaw) continue;
       const directCostsAmt = parseMoney_(job.directCostsRaw);
       if (directCostsAmt <= 0) continue;
       if (!job.jobName) continue;
@@ -841,18 +841,19 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
       let earliestOverdueMilestoneDate = null;
       let displayEndDate = endDateFinite ? fmtDateShort_(endDate) : "No end date";
       if (isVarRet) {
-        if (!endDateFinite || today.getTime() - endDate.getTime() <= postEndGraceMs) continue;
+        if (!endDateFinite || Math.round((today.getTime() - endDate.getTime()) / 86400000) <= graceDays) continue;
         expTriggerKind = "var_retainer";
-      } else if (endDateFinite && today.getTime() - endDate.getTime() > postEndGraceMs) {
+      } else if (endDateFinite && Math.round((today.getTime() - endDate.getTime()) / 86400000) > graceDays) {
         expTriggerKind = "completed";
       } else if (!endDateFinite) {
         if (!startDate) continue;
         let latestAnchor = startDate;
         for (const exp of job.allExpenses) {
-          const rd = parseConfirmedDate_(exp.receivedDateRaw);
+          if (/^PLACE-EXP/i.test(String(exp.externalAppId || "").trim())) continue;
+          const rd = parseConfirmedDate_(exp.originalReceivedDate) || parseConfirmedDate_(exp.receivedDateRaw);
           if (rd && rd > latestAnchor) latestAnchor = rd;
         }
-        if (today.getTime() - latestAnchor.getTime() > SIXTY_DAYS_MS) {
+        if (Math.round((today.getTime() - latestAnchor.getTime()) / 86400000) > 60) {
           expTriggerKind = "open_ended";
         } else {
           continue;
@@ -868,8 +869,8 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
           const hasExplicitMarker = Boolean(idStr || descStr || stStr);
           if (!hasExplicitMarker) continue;
           if (!isPlaceholderExpense(idStr, descStr, stStr) && !isDraftExpense(idStr, stStr)) continue;
-          const rd = parseConfirmedDate_(exp.receivedDateRaw);
-          if (rd && today.getTime() - rd.getTime() > postEndGraceMs) {
+          const rd = parseConfirmedDate_(exp.originalReceivedDate) || parseConfirmedDate_(exp.receivedDateRaw);
+          if (rd && Math.round((today.getTime() - rd.getTime()) / 86400000) > graceDays) {
             overdueMilestoneAmt += exp.amountNum;
             if (!earliestOverdueMilestoneDate || rd < earliestOverdueMilestoneDate) {
               earliestOverdueMilestoneDate = rd;

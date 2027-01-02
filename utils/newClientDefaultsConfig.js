@@ -26,6 +26,7 @@ import {
   INVOICE_SYNC_RULE_CATALOG,
   getAccountingRuleModeOptions,
 } from "./crmSyncPermissions.js";
+import { normalizeJobCostingPct } from "../services/calcEngine/wave10DirectCostsVersion.js";
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -384,10 +385,11 @@ export function normalizeNewClientDefaultsProfile(
   const directCostsMode =
     revenueOrIncomeMode === "Income" ? "Pass-through" : rawDirectCostsMode;
   const rawJobCostingPct = getOwn_(srcMain, "jobCostingPct");
+  const fbJobCostingPct = normalizeJobCostingPct(fbMain.jobCostingPct ?? 0, 0);
   const parsedJobCostingPct =
     rawJobCostingPct !== undefined && rawJobCostingPct !== null && String(rawJobCostingPct).trim() !== ""
-      ? parseDecimalRatio_(rawJobCostingPct, fbMain.jobCostingPct ?? 0)
-      : parseDecimalRatio_(fbMain.jobCostingPct ?? 0, 0);
+      ? normalizeJobCostingPct(rawJobCostingPct, fbJobCostingPct)
+      : fbJobCostingPct;
   const jobCostingPct = Math.max(0, Math.min(10, Math.round(parsedJobCostingPct * 1e8) / 1e8));
   const rawUseContr = pickYesNo_(
     getOwn_(srcMain, "useDirectContractorCosts"),

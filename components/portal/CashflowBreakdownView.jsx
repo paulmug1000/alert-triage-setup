@@ -4,6 +4,7 @@ import { BreakdownViewSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import { CashDeepDiveEngine, DeepDiveEngine, formatMoney as universalFormatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatClientNameDisplay, normalizeEditableClientName } from "../../utils/noClientNameHelpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
@@ -1194,7 +1195,7 @@ export default function CashflowBreakdownView({
                             <td style={{ padding: "12px 10px 12px 0", color: "#6b7280", whiteSpace: "nowrap" }}>
                               {DeepDiveEngine.formatShortDate(inv.sendDate)}
                             </td>
-                            <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>{inv.client}</td>
+                            <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>{formatClientNameDisplay(inv.client)}</td>
                             <td style={{ padding: "12px 10px", color: "#475569" }}>
                               {inv.jobTarget && openJobModal ? (
                                 <button
@@ -1254,7 +1255,7 @@ export default function CashflowBreakdownView({
                             <td style={{ padding: "12px 10px 12px 0", color: "#6b7280", whiteSpace: "nowrap" }}>
                               {DeepDiveEngine.formatShortDate(inv.sendDate)}
                             </td>
-                            <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>{inv.client}</td>
+                            <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>{formatClientNameDisplay(inv.client)}</td>
                             <td style={{ padding: "12px 10px", color: "#475569" }}>
                               {inv.jobTarget && openJobModal ? (
                                 <button
@@ -1306,7 +1307,7 @@ export default function CashflowBreakdownView({
                       {invoicesSentData.confirmed.map((inv, idx) => (
                         <div key={`m-conf-${idx}`} style={{ padding: "11px 0", borderBottom: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{inv.client}</span>
+                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{formatClientNameDisplay(inv.client)}</span>
                             <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(inv.totalAmount)}</span>
                           </div>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
@@ -1343,7 +1344,7 @@ export default function CashflowBreakdownView({
                       {invoicesSentData.pipeline.map((inv, idx) => (
                         <div key={`m-pipe-${idx}`} style={{ padding: "11px 0", borderBottom: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{inv.client}</span>
+                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{formatClientNameDisplay(inv.client)}</span>
                             <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(inv.totalAmount)}</span>
                           </div>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
@@ -1884,9 +1885,9 @@ export default function CashflowBreakdownView({
                       ) : (
                         <>
                           <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>
-                            <div>{item.client || ""}</div>
+                            <div>{formatClientNameDisplay(item.client)}</div>
                             {(() => {
-                              const st = matchCustomerPaymentStat(statsByCustomer, item.client);
+                              const st = matchCustomerPaymentStat(statsByCustomer, normalizeEditableClientName(item.client));
                               if (!st || st.sampleCount < 2) return null;
                               const assumed = Number(item.daysToPay);
                               const isSlow =

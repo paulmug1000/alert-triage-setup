@@ -14,7 +14,11 @@
  */
 
 import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
-import { getGlobalSettings } from "./globalSettingsService.js";
+import { getGlobalSettings, saveGlobalSettings } from "./globalSettingsService.js";
+import {
+  cloneNewClientDefaultsProfile,
+  normalizeNewClientDefaults,
+} from "../utils/newClientDefaultsConfig.js";
 import {
   invalidateClientSettingsCaches_,
   saveClientSettings,
@@ -37,7 +41,10 @@ import { logPmaActivity } from "./pmaLogger.js";
 import {
   FLEET_EDITABLE_SETTINGS_BY_ID,
   FLEET_SETTINGS_CATALOG,
+  buildFleetTemplateMatrixEntries,
+  isFleetTemplateEditableField,
   normalizeFleetSettingValue,
+  normalizeFleetSettingValueForColumn,
 } from "../utils/fleetClientSettingsCatalog.js";
 
 if (typeof window !== "undefined") {
@@ -339,6 +346,7 @@ function buildClientMatrixEntry_(clientRow, tki, sched, nb, out112, defaultKpiCo
     "automation.frequencies.crm": sched?.crm_freq ?? freqs.crm ?? "",
     "automation.frequencies.expenses": sched?.exp_freq ?? freqs.expenses ?? "",
     "automation.postMonthEndAlertDays": auto.postMonthEndAlertDays ?? "5",
+    "automation.smartMatchingEnabled": toYesNo_(auto.smartMatchingEnabled, "Yes"),
     "automation.invoices.monthsToCompare": inv.monthsToCompare ?? "6",
     "automation.invoices.monthsForOthers": inv.monthsForOthers ?? inv.monthsToCompare ?? "6",
     "automation.invoices.handlingMethod": inv.handlingMethod ?? "Look for slot",
@@ -509,7 +517,8 @@ export async function getFleetClientSettingsMatrix({ supabase = null } = {}) {
   const out112ByClientId = new Map((out112Res.data || []).map((r) => [r.client_id, r]));
 
   const defaultKpiColourRules = globalRes?.settings?.defaultKpiColourRules || null;
-  const newClientDefaults = globalRes?.settings?.newClientDefaults || null;
+  const newClientDefaults = normalizeNewClientDefaults(globalRes?.settings?.newClientDefaults);
+  const templates = buildFleetTemplateMatrixEntries(newClientDefaults, defaultKpiColourRules);
 
   const clients = activeClients.map((clientRow) =>
     buildClientMatrixEntry_(
@@ -524,6 +533,7 @@ export async function getFleetClientSettingsMatrix({ supabase = null } = {}) {
 
   return {
     clients,
+    templates,
     newClientDefaults,
     defaultKpiColourRules,
     fetchedAt: new Date().toISOString(),
@@ -613,6 +623,8 @@ function buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules) {
       setNested_(patch, settingId, val);
     } else if (settingId.startsWith("jobs.")) {
       setNested_(patch, settingId, val);
+    } else if (settingId === "automation.smartMatchingEnabled") {
+      setNested_(patch, "automation.smartMatchingEnabled", val === "Yes");
     } else if (settingId.startsWith("automation.")) {
       setNested_(patch, settingId, val);
     } else if (settingId.startsWith("pulse.")) {
@@ -705,26 +717,136 @@ function buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules) {
   return patch;
 }
 
+const ALLOWED_TEMPLATE_KEYS = new Set(["standard", "selfServe"]);
+
+const TEMPLATE_BOOL_PATHS = new Set([
+  "automation.automationEnabled",
+  "nbToFind.perFyListsEnabled",
+]);
+
+const TEMPLATE_RATIO_PCT_PATHS = new Set([
+  "main.vatRate",
+  "main.profitSharePct",
+  "main.makingUpCosPct",
+]);
+
+const TEMPLATE_NUMBER_PATHS = new Set([
+  "main.fyCount",
+  "main.employmentAllowanceAmount",
+  "main.hoursPerWorkday",
+  "main.noEndDateRetainerMonths",
+]);
+
 /**
- * Validates and applies individual or bulk setting edits across one or more clients.
- * @param {{ updatesByClient?: Array<{ clientId: string, clientName?: string, changes: Record<string, any> }>, updatedBy?: string, supabase?: any }} [opts]
+ * Applies normalized matrix setting changes to a cloned `newClientDefaults` profile
+ * while preserving exact storage types and untouched fields.
+ * @param {any} baseProfile
+ * @param {Record<string, string>} changes
+ */
+function applyFleetTemplateChangesToProfile_(baseProfile, changes) {
+  const next = cloneNewClientDefaultsProfile(baseProfile);
+  for (const [settingId, val] of Object.entries(changes || {})) {
+    const field = FLEET_EDITABLE_SETTINGS_BY_ID[settingId];
+    const targetPath = field?.newClientDefaultPath;
+    if (!field || !targetPath) continue;
+
+    if (TEMPLATE_BOOL_PATHS.has(targetPath)) {
+      setNested_(next, targetPath, val === "Yes");
+    } else if (targetPath === "main.jobCostingPct") {
+      setNested_(next, targetPath, parseJobCostingPctInput(val, 0));
+    } else if (TEMPLATE_RATIO_PCT_PATHS.has(targetPath)) {
+      setNested_(next, targetPath, parseRatioFromPercentStr_(val));
+    } else if (targetPath === "main.rechargedExpensesDeliveryPct") {
+      setNested_(next, targetPath, val === "0%" ? 0 : 1);
+    } else if (TEMPLATE_NUMBER_PATHS.has(targetPath)) {
+      setNested_(next, targetPath, Number(val));
+    } else {
+      setNested_(next, targetPath, val);
+    }
+  }
+
+  if (changes["customisation.revenueFocus"] === "Income") {
+    setNested_(next, "main.directCostsMode", "Pass-through");
+    setNested_(next, "main.useDirectPassthroughCosts", "Yes");
+  }
+  if (
+    changes["jobs.jobCostingPct"] !== undefined &&
+    parseJobCostingPctInput(changes["jobs.jobCostingPct"], 0) > 0
+  ) {
+    setNested_(next, "main.useDirectContractorCosts", "Yes");
+  }
+  return next;
+}
+
+/**
+ * Validates and applies individual or bulk setting edits across one or more clients
+ * and/or the global new-client default templates (`standard` / `selfServe`).
+ * @param {{ updatesByClient?: Array<{ clientId: string, clientName?: string, changes: Record<string, any> }>, templateUpdates?: Record<string, Record<string, any>> | null, updatedBy?: string, supabase?: any }} [opts]
  */
 export async function applyFleetClientSettingsUpdates({
   updatesByClient = [],
+  templateUpdates = null,
   updatedBy = "Admin",
   supabase = null,
 } = {}) {
-  if (!Array.isArray(updatesByClient) || updatesByClient.length === 0) {
-    throw createHttpError_("No client setting updates supplied.", 400);
+  const safeClientUpdates =
+    updatesByClient === undefined || updatesByClient === null ? [] : updatesByClient;
+  if (!Array.isArray(safeClientUpdates)) {
+    throw createHttpError_("Invalid updatesByClient payload.", 400);
   }
-  if (updatesByClient.length > 200) {
+  if (safeClientUpdates.length > 200) {
     throw createHttpError_("Too many clients in a single batch (maximum 200).", 400);
   }
 
-  // Validate all payloads up front before mutating any client
+  /** @type {Array<{ templateKey: "standard" | "selfServe", changes: Record<string, string> }>} */
+  const validatedTemplates = [];
+  if (templateUpdates !== undefined && templateUpdates !== null) {
+    if (typeof templateUpdates !== "object" || Array.isArray(templateUpdates)) {
+      throw createHttpError_("Invalid templateUpdates payload.", 400);
+    }
+    for (const templateKey of Object.keys(templateUpdates)) {
+      if (PROTOTYPE_KEYS.has(templateKey) || !ALLOWED_TEMPLATE_KEYS.has(templateKey)) {
+        throw createHttpError_(`Invalid template key "${templateKey}".`, 400);
+      }
+      const rawChanges = templateUpdates[templateKey];
+      if (!rawChanges || typeof rawChanges !== "object" || Array.isArray(rawChanges)) {
+        throw createHttpError_(`Invalid changes object for template "${templateKey}".`, 400);
+      }
+      const keys = Object.keys(rawChanges);
+      if (keys.length === 0) continue;
+      if (keys.length > 150) {
+        throw createHttpError_(`Too many field changes for template "${templateKey}" (maximum 150).`, 400);
+      }
+      /** @type {Record<string, string>} */
+      const cleanChanges = {};
+      for (const key of keys) {
+        if (PROTOTYPE_KEYS.has(key)) {
+          throw createHttpError_(`Invalid setting key "${key}".`, 400);
+        }
+        const field = FLEET_EDITABLE_SETTINGS_BY_ID[key];
+        if (!isFleetTemplateEditableField(field)) {
+          throw createHttpError_(`Setting "${key}" cannot be edited on new-client templates.`, 400);
+        }
+        cleanChanges[key] = normalizeFleetSettingValueForColumn(
+          field,
+          rawChanges[key],
+          undefined,
+          { isTemplate: true }
+        );
+      }
+      if (Object.keys(cleanChanges).length > 0) {
+        validatedTemplates.push({
+          templateKey: /** @type {"standard" | "selfServe"} */ (templateKey),
+          changes: cleanChanges,
+        });
+      }
+    }
+  }
+
+  // Validate all client payloads up front before mutating anything
   /** @type {Array<{ clientId: string, clientName: string, changes: Record<string, string> }>} */
   const validatedBatch = [];
-  for (const item of updatesByClient) {
+  for (const item of safeClientUpdates) {
     if (!item || typeof item !== "object") {
       throw createHttpError_("Invalid update entry.", 400);
     }
@@ -752,33 +874,45 @@ export async function applyFleetClientSettingsUpdates({
       if (!field) {
         throw createHttpError_(`Setting "${key}" is unknown or read-only.`, 400);
       }
-      cleanChanges[key] =
-        key === "jobs.jobCostingPct"
-          ? formatJobCostingPctDisplay(normalizeJobCostingPct(rawChanges[key], 0))
-          : key === "main.fyCount"
-            ? normalizeFleetSettingValue({ ...field, max: 12 }, rawChanges[key])
-            : normalizeFleetSettingValue(field, rawChanges[key]);
+      cleanChanges[key] = normalizeFleetSettingValueForColumn(
+        field,
+        rawChanges[key],
+        undefined,
+        { isTemplate: false }
+      );
     }
     validatedBatch.push({ clientId, clientName, changes: cleanChanges });
   }
 
-  if (validatedBatch.length === 0) {
-    throw createHttpError_("No valid field changes found.", 400);
+  if (validatedBatch.length === 0 && validatedTemplates.length === 0) {
+    throw createHttpError_("No client or template setting updates supplied.", 400);
   }
 
   const sb = supabase || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is not configured.");
 
+  const hasClientUpdates = validatedBatch.length > 0;
   const targetIds = validatedBatch.map((u) => u.clientId);
-  const dcV2FleetStatus = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ nbToFindReady: false }));
+  const dcV2FleetStatus = hasClientUpdates
+    ? await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ nbToFindReady: false }))
+    : { nbToFindReady: false };
   const nbSelectCols = dcV2FleetStatus?.nbToFindReady
     ? `${NB_SELECT_COLUMNS}, direct_contractor_costs_pct, direct_passthrough_costs_pct`
     : NB_SELECT_COLUMNS;
+
   const [clientsRes, tkiRes, nbRes, schedRes, globalRes] = await Promise.all([
-    sb.from("clients").select(CLIENT_SELECT_COLUMNS).in("id", targetIds),
-    sb.from("tenant_key_info").select(TKI_SELECT_COLUMNS).in("client_id", targetIds),
-    sb.from("pulse_nb_to_find").select(nbSelectCols).in("client_id", targetIds),
-    sb.from("sync_schedules").select(SCHED_SELECT_COLUMNS).in("client_id", targetIds),
+    hasClientUpdates
+      ? sb.from("clients").select(CLIENT_SELECT_COLUMNS).in("id", targetIds)
+      : Promise.resolve({ data: [], error: null }),
+    hasClientUpdates
+      ? sb.from("tenant_key_info").select(TKI_SELECT_COLUMNS).in("client_id", targetIds)
+      : Promise.resolve({ data: [], error: null }),
+    hasClientUpdates
+      ? sb.from("pulse_nb_to_find").select(nbSelectCols).in("client_id", targetIds)
+      : Promise.resolve({ data: [], error: null }),
+    hasClientUpdates
+      ? sb.from("sync_schedules").select(SCHED_SELECT_COLUMNS).in("client_id", targetIds)
+      : Promise.resolve({ data: [], error: null }),
     getGlobalSettings({ supabase: sb }),
   ]);
 
@@ -792,8 +926,41 @@ export async function applyFleetClientSettingsUpdates({
   const nbById = new Map((nbRes.data || []).map((r) => [r.client_id, r]));
   const schedById = new Map((schedRes.data || []).map((r) => [r.client_id, r]));
   const defaultKpiColourRules = globalRes?.settings?.defaultKpiColourRules || null;
+  const existingNewClientDefaults = normalizeNewClientDefaults(globalRes?.settings?.newClientDefaults);
 
-  // Pre-validate cross-field invariants across the entire batch before mutating any client
+  // Pre-validate cross-field invariants on templates before mutating anything
+  for (const tplEntry of validatedTemplates) {
+    const label =
+      tplEntry.templateKey === "selfServe" ? "Self-serve new client" : "Standard new client";
+    /** @type {Record<string, any>} */
+    const baseMain = existingNewClientDefaults[tplEntry.templateKey]?.main || {};
+    const effRevFocus =
+      tplEntry.changes["customisation.revenueFocus"] !== undefined
+        ? tplEntry.changes["customisation.revenueFocus"]
+        : String(baseMain.revenueOrIncomeMode || "Revenue").trim();
+    const effUsePt =
+      tplEntry.changes["customisation.useDirectPassthroughCosts"] !== undefined
+        ? tplEntry.changes["customisation.useDirectPassthroughCosts"]
+        : String(baseMain.useDirectPassthroughCosts || "No").trim();
+    if (effRevFocus === "Income" && effUsePt === "No") {
+      throw createHttpError_(
+        `Direct pass-through costs must be enabled when Revenue or income focus is set to Income (${label}).`,
+        400
+      );
+    }
+    const effJobPct =
+      tplEntry.changes["jobs.jobCostingPct"] !== undefined
+        ? parseJobCostingPctInput(tplEntry.changes["jobs.jobCostingPct"], 0)
+        : normalizeJobCostingPct(baseMain.jobCostingPct ?? 0, 0);
+    if (effJobPct > 0 && tplEntry.changes["customisation.useDirectContractorCosts"] === "No") {
+      throw createHttpError_(
+        `Direct contractor costs must be enabled when Job costing % is above 0% (${label}).`,
+        400
+      );
+    }
+  }
+
+  // Pre-validate cross-field invariants across the entire client batch before mutating any client
   for (const entry of validatedBatch) {
     const preClient = clientById.get(entry.clientId);
     if (!preClient || String(preClient.status || "").toLowerCase() === "archived") continue;
@@ -817,6 +984,36 @@ export async function applyFleetClientSettingsUpdates({
     ) {
       entry.changes["customisation.useDirectContractorCosts"] = "Yes";
     }
+  }
+
+  // Apply template updates first (never propagates to existing clients)
+  let updatedTemplates = 0;
+  let totalTemplateFieldChanges = 0;
+  /** @type {Array<{ templateKey: string, changes: Record<string, string> }>} */
+  const templateAuditItems = [];
+  if (validatedTemplates.length > 0) {
+    const nextDefaults = {
+      standard: cloneNewClientDefaultsProfile(existingNewClientDefaults.standard),
+      selfServe: cloneNewClientDefaultsProfile(existingNewClientDefaults.selfServe),
+    };
+    for (const tplEntry of validatedTemplates) {
+      nextDefaults[tplEntry.templateKey] = applyFleetTemplateChangesToProfile_(
+        nextDefaults[tplEntry.templateKey],
+        tplEntry.changes
+      );
+      updatedTemplates++;
+      totalTemplateFieldChanges += Object.keys(tplEntry.changes).length;
+      templateAuditItems.push({
+        templateKey: tplEntry.templateKey,
+        changes: tplEntry.changes,
+      });
+    }
+    await saveGlobalSettings({
+      newClientDefaults: normalizeNewClientDefaults(nextDefaults),
+      propagateToClients: false,
+      updatedBy,
+      supabase: sb,
+    });
   }
 
   /** @type {Array<{ clientName: string, settingId: string, reason: string }>} */
@@ -1203,15 +1400,25 @@ export async function applyFleetClientSettingsUpdates({
   }
 
   try {
+    const summaryParts = [];
+    if (updatedTemplates > 0) {
+      summaryParts.push(`${totalTemplateFieldChanges} template setting(s) across ${updatedTemplates} template(s)`);
+    }
+    if (updatedClients > 0) {
+      summaryParts.push(`${totalFieldChanges} setting(s) across ${updatedClients} client(s)`);
+    }
     logPmaActivity({
       action: "fleet_client_settings_updated",
-      details: `Updated ${totalFieldChanges} setting(s) across ${updatedClients} client(s) via Client settings matrix.`,
+      details: `Updated ${summaryParts.join(" and ") || "0 settings"} via Client settings matrix.`,
       userEmail: updatedBy,
       metadata: {
         updatedClients,
         totalFieldChanges,
+        updatedTemplates,
+        totalTemplateFieldChanges,
         skippedCount: skipped.length,
         failedCount: failedClients.length,
+        templates: templateAuditItems,
         clients: auditItems.slice(0, 50),
       },
     });
@@ -1224,6 +1431,8 @@ export async function applyFleetClientSettingsUpdates({
     success: failedClients.length === 0,
     updatedClients,
     totalFieldChanges,
+    updatedTemplates,
+    totalTemplateFieldChanges,
     skipped,
     failedClients,
     matrix,

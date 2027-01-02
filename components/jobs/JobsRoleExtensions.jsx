@@ -7,6 +7,7 @@ import Spinner from "../Spinner";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 import { normalizeOverrideProjectCode } from "../../utils/crmSyncPermissions";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 /**
  * Compact CRM override/conflict pills rendered on table rows and mobile cards
@@ -540,7 +541,7 @@ export function MarkPipelineAlreadyConfirmedButton({
                 Mark as already confirmed?
               </h3>
               <p style={{ margin: "0 0 18px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
-                This marks <strong>{job.client ? `${job.client} - ` : ""}{job.jobName || "this deal"}</strong> as already confirmed (100% likelihood) and hides it from the pipeline without creating a new confirmed entry.
+                This marks <strong>{formatClientNameDisplay(job.client)} - {job.jobName || "this deal"}</strong> as already confirmed (100% likelihood) and hides it from the pipeline without creating a new confirmed entry.
               </p>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                 <button

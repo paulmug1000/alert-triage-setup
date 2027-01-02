@@ -1314,6 +1314,7 @@ export async function runDemoClientRefresh({
       "pulse_tax_bills",
       "pulse_tax_pot_transfers",
       "pulse_cash_bank_balances",
+      "pulse_matching_affinities",
     ]) {
       await deleteClientScopedRows(sb, extraTbl, ctx.clientId).catch(() => {});
     }

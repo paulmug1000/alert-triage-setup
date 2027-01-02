@@ -16,6 +16,7 @@ import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData
 import { resolveDirectCostsUiState } from "../../utils/directCostsUiVisibility";
 import { resolveScenarioDualFlags, buildScenarioManualAdjRows, formatScenarioJobDualTooltip, normalizeScenarioYearAdjs, normalizeScenarioAdjsByYear } from "../../utils/scenarioDualDirectCostsHelper";
 import { isNoEndDateSentinel, downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { toast } from "../../utils/toastManager";
 import {
@@ -473,7 +474,7 @@ export default function ScenariosView({
   const handleToggleNBMonth = (mIdx) => {
     if (isYear0 || !isScenarioDataReady) return;
     setAdjsByYear((prev) => {
-      const current = prev[activeYearIdx] || createEmptyAdjs();
+      const current = normalizeScenarioYearAdjs(prev[activeYearIdx]);
       const copy = [...current.nbChecked];
       copy[mIdx] = !copy[mIdx];
       return {
@@ -487,7 +488,7 @@ export default function ScenariosView({
     if (isYear0 || !isScenarioDataReady) return;
     const anyUnchecked = manualAdjs.nbChecked.some((c) => !c);
     setAdjsByYear((prev) => {
-      const current = prev[activeYearIdx] || createEmptyAdjs();
+      const current = normalizeScenarioYearAdjs(prev[activeYearIdx]);
       return {
         ...prev,
         [activeYearIdx]: {
@@ -3176,7 +3177,7 @@ export default function ScenariosView({
 
                       {/* Client */}
                       <td style={{ padding: "10px 12px", fontWeight: 600, color: isConf ? "#64748b" : "#0f172a" }}>
-                        {job.client}
+                        {formatClientNameDisplay(job.client)}
                       </td>
 
                       {/* Job Name */}
@@ -3330,7 +3331,7 @@ export default function ScenariosView({
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "10px" }}>
                     <div style={{ minWidth: 0, overflow: "hidden" }}>
                       <div style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13px)", color: isConf ? "#64748b" : "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {job.client}
+                        {formatClientNameDisplay(job.client)}
                       </div>
                       <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {job.jobName}

@@ -4,7 +4,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { saveClientSettings } from "./clientSettingsService.js";
-import { recordTriageOptionAcceptedFeedback } from "./matchingLearningFeedbackHooks.js";
+import { recordTriageOptionAcceptedFeedback, recordAlertIgnoreFeedback } from "./matchingLearningFeedbackHooks.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import {
   extractSheetIdFromUrl,
@@ -783,6 +783,10 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
         userEmail: callerUser?.email || "",
         fingerprintHash: fp,
       }).catch((e) => console.error("PMA log failed:", e));
+
+      try {
+        waitUntil(recordAlertIgnoreFeedback({ clientName: alert.clientName || "", alert, ignoreReason, pinExplicit: rememberMapping, userEmail: callerUser?.email || "" }));
+      } catch (_) {}
 
       return res.status(200).json({ success: true, message: "Alert marked as ignored", cellsWritten: 0 });
     }

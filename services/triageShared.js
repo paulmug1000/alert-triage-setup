@@ -13,6 +13,7 @@ import {
   evaluateLearnedExpenseJobMatch,
   evaluateLearnedExpenseDestination,
   evaluateLearnedPartyVatDefault,
+  extractSupplierStemAndContext,
 } from "../utils/matchingLearningEngine.js";
 import {
   TRIAGE_SESSION_TTL_SECONDS,
@@ -1965,20 +1966,25 @@ export async function attachSemanticActionsToOptions_(options, { defaultTabName 
 }
 
 export function resolveExpenseLearnedSignals_(learnedBundle, alert, expenseDescription, expenseRef, fallbackVat) {
+  // Never read `alert.data.accounting[0]` as supplier on DirComp alerts — col 0 is the expense date!
+  const explicitSupplier = String(alert?.summary?.supplier || "").trim();
   const learnedBillObj = {
-    supplierName: alert?.summary?.supplier || alert?.data?.accounting?.[0] || "",
+    supplierName: explicitSupplier,
     description: expenseDescription || "",
     reference: expenseRef || "",
   };
-  const learnedExpVat = learnedBundle?.enabled
-    ? evaluateLearnedPartyVatDefault(learnedBundle, "exp_supplier", learnedBillObj.supplierName || expenseDescription)
+  const vatParty = explicitSupplier || extractSupplierStemAndContext("", expenseDescription || "", expenseRef || "").supplierDisplay || "";
+  const learnedExpVat = learnedBundle?.enabled && vatParty
+    ? evaluateLearnedPartyVatDefault(learnedBundle, "exp_supplier", vatParty)
     : null;
   const learnedExpDest = learnedBundle?.enabled
     ? evaluateLearnedExpenseDestination(learnedBundle, learnedBillObj)
     : null;
   return {
     learnedBillObj,
-    effectiveExpVatDefault: learnedExpVat?.vatApplicable || fallbackVat,
+    // Preserve actual bill VAT for Confirmed job slots; expose learned default separately for new vendor guesses
+    effectiveExpVatDefault: fallbackVat,
+    learnedVatApplicable: learnedExpVat?.vatApplicable || "",
     learnedExpDest,
   };
 }
@@ -2001,6 +2007,7 @@ export function matchExpenseLearnedJob_(learnedBundle, learnedBillObj, job) {
     jobName: j.parentJob,
     projectCode: j.projectCode,
     retainerSeriesId: j.retainerSeriesId || null,
+    unevenSplit: j.unevenSplit || "",
   });
   return res.matched ? res : null;
 }

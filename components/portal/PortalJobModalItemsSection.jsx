@@ -10,6 +10,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import { buildJobNoteKey, buildInvoiceNoteKey, buildInvoiceNoteLabel, buildJobExpenseNoteKey, buildJobExpenseNoteLabel, normalizeAmountFingerprint, normalizeDateFingerprint } from "../../utils/pulseNotesKeys";
 import { buildRetainerItemMonthLookups, partitionRetainerDisplayItems } from "../../utils/retainerModalItemsGrouping";
 import { formInputStyle, formSelectStyle } from "./PortalJobEditModal";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 export default function PortalJobModalItemsSection({ ctx }) {
   const {
@@ -1932,7 +1933,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div>
                                   <div style={{ fontWeight: "600", color: "#1e293b" }}>{j.jobName}</div>
                                   <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
-                                    {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
+                                    {formatClientNameDisplay(j.client)}{j.projectCode ? ` · ${j.projectCode}` : ""}
                                   </div>
                                 </div>
                                 <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#0284c7" }}>
@@ -3367,7 +3368,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div>
                                   <div style={{ fontWeight: "600", color: "#1e293b" }}>{j.jobName}</div>
                                   <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
-                                    {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
+                                    {formatClientNameDisplay(j.client)}{j.projectCode ? ` · ${j.projectCode}` : ""}
                                   </div>
                                 </div>
                                 <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#0284c7" }}>

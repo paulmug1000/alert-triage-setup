@@ -14,6 +14,7 @@ import {
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -1104,7 +1105,7 @@ export default function AssignAccountingItemsModal({
   const renderItemSubtitle = (item) => {
     if (isInvoice) {
       const parts = [
-        item.client || "Unknown client",
+        formatClientNameDisplay(item.client),
         item.job ? item.job : null,
         item.sentDate ? `Sent: ${item.sentDate}` : null,
       ].filter(Boolean);
@@ -1191,7 +1192,7 @@ export default function AssignAccountingItemsModal({
               {isInvoice ? "Assign invoice" : "Assign direct cost"}
             </h3>
             <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
-              Job: <strong style={{ color: "#334155" }}>{targetJob?.client ? `${targetJob.client} – ` : ""}{targetJob?.jobName || "Current job"}</strong>
+              Job: <strong style={{ color: "#334155" }}>{formatClientNameDisplay(targetJob?.client)} – {targetJob?.jobName || "Current job"}</strong>
               {targetJob?.projectCode ? ` · ${targetJob.projectCode}` : ""}
             </div>
           </div>
@@ -1572,7 +1573,7 @@ export default function AssignAccountingItemsModal({
                     const sourceDesc =
                       item.sourceType === "outgoings"
                         ? `Contractors · ${item.assignedContractor?.name || "Contractor"}${item.assignedContractor?.monthLabel ? ` (${item.assignedContractor.monthLabel})` : ""}`
-                        : `${item.assignedJob?.client ? `${item.assignedJob.client} – ` : ""}${item.assignedJob?.jobName || "Other job"}`;
+                        : `${formatClientNameDisplay(item.assignedJob?.client)} – ${item.assignedJob?.jobName || "Other job"}`;
 
                     const amt = parseMoney(
         item.amountOnJob !== undefined && item.amountOnJob !== null

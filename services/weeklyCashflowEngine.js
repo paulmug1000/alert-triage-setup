@@ -16,6 +16,7 @@
 
 import { fetchAllPagedRows } from "./supabaseClient.js";
 import { toOptionalInt } from "../utils/rowNumHelpers.js";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers.js";
 import { loadTenantKeyInfo, computeFyCalendar, computeRollingHorizonFyCount } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { NB_CASH_METRIC_KEYS } from "./calcEngine/nbCashSeriesCalc.js";
@@ -749,7 +750,7 @@ export function extractUpcomingUnpaidInvoices({
           const baseRef = String(inv.invoice_ref || "Planned invoice");
           out.push({
             id: `inv_${inv.id}_tr${tr.tranche_index ?? ti}`,
-            customerName: String(j.customer_name || "Customer"),
+            customerName: formatClientNameDisplay(j.customer_name),
             jobName: String(j.job_name || ""),
             invoiceRef: `${baseRef} · ${trLabel}`,
             sendDateYmd: occSendYmd,
@@ -786,7 +787,7 @@ export function extractUpcomingUnpaidInvoices({
       }
       out.push({
         id: mOffset === 0 ? `inv_${inv.id}` : `inv_${inv.id}_m${mOffset}`,
-        customerName: String(j.customer_name || "Customer"),
+        customerName: formatClientNameDisplay(j.customer_name),
         jobName: String(j.job_name || ""),
         invoiceRef: String(inv.invoice_ref || ""),
         sendDateYmd: occSendYmd,
@@ -1506,11 +1507,11 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
             settledInCurrentMonth: settled,
             evt: {
               id: evtId,
-              label: `${r.customerName || "Customer"}${r.jobName ? ` — ${r.jobName}` : ""}`,
+              label: `${formatClientNameDisplay(r.customerName)}${r.jobName ? ` — ${r.jobName}` : ""}`,
               subLabel: `${inv?.invoice_ref || "Planned invoice"}${settled ? " · Paid" : ""}${pipeTag}`,
               amount: grossAmt,
               category: isPipe ? "pipeline_in" : "confirmed_in",
-              customerName: r.customerName || "",
+              customerName: formatClientNameDisplay(r.customerName),
               jobName: r.jobName || "",
               invoiceRef: inv?.invoice_ref || "",
               sendDateYmd: Number.isFinite(s.sendSerial) ? serialToYmdStr_(s.sendSerial) : String(inv?.send_date || ""),
@@ -2933,11 +2934,11 @@ export function compileWeeklyCashflowModel({
             : ` · Instalment ${ti + 1} of ${sortedTr.length}`;
           pushEvent(tPayYmd, "inflow", {
             id: `inv_${inv.id}_tr${tr.tranche_index ?? ti}`,
-            label: `${j.customer_name || "Customer"}${j.job_name ? ` — ${j.job_name}` : ""}`,
+            label: `${formatClientNameDisplay(j.customer_name)}${j.job_name ? ` — ${j.job_name}` : ""}`,
             subLabel: `${inv.invoice_ref || "Planned invoice"}${trSuffix}${pipeTag}`,
             amount: tGross,
             category: isPipe ? "pipeline_in" : "confirmed_in",
-            customerName: j.customer_name || "",
+            customerName: formatClientNameDisplay(j.customer_name),
             jobName: j.job_name || "",
             invoiceRef: inv.invoice_ref || "",
             sendDateYmd: occSendYmd,
@@ -2978,11 +2979,11 @@ export function compileWeeklyCashflowModel({
       const unweightedGrossAmt = round2(amt * vatMult);
       pushEvent(payYmd, "inflow", {
         id: mOffset === 0 ? `inv_${inv.id}` : `inv_${inv.id}_m${mOffset}`,
-        label: `${j.customer_name || "Customer"}${j.job_name ? ` — ${j.job_name}` : ""}`,
+        label: `${formatClientNameDisplay(j.customer_name)}${j.job_name ? ` — ${j.job_name}` : ""}`,
         subLabel: `${inv.invoice_ref || "Planned invoice"}${pipeTag}`,
         amount: gross,
         category: isPipe ? "pipeline_in" : "confirmed_in",
-        customerName: j.customer_name || "",
+        customerName: formatClientNameDisplay(j.customer_name),
         jobName: j.job_name || "",
         invoiceRef: inv.invoice_ref || "",
         sendDateYmd: occSendYmd,

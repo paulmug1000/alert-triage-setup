@@ -174,11 +174,26 @@ function buildEditableState(apiSettings) {
   };
 }
 
-export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNavGuard, onClientsChanged }) {
+export default function GlobalSettingsView({
+  user,
+  isAdmin = false,
+  initialSection = "payroll",
+  initialNewClientProfile = "standard",
+  onRegisterNavGuard,
+  onClientsChanged,
+}) {
   const effectiveIsAdmin = Boolean(isAdmin || user?.isAdmin || user?.role === "Admin");
   const isReadOnly = Boolean(user?.isReadOnly);
 
-  const [activeSection, setActiveSection] = useState("payroll");
+  const [activeSection, setActiveSection] = useState(() =>
+    GLOBAL_SECTIONS.some((s) => s.id === initialSection) ? initialSection : "payroll"
+  );
+
+  useEffect(() => {
+    if (initialSection && GLOBAL_SECTIONS.some((s) => s.id === initialSection)) {
+      setActiveSection(initialSection);
+    }
+  }, [initialSection]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -1144,6 +1159,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
             {activeSection === "newClientDefaults" && (
               <NewClientDefaultsSection
                 value={formState.newClientDefaults}
+                initialProfileKey={initialNewClientProfile}
                 onChange={(updater) =>
                   setFormState((prev) => ({
                     ...prev,

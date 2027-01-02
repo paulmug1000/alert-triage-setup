@@ -7,6 +7,7 @@
  *   node scripts/backfill-matching-learning.mjs                # dry-run (all active clients)
  *   node scripts/backfill-matching-learning.mjs --client="Foo" # dry-run (single client)
  *   node scripts/backfill-matching-learning.mjs --apply        # write to pulse_matching_affinities
+ *   node scripts/backfill-matching-learning.mjs --replace-backfill --apply  # refresh unpinned backfill rows
  *
  * Defaults strictly to `--dry-run` (zero DB writes) per AGENTS.md Rule 15.
  * ============================================================================
@@ -39,18 +40,33 @@ function loadEnvLocal() {
 
 function parseArgs(argv) {
   let apply = false;
+  let replaceBackfill = false;
   let clientFilter = "";
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = String(argv[i] || "");
     if (arg === "--apply") apply = true;
     else if (arg === "--dry-run") apply = false;
-    else if (arg.startsWith("--client=")) clientFilter = arg.slice(9).replace(/^["']|["']$/g, "").trim();
+    else if (arg === "--replace-backfill") replaceBackfill = true;
+    else if (arg.startsWith("--client=")) {
+      const v = arg.slice(9).replace(/^["']|["']$/g, "").trim();
+      if (!v) throw new Error("--client= requires a non-empty client name.");
+      clientFilter = v;
+    } else if (arg === "--client") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) throw new Error("--client requires a client name argument.");
+      clientFilter = String(next).replace(/^["']|["']$/g, "").trim();
+      if (!clientFilter) throw new Error("--client requires a non-empty client name.");
+      i += 1;
+    } else {
+      throw new Error(`Unknown argument: "${arg}". Supported flags: --dry-run, --apply, --replace-backfill, --client=<name>.`);
+    }
   }
-  return { apply, clientFilter };
+  return { apply, replaceBackfill, clientFilter };
 }
 
 async function main() {
   loadEnvLocal();
-  const { apply, clientFilter } = parseArgs(process.argv.slice(2));
+  const { apply, replaceBackfill, clientFilter } = parseArgs(process.argv.slice(2));
   const dryRun = !apply;
 
   const { getSupabaseAdmin, isSupabaseConfigured } = await import("../services/supabaseClient.js");
@@ -69,7 +85,10 @@ async function main() {
   }
 
   const clients = await loadActiveClientsForCli(supabase, { clientFilter });
-  console.log(`\n=== Matching Learning Backfill (${dryRun ? "DRY-RUN" : "APPLY"}) ===`);
+  if (clientFilter && clients.length === 0) {
+    throw new Error(`No active clients matched --client="${clientFilter}".`);
+  }
+  console.log(`\n=== Matching Learning Backfill (${dryRun ? "DRY-RUN" : "APPLY"}${replaceBackfill ? " + REPLACE-BACKFILL" : ""}) ===`);
   console.log(`Schema ready (Migration 0099): ${schema.affinitiesTableReady ? "YES" : "NO (read-only preview ok)"}`);
   console.log(`Target active clients: ${clients.length}\n`);
 
@@ -78,6 +97,8 @@ async function main() {
   let totalCandidates = 0;
   let totalUpserted = 0;
   let totalSkipped = 0;
+  let totalDeleted = 0;
+  let errorCount = 0;
 
   for (const client of clients) {
     const cid = String(client.id || "").trim();
@@ -88,12 +109,14 @@ async function main() {
         clientId: cid,
         clientName: cname,
         dryRun,
+        replaceUnpinnedBackfill: replaceBackfill,
         userEmail: "cli:backfill-matching-learning",
       });
-      const count = Array.isArray(res.candidates) ? res.candidates.length : 0;
+      const count = Array.isArray(res.candidates) ? res.candidates.length : (Number(res.stats?.totalCandidates) || 0);
       totalCandidates += count;
       totalUpserted += Number(res.upsertedCount) || 0;
       totalSkipped += Number(res.skippedExisting) || 0;
+      totalDeleted += Number(res.deletedStaleBackfill) || 0;
       for (const [k, v] of Object.entries(res.stats?.byKind || {})) {
         fleetByKind[k] = (fleetByKind[k] || 0) + (Number(v) || 0);
       }
@@ -104,10 +127,11 @@ async function main() {
         console.log(
           `  ${cname.padEnd(32)} candidates=${String(count).padStart(4)}  ` +
             `byTier=${JSON.stringify(res.stats?.byTier || {})}` +
-            (!dryRun ? `  upserted=${res.upsertedCount} skipped=${res.skippedExisting}` : "")
+            (!dryRun ? `  deleted=${res.deletedStaleBackfill || 0} upserted=${res.upsertedCount} skipped=${res.skippedExisting}` : "")
         );
       }
     } catch (err) {
+      errorCount += 1;
       console.error(`  [ERROR] ${cname}: ${err?.message || err}`);
     }
   }
@@ -115,12 +139,15 @@ async function main() {
   console.log("\n--- Fleet Totals ---");
   console.log(`Total candidate affinities: ${totalCandidates}`);
   if (!dryRun) {
+    console.log(`Total stale deleted:        ${totalDeleted}`);
     console.log(`Total upserted:             ${totalUpserted}`);
     console.log(`Total skipped (pinned/ext): ${totalSkipped}`);
   }
   console.log(`By domain kind:             ${JSON.stringify(fleetByKind)}`);
   console.log(`By confidence tier:         ${JSON.stringify(fleetByTier)}`);
+  console.log(`Errors:                     ${errorCount}`);
   console.log(`Mode:                       ${dryRun ? "DRY-RUN (no writes performed)" : "APPLIED"}\n`);
+  if (errorCount > 0) process.exitCode = 1;
 }
 
 main().catch((err) => {

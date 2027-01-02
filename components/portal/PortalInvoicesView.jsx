@@ -11,6 +11,7 @@ import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { PushedDateText } from "../PushedDateIndicator";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import {
@@ -1110,6 +1111,7 @@ export default function PortalInvoicesView({
           thousandsSeparator={thousandsSeparator}
           isLoading={isLoading}
           isSysAdmin={isSysAdmin}
+          isReadOnly={isReadOnly}
           learnedMatchingBundle={data?.learnedMatchingBundle || null}
           smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setUnassignedModalOpen(false)}
@@ -2001,7 +2003,7 @@ export default function PortalInvoicesView({
                       {/* 2. Client */}
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word" }}>
                         <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.35 }}>
-                          {inv.client || "—"}
+                          {formatClientNameDisplay(inv.client)}
                         </div>
                       </td>
 
@@ -2184,7 +2186,7 @@ export default function PortalInvoicesView({
                                       1,
                                       currencySymbol
                                     )
-                                  : `${inv.client || clientName} — ${inv.displayRef}`,
+                                  : `${formatClientNameDisplay(inv.client)} — ${inv.displayRef}`,
                                 drawerTitle: "Invoice notes",
                                 contextMeta: {
                                   ref: inv.invoiceNo || "",
@@ -2500,7 +2502,7 @@ export default function PortalInvoicesView({
                     {/* Row 1: Client | Net amount */}
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "10px" }}>
                       <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.25, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {inv.client || "—"}
+                        {formatClientNameDisplay(inv.client)}
                       </div>
                       <div style={{ fontWeight: 700, color: inv.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "var(--pma-text-md, 14px)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
                         {fmtMoney(inv.netAmount, currencySymbol, thousandsSeparator)}
@@ -2682,7 +2684,7 @@ export default function PortalInvoicesView({
                                     1,
                                     currencySymbol
                                   )
-                                : `${inv.client || clientName} — ${inv.displayRef}`,
+                                : `${formatClientNameDisplay(inv.client)} — ${inv.displayRef}`,
                               drawerTitle: "Invoice notes",
                               contextMeta: {
                                 ref: inv.invoiceNo || "",
@@ -2805,6 +2807,7 @@ export default function PortalInvoicesView({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isSysAdmin={isSysAdmin}
+          isReadOnly={isReadOnly}
           learnedMatchingBundle={data?.learnedMatchingBundle || null}
           smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setAssignModalCtx(null)}

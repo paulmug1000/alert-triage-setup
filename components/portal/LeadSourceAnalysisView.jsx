@@ -12,6 +12,7 @@ import {
   getThousandsSeparator,
 } from "../../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { toast } from "../../utils/toastManager";
 
 function getPopoverItemFilterBucket(item, metric) {
@@ -291,7 +292,7 @@ function BreakdownTablePopover({
     for (const it of filteredAndSortedItems) {
       const base = [
         it.dateDisplay || it.dateIso || "",
-        it.customerName || "",
+        formatClientNameDisplay(it.customerName),
         it.jobName || "",
         it.jobType || "",
       ];
@@ -634,7 +635,7 @@ function BreakdownTablePopover({
                         {it.dateDisplay || "—"}
                       </td>
                       <td style={{ padding: "8px 12px", color: "#0f172a", fontWeight: 600, verticalAlign: "top" }}>
-                        {it.customerName || "—"}
+                        {formatClientNameDisplay(it.customerName)}
                       </td>
                       <td style={{ padding: "8px 12px", color: "#334155", verticalAlign: "top" }}>
                         <span>{it.jobName || "—"}</span>

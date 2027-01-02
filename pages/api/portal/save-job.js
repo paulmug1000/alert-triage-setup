@@ -41,6 +41,7 @@ import {
   buildFormulaOverrideWarningResponse,
 } from "../../../services/formulaOverrideHelper.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
+import { normalizeEditableClientName, normalizeJobClientFieldsForSave } from "../../../utils/noClientNameHelpers.js";
 import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
@@ -616,6 +617,9 @@ export default async function handler(req, res) {
         sessionUser,
         body: {
           ...bodyPayload,
+          ...(bodyPayload.client !== undefined ? { client: normalizeEditableClientName(bodyPayload.client) } : {}),
+          ...(bodyPayload.expectedClient !== undefined ? { expectedClient: normalizeEditableClientName(bodyPayload.expectedClient) } : {}),
+          ...(bodyPayload.originalClient !== undefined ? { originalClient: normalizeEditableClientName(bodyPayload.originalClient) } : {}),
           ...(mappedParentRowNum !== undefined ? { parentRowNum: mappedParentRowNum } : {}),
           clientSheetId,
           clientName: verifiedClientName || clientName || "",
@@ -849,6 +853,7 @@ export default async function handler(req, res) {
         ...req,
         body: {
           ...(req.body || {}),
+          job: normalizeJobClientFieldsForSave(job),
           clientSheetId,
           clientName: verifiedClientName || clientName || "",
         },
@@ -868,7 +873,7 @@ export default async function handler(req, res) {
         tenantThousandsSeparator = ".";
       }
     }
-    const normalizedJob = normalizeJobMoneyFieldsForSave(job, tenantThousandsSeparator);
+    const normalizedJob = normalizeJobClientFieldsForSave(normalizeJobMoneyFieldsForSave(job, tenantThousandsSeparator));
     if (normalizedJob && typeof normalizedJob === "object" && req.body) {
       req.body.job = normalizedJob;
     }

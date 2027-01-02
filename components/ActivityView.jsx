@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import Skeleton, { PmaActivitySkeleton } from "./Skeleton";
 import { useActivity } from "../hooks/useActivity";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 import {
   ACTIVITY_EVENT_TYPE_OPTIONS,
   buildAdminActivityMatcher,
@@ -448,7 +449,7 @@ export default function ActivityView({
                 }}>
                   <div>
                     <div style={{ fontWeight: "600", color: "#0f172a", fontSize: "var(--pma-text-sm, 12.5px)" }}>
-                      {gap.client || "Client"} {gap.jobName ? <span style={{ color: "#64748b", fontWeight: "normal" }}>• {gap.jobName}</span> : null}
+                      {formatClientNameDisplay(gap.client)} {gap.jobName ? <span style={{ color: "#64748b", fontWeight: "normal" }}>• {gap.jobName}</span> : null}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", flexWrap: "wrap" }}>
                       <span style={{

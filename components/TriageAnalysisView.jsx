@@ -18,6 +18,7 @@ import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
 import PmaJobModalHost from "./jobs/PmaJobModalHost";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 import dynamic from "next/dynamic";
 const OutgoingsDetailModal = dynamic(() => import("./OutgoingsDetailModal"), { ssr: false });
 import InvoicesNewJobModal from "./InvoicesNewJobModal";
@@ -30,6 +31,7 @@ import MultiLineInvoiceSplitCard from "./alerts/MultiLineInvoiceSplitCard";
 import UnmappedCrmValueMappingCard from "./alerts/UnmappedCrmValueMappingCard";
 import TriageIgnoreAlertModal from "./alerts/TriageIgnoreAlertModal";
 import LearnedMappingsDrawer from "./matching/LearnedMappingsDrawer";
+import { deriveRecurringAlertIgnoreDescriptor } from "../utils/matchingLearningEngine";
 import { formatCrmAlertDisplayTitle, renderHighlightedFieldDiffPair } from "./triage/TriageFieldDiff";
 import { toast } from "../utils/toastManager";
 import {
@@ -123,6 +125,7 @@ export default function TriageAnalysisView({
   const [rememberIgnoreRule, setRememberIgnoreRule] = useState(false);
   const [rememberMapping, setRememberMapping] = useState(false);
   const [showLearnedDrawer, setShowLearnedDrawer] = useState(false);
+  const [smartMatchingEnabled, setSmartMatchingEnabled] = useState(true);
   const canManageLearnedMappings = Boolean(!isReadOnly && (effectiveUser?.isAdmin || effectiveUser?.role === "Admin" || effectiveUser?.role === "ClientManager" || effectiveUser?.role === "Client Manager"));
   const [outgoingsOptionPrompt, setOutgoingsOptionPrompt] = useState(null);
   const [revenueMatchPromptModal, setRevenueMatchPromptModal] = useState(null);
@@ -142,6 +145,7 @@ export default function TriageAnalysisView({
   React.useEffect(() => {
     setRevenueMatchPromptModal(null);
   }, [currentClientAlertIndex]);
+  React.useEffect(() => { setRememberMapping(false); }, [currentClientAlertIndex, selectedClient?.clientName]);
 
   React.useEffect(() => {
     if (!isAccepting && !isCheckingCell && !outgoingsOptionPrompt && !revenueMatchPromptModal) {
@@ -193,7 +197,8 @@ export default function TriageAnalysisView({
       viewingInvoiceDetails ||
       viewingExpenseDetails ||
       outgoingsOptionPrompt ||
-      revenueMatchPromptModal
+      revenueMatchPromptModal ||
+      showLearnedDrawer
     ) {
       return undefined;
     }
@@ -230,6 +235,7 @@ export default function TriageAnalysisView({
     viewingExpenseDetails,
     outgoingsOptionPrompt,
     revenueMatchPromptModal,
+    showLearnedDrawer,
     navigateAlertByDelta,
     setAcceptError,
     setCurrentClientAlertIndex,
@@ -242,6 +248,15 @@ export default function TriageAnalysisView({
     clientInfo = allClientsMap[selectedClient?.clientName] || selectedClient || {};
   }
   const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+  React.useEffect(() => {
+    if (!canManageLearnedMappings || !targetClientId) return undefined;
+    const ctrl = new AbortController();
+    fetch(`/api/pma/matching-learning?clientId=${encodeURIComponent(targetClientId)}`, { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { if (j?.success && typeof j.smartMatchingEnabled === "boolean") setSmartMatchingEnabled(j.smartMatchingEnabled); })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [canManageLearnedMappings, targetClientId]);
   const targetClientName = selectedClient?.clientName || clientInfo?.clientName || alert?.clientName || "";
   const hasTargetClient = Boolean(targetClientId || targetClientName);
   const activeCurrencySymbol =
@@ -730,7 +745,7 @@ export default function TriageAnalysisView({
       });
       const data = await res.json();
       if (!data.success) {
-        await acceptOption(option, "add_alongside");
+        await acceptOption({ ...option, rememberMapping }, "add_alongside");
         return;
       }
 
@@ -748,10 +763,10 @@ export default function TriageAnalysisView({
         return;
       }
 
-      await acceptOption(option, "add_alongside");
+      await acceptOption({ ...option, rememberMapping }, "add_alongside");
     } catch (e) {
       console.error("check_outgoings_cell failed:", e);
-      await acceptOption(option, "add_alongside");
+      await acceptOption({ ...option, rememberMapping }, "add_alongside");
     } finally {
       setIsCheckingCell(false);
     }
@@ -763,7 +778,7 @@ export default function TriageAnalysisView({
     const isRetainer = String(jobRow.projectRetainer || jobRow.jobType || "").toLowerCase().includes("retainer");
     setIsSavingPlacement(true); setAcceptError("");
     try {
-      const res = await fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const res = await fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, ...(rememberMapping && smartMatchingEnabled !== false ? { rememberMapping: true } : {}) }) });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || "Failed to place invoice");
       if (addAssignedAppId && invNo) addAssignedAppId(invNo, selectedClient?.clientName);
@@ -1084,9 +1099,9 @@ export default function TriageAnalysisView({
           <h1 style={styles.title}>Alerts</h1>
           <p style={styles.subtitle}>{selectedClient?.clientName} - Alert {progress} of {clientAlerts.length}</p>
         </div>
-        {(!isReadOnly || canManageLearnedMappings) && (
+        {((!isReadOnly && smartMatchingEnabled !== false) || canManageLearnedMappings) && (
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            {!isReadOnly && (
+            {!isReadOnly && smartMatchingEnabled !== false && (
               <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer" }}>
                 <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
                 Remember this mapping
@@ -1737,7 +1752,7 @@ export default function TriageAnalysisView({
                         <tr key={idx} style={{ borderBottom: "1px solid #fef3c7" }}>
                           <td style={{ padding: "6px 8px", fontWeight: "600", color: "#111827" }}>
                             {item.job || item.jobName || "(No job name)"}
-                            {(item.client || item.clientName) && <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#6b7280", fontWeight: "normal" }}>{item.client || item.clientName}</div>}
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#6b7280", fontWeight: "normal" }}>{formatClientNameDisplay(item.client || item.clientName)}</div>
                           </td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(item.netAmount || 0, 2)}</td>
                           {hasRechargedInBreakdown && <td style={{ padding: "6px 8px", textAlign: "right", color: "#0369a1" }}>{fmtClientMoney(item.rechargedAmount || 0, 2)}</td>}
@@ -1879,7 +1894,7 @@ export default function TriageAnalysisView({
                                 <>
                                   {item.job || "(No job name)"}
                                   <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#6b7280", fontWeight: "normal" }}>
-                                    {item.client || ""}
+                                    {formatClientNameDisplay(item.client)}
                                   </div>
                                 </>
                               )}
@@ -3585,10 +3600,7 @@ export default function TriageAnalysisView({
         setAlsoIgnoreInInbox={setAlsoIgnoreInInbox}
         rememberIgnoreRule={rememberIgnoreRule}
         setRememberIgnoreRule={setRememberIgnoreRule}
-        canRememberIgnoreRule={Boolean(
-          alert &&
-          (String(alert.alertType || alert.flagType || "").startsWith("crm") || isCurrentAlertDraft)
-        )}
+        canRememberIgnoreRule={Boolean(canManageLearnedMappings && smartMatchingEnabled !== false && deriveRecurringAlertIgnoreDescriptor(alert))}
         isCurrentAlertMissingInboxItem={isCurrentAlertMissingInboxItem}
         isCurrentAlertDraft={isCurrentAlertDraft}
         isIgnoring={isIgnoring}
@@ -3619,6 +3631,7 @@ export default function TriageAnalysisView({
           isSysAdmin={isSysAdmin}
           isReadOnly={isReadOnly}
           onClose={() => setShowLearnedDrawer(false)}
+          onChanged={(info) => { if (typeof info?.smartMatchingEnabled === "boolean") setSmartMatchingEnabled(info.smartMatchingEnabled); invalidateCachedClientData?.(targetClientId || targetClientName); }}
         />
       )}
 
@@ -3781,7 +3794,7 @@ export default function TriageAnalysisView({
                     className="triage-btn"
                     onClick={() => {
                       setOutgoingsOptionPrompt(null);
-                      acceptOption(option, "add_alongside");
+                      acceptOption({ ...option, rememberMapping }, "add_alongside");
                     }}
                     style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1d4ed8" }}
                   >
@@ -3793,7 +3806,7 @@ export default function TriageAnalysisView({
                       className="triage-btn"
                       onClick={() => {
                         setOutgoingsOptionPrompt(null);
-                        acceptOption(option, "use_up");
+                        acceptOption({ ...option, rememberMapping }, "use_up");
                       }}
                       style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#166534" }}
                     >
@@ -3805,7 +3818,7 @@ export default function TriageAnalysisView({
                     className="triage-btn"
                     onClick={() => {
                       setOutgoingsOptionPrompt(null);
-                      acceptOption(option, "replace");
+                      acceptOption({ ...option, rememberMapping }, "replace");
                     }}
                     style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
@@ -3904,7 +3917,7 @@ export default function TriageAnalysisView({
                     disabled={isAccepting}
                     onClick={() => {
                       setRevenueMatchPromptModal(null);
-                      acceptOption(option, null, { keepJobRevenue: true, updateJobRevenue: false });
+                      acceptOption({ ...option, rememberMapping }, null, { keepJobRevenue: true, updateJobRevenue: false });
                     }}
                     style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155" }}
                   >
@@ -3916,7 +3929,7 @@ export default function TriageAnalysisView({
                     disabled={isAccepting}
                     onClick={() => {
                       setRevenueMatchPromptModal(null);
-                      acceptOption(option, null, { updateJobRevenue: true, keepJobRevenue: false });
+                      acceptOption({ ...option, rememberMapping }, null, { updateJobRevenue: true, keepJobRevenue: false });
                     }}
                     style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
@@ -3963,6 +3976,7 @@ export default function TriageAnalysisView({
             createNewRow={placementPrompt.createNewRow}
             isAdmin={isAdmin}
             allowJobNameEdit={false}
+            smartMatchingEnabled={smartMatchingEnabled !== false}
             initialRememberMapping={rememberMapping}
           />
         )}
@@ -4270,7 +4284,7 @@ export default function TriageAnalysisView({
                 )}
               </div>
 
-              {!isReadOnly && (placementPrompt.type === "expense_job" || placementPrompt.type === "expense_contractor") && (
+              {!isReadOnly && smartMatchingEnabled !== false && (placementPrompt.type === "expense_job" || placementPrompt.type === "expense_contractor") && (
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginBottom: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer" }}>
                   <input
                     type="checkbox"
@@ -4426,17 +4440,6 @@ export default function TriageAnalysisView({
                   </div>
                 </div>
               </div>
-
-              {!isReadOnly && (placementPrompt.type === "expense_job" || placementPrompt.type === "expense_contractor") && (
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginBottom: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(placementPrompt.rememberMapping ?? rememberMapping)}
-                    onChange={(e) => setPlacementPrompt((prev) => (prev ? { ...prev, rememberMapping: e.target.checked } : prev))}
-                  />
-                  Remember this mapping for future matches
-                </label>
-              )}
 
               {acceptError && (
                 <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "var(--pma-text-sm, 12px)" }}>

@@ -987,7 +987,9 @@ export function buildTriageSplitInvoiceRecommendation_({
     const baseMatch = typeof scoreClientMatchFn === "function"
       ? scoreClientMatchFn(invoiceClient, jobClient).score > 0
       : normalizeTextFn(invoiceClient) === normalizeTextFn(jobClient);
-    return baseMatch || Boolean(learnedBundle?.enabled && evaluateLearnedInvoiceClientMatch(learnedBundle, invoiceClient, jobClient).matched);
+    const lc = learnedBundle?.enabled ? evaluateLearnedInvoiceClientMatch(learnedBundle, invoiceClient, jobClient) : null;
+    const minOk = lc?.matched && (learnedLineMinTier !== "confirmed" || lc.tier === "confirmed");
+    return baseMatch || Boolean(minOk);
   });
 
   if (clientJobs.length === 0) return null;
@@ -1009,7 +1011,8 @@ export function buildTriageSplitInvoiceRecommendation_({
       if (typeof scoreClientMatchFn === "function") {
         return scoreClientMatchFn(invoiceClient, pClient).score > 0;
       }
-      return normalizeTextFn(invoiceClient) === normalizeTextFn(pClient);
+      const lcP = learnedBundle?.enabled ? evaluateLearnedInvoiceClientMatch(learnedBundle, invoiceClient, pClient) : null;
+      return Boolean(lcP?.matched && (learnedLineMinTier !== "confirmed" || lcP.tier === "confirmed"));
     };
     const buildPipeObj = (pj) => ({
       rowNum: pj.rowNum ?? null,
@@ -1126,7 +1129,7 @@ export function buildTriageSplitInvoiceRecommendation_({
     }
 
     if (!chosenJob && learnedBundle?.enabled) {
-      const lHit = evaluateLearnedInvoiceLineTarget(learnedBundle, invoiceClient, line.description, clientJobs, { minTier: /** @type {"emerging" | "high" | "confirmed"} */ (learnedLineMinTier) });
+      const lHit = evaluateLearnedInvoiceLineTarget(learnedBundle, invoiceClient, line.description, clientJobs, { minTier: /** @type {"emerging" | "high" | "confirmed"} */ (learnedLineMinTier), sentDate, lineAmount: line.amount });
       if (lHit?.matchedJob) {
         chosenJob = lHit.matchedJob;
         matchedBy = "learned_line_mapping";

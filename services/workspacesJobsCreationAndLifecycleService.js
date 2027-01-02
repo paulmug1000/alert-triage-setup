@@ -20,7 +20,7 @@ import { createFixedRetainerJobDirect } from "./relationalRetainersService.js";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions.js";
 import { resolveMasterSheetIdForClient_, resolveFullJobRowGroup_, generateAutoPlaceholderRef_, hasNonZeroMoney_, resetInvoiceSlotFormatting_, calculateRevenueSplit, getAllClients, runAdjustAndNormalizeJobSlots_, mergeSlotBatchWrites_, ungroupTrailingEmptyProjectRows_, ungroupClearedProjectRowsIfNeeded_, applySlotNoteAndFormattingRelocations_ } from "./workspacesShared.js";
 import { isClientUnevenSplitEnabled_ } from "./workspacesJobsService.js";
-import { recordVatResolutionFeedback } from "./matchingLearningFeedbackHooks.js";
+import { recordVatResolutionFeedback, recordInvoicePlacementFeedback } from "./matchingLearningFeedbackHooks.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/workspacesJobsCreationAndLifecycleService.js must never run in browser code.");
@@ -30,8 +30,20 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
   const { clientSheetId, jobName, projectCode, revenue, directCosts, vatYesNo, projectType, startDate, endDate, invoice } = req.body;
   if (!clientSheetId || !invoice) return res.status(400).json({ success: false, error: "Missing clientSheetId or invoice" });
   const _origJsonCji = typeof res?.json === "function" ? res.json.bind(res) : null;
-  if (_origJsonCji && invoice?.client && vatYesNo) {
-    res.json = (p) => { if (p?.success) { try { waitUntil(recordVatResolutionFeedback({ clientName: req.body?.clientName || "", partyScope: "inv_contact", partyName: invoice.client, vatApplicable: vatYesNo, userEmail: getSessionUser(req)?.email || "" })); } catch (_) {} } return _origJsonCji(p); };
+  let _resolvedCjiClient = String(req.body?.clientName || "").trim();
+  let _resolvedCjiClientId = String(req.body?.clientId || "").trim();
+  if (_origJsonCji && invoice?.client) {
+    res.json = (p) => {
+      if (p?.success) {
+        try {
+          const cName = _resolvedCjiClient || p?.clientName || "";
+          const cId = _resolvedCjiClientId || p?.clientId || "";
+          if (vatYesNo) waitUntil(recordVatResolutionFeedback({ clientId: cId, clientName: cName, partyScope: "inv_contact", partyName: invoice.client, vatApplicable: vatYesNo, userEmail: getSessionUser(req)?.email || "" }));
+          waitUntil(recordInvoicePlacementFeedback({ clientId: cId, clientName: cName, invoice, targetJob: { id: p?.jobUuid || null, client: invoice.client, jobName: jobName || invoice.job || "" }, userEmail: getSessionUser(req)?.email || "" }));
+        } catch (_) {}
+      }
+      return _origJsonCji(p);
+    };
   }
   const createFromInvDateCheck = validateDateRange(startDate, endDate, {
     allowNoEndDate: Boolean(String(projectType || "").trim().toLowerCase() === "retainer" && isNoEndDateSentinel(endDate)),
@@ -76,6 +88,7 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
         const createdJob = jobName || invoice?.job || "Job";
         const jobIdentifier = endClient ? `"${endClient} - ${createdJob}"` : `"${createdJob}"`;
         const tenantClient = directCreateRes.clientName || req.body.clientName || "";
+        _resolvedCjiClient = tenantClient;
         if (invoice?.invoiceNo) {
           await resolveAssignedAlertsInMemoryAndCache(sheets, {
             acSheetId: req.body.automationCommanderSheetId,
@@ -188,6 +201,7 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
         const createdJob = jobName || invoice?.job || "Job";
         const jobIdentifier = endClient ? `"${endClient} - ${createdJob}"` : `"${createdJob}"`;
         const tenantClient = directFixedCreate.clientName || req.body.clientName || "";
+        _resolvedCjiClient = tenantClient;
         if (invoice?.invoiceNo) {
           await resolveAssignedAlertsInMemoryAndCache(sheets, {
             acSheetId: req.body.automationCommanderSheetId,

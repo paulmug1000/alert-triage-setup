@@ -795,6 +795,7 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     cols: "id, client_id, client_name, affinity_kind, source_key, source_display, context_key, context_display, target_kind, target_key, target_display, positive_count, negative_count, is_pinned, is_active, origin, last_matched_at, updated_at",
     orderBy: [{ col: "last_matched_at", ascending: false }],
     searchCols: ["source_display", "context_display", "target_display", "affinity_kind"],
+    optionalTable: true,
   }),
 });
 

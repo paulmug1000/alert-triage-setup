@@ -323,6 +323,7 @@ async function autoPromoteCopiedPipelineCommissions_({
   retainerSeries,
 }) {
   const jobsById = new Map((jobs || []).map((j) => [j.id, j]));
+  const seriesById = new Map((retainerSeries || []).map((s) => [s.id, s]));
   const confirmedJobs = (jobs || []).filter((j) => normText(j.tab_type) === "confirmed");
   const confirmedSeries = (retainerSeries || []).filter((s) => normText(s.tab_type) === "confirmed");
 
@@ -330,11 +331,29 @@ async function autoPromoteCopiedPipelineCommissions_({
   for (const agr of agreements || []) {
     if (normText(agr.tab_type) !== "pipeline") continue;
     const srcJob = agr.job_id ? jobsById.get(agr.job_id) : null;
-    if (!srcJob || !isCopiedToConfirmedFlag(srcJob.copied_to_confirmed)) continue;
+    const srcSeries = !srcJob && agr.retainer_series_id ? seriesById.get(agr.retainer_series_id) || null : null;
+    let codeNorm = "";
+    let custNorm = "";
+    let nameNorm = "";
 
-    const codeNorm = normText(srcJob.project_code);
-    const custNorm = normText(srcJob.customer_name);
-    const nameNorm = normText(srcJob.job_name);
+    if (srcJob) {
+      if (!isCopiedToConfirmedFlag(srcJob.copied_to_confirmed)) continue;
+      codeNorm = normText(srcJob.project_code);
+      custNorm = normText(srcJob.customer_name);
+      nameNorm = normText(srcJob.job_name);
+    } else if (srcSeries) {
+      const sJobs = (jobs || []).filter((j) => j.retainer_series_id === srcSeries.id);
+      const isCopied =
+        isCopiedToConfirmedFlag(srcSeries.copied_to_confirmed) ||
+        isCopiedToConfirmedFlag(srcSeries.metadata?.copiedToConfirmed) ||
+        sJobs.some((j) => isCopiedToConfirmedFlag(j.copied_to_confirmed));
+      if (!isCopied) continue;
+      codeNorm = normText(srcSeries.project_code);
+      custNorm = normText(srcSeries.customer_name);
+      nameNorm = normText(srcSeries.series_name);
+    } else {
+      continue;
+    }
 
     let matchedJob = null;
     let matchedSeries = null;
@@ -357,7 +376,7 @@ async function autoPromoteCopiedPipelineCommissions_({
 
     const nextPatch = {
       tab_type: "confirmed",
-      job_id: matchedJob ? matchedJob.id : agr.job_id,
+      job_id: matchedJob ? matchedJob.id : null,
       retainer_series_id: matchedSeries ? matchedSeries.id : matchedJob?.retainer_series_id || agr.retainer_series_id,
     };
 

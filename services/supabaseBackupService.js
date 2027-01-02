@@ -289,6 +289,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_ye_journal_treatments", domain: "client", optionalTable: true },
   { table: "pulse_alerts", domain: "client", optionalTable: true },
   { table: "pulse_ignored_accounting_items", domain: "client", optionalTable: true },
+  { table: "pulse_matching_affinities", domain: "client", optionalTable: true },
   { table: "pulse_pipeline_snapshots", domain: "client", optionalTable: true },
   { table: "pulse_pipeline_snapshot_items", domain: "client", optionalTable: true },
   { table: "pulse_notes", domain: "client" },
@@ -1357,6 +1358,9 @@ export async function restoreClientSnapshot({
       "crm_deal_id",
       "parent_entity_id",
       "matched_entity_id",
+      "target_job_id",
+      "target_retainer_series_id",
+      "target_outgoing_item_id",
     ];
     if (shouldRemapUuids) {
       for (const { table } of targetTables) {
@@ -1424,6 +1428,15 @@ export async function restoreClientSnapshot({
           clean.managed_tax_bill_ids = clean.managed_tax_bill_ids.map((idVal) =>
             uuidRemap.has(String(idVal)) ? uuidRemap.get(String(idVal)) : idVal
           );
+        }
+        if (tableName === "pulse_matching_affinities" && typeof clean.target_key === "string") {
+          for (const pfx of ["job:", "retainer_series:", "contractor:"]) {
+            if (clean.target_key.startsWith(pfx)) {
+              const oldId = clean.target_key.slice(pfx.length);
+              if (uuidRemap.has(oldId)) clean.target_key = `${pfx}${uuidRemap.get(oldId)}`;
+              break;
+            }
+          }
         }
         if ("normalized_key" in clean) {
           clean.normalized_key = canonicalNormKey;
@@ -1494,6 +1507,7 @@ export async function restoreClientSnapshot({
     const restoredParentIds = {
       bank_recon_items: new Set(),
       pulse_jobs: new Set(),
+      pulse_retainer_series: new Set(),
       pulse_retainer_rate_tiers: new Set(),
       pulse_retainer_periods: new Set(),
       pulse_job_invoices: new Set(),
@@ -1583,6 +1597,11 @@ export async function restoreClientSnapshot({
             !restoredParentIds.pulse_jobs.has(clean.job_id)
           ) {
             clean.job_id = null;
+          }
+          if (table === "pulse_matching_affinities") {
+            if (clean.target_job_id && !restoredParentIds.pulse_jobs.has(clean.target_job_id)) clean.target_job_id = null;
+            if (clean.target_retainer_series_id && !restoredParentIds.pulse_retainer_series.has(clean.target_retainer_series_id)) clean.target_retainer_series_id = null;
+            if (clean.target_outgoing_item_id && !restoredParentIds.pulse_outgoing_items.has(clean.target_outgoing_item_id)) clean.target_outgoing_item_id = null;
           }
           if (
             (table === "pulse_alerts" || table === "crm_deals_raw") &&
@@ -1917,6 +1936,7 @@ export async function restoreClientSnapshot({
       import("./tasksController.js").then((m) => m.invalidateTasksCache?.()).catch(() => { }),
       import("./alertMemory.js").then((m) => m.flushAllAlertMemoryCaches?.()).catch(() => { }),
       import("./activityService.js").then((m) => m.invalidateClientActivityCache?.(canonicalClient)).catch(() => { }),
+      import("./matchingLearningService.js").then((m) => m.invalidateClientMatchingLearningCache?.(clientId)).catch(() => { }),
       import("./cacheService.js").then((m) => {
         m.invalidateSheetIdClientMetaCache?.([clientId, canonicalClient, cfgRow?.client_sheet_id, cfgRow?.master_sheet_id]);
         return (cfgRow?.client_sheet_id || clientId)

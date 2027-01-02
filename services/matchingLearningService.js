@@ -13,6 +13,7 @@
 
 import { fetchAllPagedRows, getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { checkMatchingLearningSchemaStatus } from "./matchingLearningSchemaStatus.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { createBoundedMap } from "../utils/boundedLruMap.js";
 import {
@@ -43,6 +44,50 @@ const BUNDLE_CACHE_TTL_MS = 60_000;
 const _bundleCache = createBoundedMap(120, {
   isExpired: (entry) => !entry || Date.now() - entry.ts >= BUNDLE_CACHE_TTL_MS,
 });
+const _upsertLocks = new Map();
+
+function httpError_(msg, statusCode = 400) {
+  return Object.assign(new Error(msg), { statusCode });
+}
+
+function withTupleLock_(lockKey, fn) {
+  const prev = _upsertLocks.get(lockKey) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  _upsertLocks.set(lockKey, next);
+  const cleanup = () => {
+    if (_upsertLocks.get(lockKey) === next) _upsertLocks.delete(lockKey);
+  };
+  next.then(cleanup, cleanup);
+  return next;
+}
+
+async function verifyOwnedTargetFks_(sb, clientId, { jobId, retainerSeriesId, outgoingItemId, strict = false }) {
+  let outJobId = cleanUuidOrNull_(jobId);
+  let outSeriesId = cleanUuidOrNull_(retainerSeriesId);
+  let outItemId = cleanUuidOrNull_(outgoingItemId);
+  if (outJobId) {
+    const { data, error } = await sb.from("pulse_jobs").select("id").eq("id", outJobId).eq("client_id", clientId).maybeSingle();
+    if (error || !data?.id) {
+      if (strict) throw httpError_("Selected target job does not belong to this client.", 400);
+      outJobId = null;
+    }
+  }
+  if (outSeriesId) {
+    const { data, error } = await sb.from("pulse_retainer_series").select("id").eq("id", outSeriesId).eq("client_id", clientId).maybeSingle();
+    if (error || !data?.id) {
+      if (strict) throw httpError_("Selected retainer series does not belong to this client.", 400);
+      outSeriesId = null;
+    }
+  }
+  if (outItemId) {
+    const { data, error } = await sb.from("pulse_outgoing_items").select("id, section").eq("id", outItemId).eq("client_id", clientId).maybeSingle();
+    if (error || !data?.id || String(data.section || "").trim().toLowerCase() !== "contractor") {
+      if (strict) throw httpError_("Selected contractor does not belong to this client.", 400);
+      outItemId = null;
+    }
+  }
+  return { targetJobId: outJobId, targetRetainerSeriesId: outSeriesId, targetOutgoingItemId: outItemId };
+}
 
 const VALID_AFFINITY_KIND_SET = new Set(ALL_AFFINITY_KINDS);
 const VALID_TARGET_KIND_SET = new Set(ALL_TARGET_KINDS);
@@ -84,19 +129,31 @@ export async function loadClientMatchingLearningBundle(
   { clientId = "", tenantKeyInfo = null, forceRefresh = false } = {}
 ) {
   const cid = String(clientId || "").trim();
-  const sb = supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
+  const adminSb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+  const sb = supabase || adminSb;
   if (!sb || !cid) return createEmptyLearnedMatchingBundle(false);
 
+  const isSharedClient = !supabase || (Boolean(adminSb) && supabase === adminSb);
   if (tenantKeyInfo && !isSmartMatchingEnabled(tenantKeyInfo)) {
     return createEmptyLearnedMatchingBundle(false);
   }
 
-  // Only use shared module cache when caller did not inject a custom supabase client
-  const canCache = !supabase && !forceRefresh;
+  // Only use shared module cache when caller uses the default admin client
+  const canCache = isSharedClient && !forceRefresh;
   if (canCache) {
     const cached = _bundleCache.get(cid);
     if (cached && Date.now() - cached.ts < BUNDLE_CACHE_TTL_MS) {
       return cached.bundle;
+    }
+  }
+
+  // Enforce tenant kill-switch even when callers omit `tenantKeyInfo`
+  if (!tenantKeyInfo) {
+    const tki = await loadTenantKeyInfo(cid, { includeConnectorState: false, supabase: sb }).catch(() => null);
+    if (tki && !isSmartMatchingEnabled(tki)) {
+      const disabledBundle = createEmptyLearnedMatchingBundle(false);
+      if (isSharedClient) _bundleCache.set(cid, { ts: Date.now(), bundle: disabledBundle });
+      return disabledBundle;
     }
   }
 
@@ -122,7 +179,7 @@ export async function loadClientMatchingLearningBundle(
   }
 
   const bundle = compileLearnedMatchingBundle(Array.isArray(data) ? data : [], { enabled: true });
-  if (!supabase) {
+  if (isSharedClient) {
     _bundleCache.set(cid, { ts: Date.now(), bundle });
   }
   return bundle;
@@ -137,7 +194,7 @@ export async function loadClientMatchingLearningBundle(
  */
 export async function listClientMatchingAffinities(supabase, clientId) {
   const cid = String(clientId || "").trim();
-  const emptyCounts = { total: 0, confirmed: 0, high: 0, emerging: 0, pinned: 0, paused: 0 };
+  const emptyCounts = { total: 0, confirmed: 0, high: 0, emerging: 0, suppressed: 0, pinned: 0, paused: 0 };
   if (!supabase || !cid) {
     return { schemaReady: false, affinities: [], summaryCounts: emptyCounts };
   }
@@ -180,6 +237,7 @@ export async function listClientMatchingAffinities(supabase, clientId) {
     else if (tier === "confirmed") counts.confirmed += 1;
     else if (tier === "high") counts.high += 1;
     else if (tier === "emerging") counts.emerging += 1;
+    else if (tier === "suppressed") counts.suppressed += 1;
     if (r.is_pinned && isActive) counts.pinned += 1;
 
     return {
@@ -250,117 +308,151 @@ export async function upsertMatchingAffinityObservation(supabase, obs) {
   const userEmail = cleanText_(obs?.userEmail || "", 160);
   const nowIso = new Date().toISOString();
 
-  const { data: existing, error: selErr } = await sb
-    .from("pulse_matching_affinities")
-    .select("*")
-    .eq("client_id", clientId)
-    .eq("affinity_kind", affinityKind)
-    .eq("source_key", sourceKey)
-    .eq("context_key", contextKey)
-    .eq("target_kind", targetKind)
-    .eq("target_key", targetKey)
-    .maybeSingle();
+  const lockKey = `${clientId}||${affinityKind}||${sourceKey}||${contextKey}||${targetKind}||${targetKey}`;
+  return withTupleLock_(lockKey, async () => {
+    const ownedFks = await verifyOwnedTargetFks_(sb, clientId, {
+      jobId: obs?.targetJobId,
+      retainerSeriesId: obs?.targetRetainerSeriesId,
+      outgoingItemId: obs?.targetOutgoingItemId,
+      strict: false,
+    });
+    const docIdRaw = String(obs?.docId || "").trim().slice(0, 120);
+    const dirTag = deltaNeg > 0 && deltaPos === 0 ? "-" : "+";
+    const docToken = docIdRaw ? `${dirTag}:${docIdRaw}` : "";
 
-  if (selErr) {
-    console.warn("[matchingLearningService] upsert lookup warning:", selErr.message);
-    return { ok: false, skipped: true, reason: selErr.message };
-  }
+    const runOnce = async (allowRetry) => {
+      const { data: existing, error: selErr } = await sb
+        .from("pulse_matching_affinities")
+        .select("*")
+        .eq("client_id", clientId)
+        .eq("affinity_kind", affinityKind)
+        .eq("source_key", sourceKey)
+        .eq("context_key", contextKey)
+        .eq("target_kind", targetKind)
+        .eq("target_key", targetKey)
+        .maybeSingle();
 
-  if (existing?.id) {
-    const nextPos = Math.max(0, (Number(existing.positive_count) || 0) + deltaPos);
-    const nextNeg = Math.max(0, (Number(existing.negative_count) || 0) + deltaNeg);
-    const nextMeta =
-      obs?.metadataPatch && typeof obs.metadataPatch === "object"
-        ? { ...(existing.metadata && typeof existing.metadata === "object" ? existing.metadata : {}), ...obs.metadataPatch }
-        : (existing.metadata && typeof existing.metadata === "object" ? existing.metadata : {});
-    const shouldUnpin = deltaNeg > 0 && !pinExplicit && existing.origin !== "explicit_rule";
-    const nextPinned = pinExplicit ? true : shouldUnpin ? false : Boolean(existing.is_pinned);
-    const patch = {
-      positive_count: nextPos,
-      negative_count: nextNeg,
-      is_pinned: nextPinned,
-      is_active: pinExplicit ? true : (deltaPos > 0 && nextPos - nextNeg * 2 > 0 ? true : existing.is_active),
-      source_display: cleanText_(obs?.sourceDisplay || existing.source_display || sourceKey, 160),
-      context_display: cleanText_(obs?.contextDisplay || existing.context_display || contextKey, 160),
-      target_display: cleanText_(obs?.targetDisplay || existing.target_display || targetKey, 200),
-      target_job_id: cleanUuidOrNull_(obs?.targetJobId) || existing.target_job_id || null,
-      target_retainer_series_id: cleanUuidOrNull_(obs?.targetRetainerSeriesId) || existing.target_retainer_series_id || null,
-      target_outgoing_item_id: cleanUuidOrNull_(obs?.targetOutgoingItemId) || existing.target_outgoing_item_id || null,
-      target_client_name: cleanText_(obs?.targetClientName || existing.target_client_name || "", 160),
-      target_series_name: cleanText_(obs?.targetSeriesName || existing.target_series_name || "", 160),
-      metadata: nextMeta,
-      updated_by: userEmail || existing.updated_by || "",
-      last_matched_at: deltaPos > 0 || pinExplicit ? nowIso : existing.last_matched_at,
-      updated_at: nowIso,
+      if (selErr) {
+        console.warn("[matchingLearningService] upsert lookup warning:", selErr.message);
+        return { ok: false, skipped: true, reason: selErr.message };
+      }
+
+      if (existing?.id) {
+        const prevMeta = existing.metadata && typeof existing.metadata === "object" ? existing.metadata : {};
+        const prevDocKeys = Array.isArray(prevMeta.recentDocKeys) ? prevMeta.recentDocKeys.map(String) : [];
+        const isDuplicateDoc = Boolean(docToken && prevDocKeys.includes(docToken));
+        const effDeltaPos = isDuplicateDoc ? 0 : deltaPos;
+        const effDeltaNeg = isDuplicateDoc ? 0 : deltaNeg;
+        if (isDuplicateDoc && (!pinExplicit || existing.is_pinned)) {
+          return { ok: true, skipped: true, reason: "duplicate_doc_id", row: existing };
+        }
+        const nextDocKeys = docToken && !isDuplicateDoc ? [...prevDocKeys, docToken].slice(-50) : prevDocKeys;
+        const nextPos = Math.max(0, (Number(existing.positive_count) || 0) + effDeltaPos);
+        const nextNeg = Math.max(0, (Number(existing.negative_count) || 0) + effDeltaNeg);
+        const nextMeta = {
+          ...prevMeta,
+          ...(obs?.metadataPatch && typeof obs.metadataPatch === "object" ? obs.metadataPatch : {}),
+          ...(nextDocKeys.length > 0 ? { recentDocKeys: nextDocKeys } : {}),
+        };
+        const shouldUnpin =
+          effDeltaNeg > 0 &&
+          !pinExplicit &&
+          (existing.origin !== "explicit_rule" || (nextNeg >= 2 && nextNeg > nextPos));
+        const nextPinned = pinExplicit ? true : shouldUnpin ? false : Boolean(existing.is_pinned);
+        const patch = {
+          positive_count: nextPos,
+          negative_count: nextNeg,
+          is_pinned: nextPinned,
+          is_active: pinExplicit ? true : existing.is_active,
+          source_display: cleanText_(obs?.sourceDisplay || existing.source_display || sourceKey, 160),
+          context_display: cleanText_(obs?.contextDisplay || existing.context_display || contextKey, 160),
+          target_display: cleanText_(obs?.targetDisplay || existing.target_display || targetKey, 200),
+          target_job_id: ownedFks.targetJobId || existing.target_job_id || null,
+          target_retainer_series_id: ownedFks.targetRetainerSeriesId || existing.target_retainer_series_id || null,
+          target_outgoing_item_id: ownedFks.targetOutgoingItemId || existing.target_outgoing_item_id || null,
+          target_client_name: cleanText_(obs?.targetClientName || existing.target_client_name || "", 160),
+          target_series_name: cleanText_(obs?.targetSeriesName || existing.target_series_name || "", 160),
+          metadata: nextMeta,
+          updated_by: userEmail || existing.updated_by || "",
+          last_matched_at: effDeltaPos > 0 || pinExplicit ? nowIso : existing.last_matched_at,
+          updated_at: nowIso,
+        };
+        const { data: updated, error: updErr } = await sb
+          .from("pulse_matching_affinities")
+          .update(patch)
+          .eq("id", existing.id)
+          .eq("client_id", clientId)
+          .select("*")
+          .single();
+        if (updErr) {
+          console.warn("[matchingLearningService] upsert update warning:", updErr.message);
+          return { ok: false, skipped: true, reason: updErr.message };
+        }
+        invalidateClientMatchingLearningCache(clientId);
+        return { ok: true, row: updated };
+      }
+
+      if (deltaPos === 0 && !pinExplicit) {
+        return { ok: true, skipped: true, reason: "no_existing_row_for_negative" };
+      }
+
+      const origin =
+        obs?.origin === "explicit_rule" || obs?.origin === "backfill"
+          ? obs.origin
+          : "learned";
+      const initMeta = {
+        ...(obs?.metadataPatch && typeof obs.metadataPatch === "object" ? obs.metadataPatch : {}),
+        ...(docToken ? { recentDocKeys: [docToken] } : {}),
+      };
+
+      const insertRow = {
+        client_id: clientId,
+        client_name: cleanText_(obs?.clientName || "", 160),
+        affinity_kind: affinityKind,
+        source_key: sourceKey,
+        source_display: cleanText_(obs?.sourceDisplay || sourceKey, 160),
+        context_key: contextKey,
+        context_display: cleanText_(obs?.contextDisplay || contextKey, 160),
+        target_kind: targetKind,
+        target_key: targetKey,
+        target_display: cleanText_(obs?.targetDisplay || targetKey, 200),
+        target_job_id: ownedFks.targetJobId,
+        target_retainer_series_id: ownedFks.targetRetainerSeriesId,
+        target_outgoing_item_id: ownedFks.targetOutgoingItemId,
+        target_client_name: cleanText_(obs?.targetClientName || "", 160),
+        target_series_name: cleanText_(obs?.targetSeriesName || "", 160),
+        positive_count: Math.max(pinExplicit ? 1 : 0, deltaPos),
+        negative_count: deltaNeg,
+        is_pinned: pinExplicit,
+        is_active: true,
+        origin,
+        metadata: initMeta,
+        created_by: userEmail,
+        updated_by: userEmail,
+        first_seen_at: nowIso,
+        last_matched_at: nowIso,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+
+      const { data: created, error: insErr } = await sb
+        .from("pulse_matching_affinities")
+        .insert(insertRow)
+        .select("*")
+        .single();
+      if (insErr) {
+        if (allowRetry && (insErr.code === "23505" || /duplicate key|unique constraint/i.test(String(insErr.message || "")))) {
+          return runOnce(false);
+        }
+        console.warn("[matchingLearningService] upsert insert warning:", insErr.message);
+        return { ok: false, skipped: true, reason: insErr.message };
+      }
+      invalidateClientMatchingLearningCache(clientId);
+      return { ok: true, row: created };
     };
-    const { data: updated, error: updErr } = await sb
-      .from("pulse_matching_affinities")
-      .update(patch)
-      .eq("id", existing.id)
-      .eq("client_id", clientId)
-      .select("*")
-      .single();
-    if (updErr) {
-      console.warn("[matchingLearningService] upsert update warning:", updErr.message);
-      return { ok: false, skipped: true, reason: updErr.message };
-    }
-    invalidateClientMatchingLearningCache(clientId);
-    return { ok: true, row: updated };
-  }
 
-  // Only create new rows on positive observations or explicit pins
-  if (deltaPos === 0 && !pinExplicit) {
-    return { ok: true, skipped: true, reason: "no_existing_row_for_negative" };
-  }
-
-  const origin =
-    obs?.origin === "explicit_rule" || obs?.origin === "backfill"
-      ? obs.origin
-      : pinExplicit
-        ? "explicit_rule"
-        : "learned";
-
-  const insertRow = {
-    client_id: clientId,
-    client_name: cleanText_(obs?.clientName || "", 160),
-    affinity_kind: affinityKind,
-    source_key: sourceKey,
-    source_display: cleanText_(obs?.sourceDisplay || sourceKey, 160),
-    context_key: contextKey,
-    context_display: cleanText_(obs?.contextDisplay || contextKey, 160),
-    target_kind: targetKind,
-    target_key: targetKey,
-    target_display: cleanText_(obs?.targetDisplay || targetKey, 200),
-    target_job_id: cleanUuidOrNull_(obs?.targetJobId),
-    target_retainer_series_id: cleanUuidOrNull_(obs?.targetRetainerSeriesId),
-    target_outgoing_item_id: cleanUuidOrNull_(obs?.targetOutgoingItemId),
-    target_client_name: cleanText_(obs?.targetClientName || "", 160),
-    target_series_name: cleanText_(obs?.targetSeriesName || "", 160),
-    positive_count: Math.max(pinExplicit ? 1 : 0, deltaPos),
-    negative_count: deltaNeg,
-    is_pinned: pinExplicit,
-    is_active: true,
-    origin,
-    metadata: obs?.metadataPatch && typeof obs.metadataPatch === "object" ? obs.metadataPatch : {},
-    created_by: userEmail,
-    updated_by: userEmail,
-    first_seen_at: nowIso,
-    last_matched_at: nowIso,
-    created_at: nowIso,
-    updated_at: nowIso,
-  };
-
-  const { data: created, error: insErr } = await sb
-    .from("pulse_matching_affinities")
-    .insert(insertRow)
-    .select("*")
-    .single();
-  if (insErr) {
-    console.warn("[matchingLearningService] upsert insert warning:", insErr.message);
-    return { ok: false, skipped: true, reason: insErr.message };
-  }
-  invalidateClientMatchingLearningCache(clientId);
-  return { ok: true, row: created };
+    return runOnce(true);
+  });
 }
 
 /**
@@ -371,34 +463,21 @@ export async function upsertMatchingAffinityObservation(supabase, obs) {
  * @param {{ userEmail?: string }} [opts]
  */
 export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, { userEmail = "" } = {}) {
-  if (!supabase || !ctx?.clientId) throw new Error("Client context is required.");
+  if (!supabase || !ctx?.clientId) throw httpError_("Client context is required.", 400);
   const schema = await checkMatchingLearningSchemaStatus({ supabase, forceRefresh: true });
   if (!schema.affinitiesTableReady) {
-    throw new Error("Learned mappings storage is not yet available.");
+    throw httpError_("Learned mappings storage is not yet available.", 503);
   }
 
   const affinityKind = String(payload?.affinity_kind || payload?.affinityKind || "").trim();
   if (!VALID_AFFINITY_KIND_SET.has(/** @type {any} */ (affinityKind))) {
-    throw new Error("Select a valid mapping type.");
+    throw httpError_("Select a valid mapping type.", 400);
   }
 
   const sourceDisplay = cleanText_(payload?.source_display || payload?.sourceDisplay || "", 160);
-  const targetDisplay = cleanText_(payload?.target_display || payload?.targetDisplay || "", 200);
+  const rawTargetDisplay = cleanText_(payload?.target_display || payload?.targetDisplay || "", 200);
   const contextDisplay = cleanText_(payload?.context_display || payload?.contextDisplay || "", 120);
-  if (!sourceDisplay) throw new Error("Source name is required.");
-  if (!targetDisplay) throw new Error("Target value is required.");
-
-  const { data: existingCountRows, error: cntErr } = await fetchAllPagedRows((from, to) =>
-    supabase
-      .from("pulse_matching_affinities")
-      .select("id")
-      .eq("client_id", ctx.clientId)
-      .order("id", { ascending: true })
-      .range(from, to)
-  );
-  if (!cntErr && Array.isArray(existingCountRows) && existingCountRows.length >= MAX_AFFINITIES_PER_CLIENT) {
-    throw new Error(`Maximum of ${MAX_AFFINITIES_PER_CLIENT} learned mappings reached for this client.`);
-  }
+  if (!sourceDisplay) throw httpError_("Source name is required.", 400);
 
   let sourceKey = normalizeLearningPartyKey(sourceDisplay);
   let contextKey = contextDisplay ? `phrase:${normalizeSimpleKey(contextDisplay, 80)}` : "";
@@ -406,9 +485,19 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
   let targetKey = "";
   let targetClientName = cleanText_(payload?.target_client_name || payload?.targetClientName || "", 160);
   let targetSeriesName = cleanText_(payload?.target_series_name || payload?.targetSeriesName || "", 160);
-  const targetOutgoingItemId = cleanUuidOrNull_(payload?.target_outgoing_item_id || payload?.targetOutgoingItemId);
-  const targetJobId = cleanUuidOrNull_(payload?.target_job_id || payload?.targetJobId);
-  const targetRetainerSeriesId = cleanUuidOrNull_(payload?.target_retainer_series_id || payload?.targetRetainerSeriesId);
+  let targetDisplay = rawTargetDisplay;
+  if (!targetDisplay && targetClientName && targetSeriesName) {
+    targetDisplay = `${targetClientName} | ${targetSeriesName}`;
+  }
+  if (!targetDisplay) throw httpError_("Target value is required.", 400);
+
+  const ownedFks = await verifyOwnedTargetFks_(supabase, ctx.clientId, {
+    jobId: payload?.target_job_id || payload?.targetJobId,
+    retainerSeriesId: payload?.target_retainer_series_id || payload?.targetRetainerSeriesId,
+    outgoingItemId: payload?.target_outgoing_item_id || payload?.targetOutgoingItemId,
+    strict: true,
+  });
+  const { targetJobId, targetRetainerSeriesId, targetOutgoingItemId } = ownedFks;
   let metadataPatch = {};
 
   if (affinityKind === AFFINITY_KINDS.INVOICE_CONTACT_TO_CLIENT) {
@@ -423,7 +512,9 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
   } else if (affinityKind === AFFINITY_KINDS.SUPPLIER_TO_DESTINATION) {
     targetKind = TARGET_KINDS.EXPENSE_DESTINATION;
     const lowerT = targetDisplay.toLowerCase();
-    targetKey = lowerT.includes("outgoing") || lowerT.includes("contractor") ? "outgoings_contractor" : "confirmed_job";
+    const isOut = lowerT === "outgoings_contractor" || lowerT.includes("outgoing") || lowerT.includes("contractor");
+    targetKey = isOut ? "outgoings_contractor" : "confirmed_job";
+    targetDisplay = isOut ? "Monthly contractors" : "Confirmed jobs";
     contextKey = "";
   } else if (affinityKind === AFFINITY_KINDS.SUPPLIER_TO_JOB_TARGET || affinityKind === AFFINITY_KINDS.SUPPLIER_PHRASE_TO_TARGET) {
     if (!targetKind || !VALID_TARGET_KIND_SET.has(/** @type {any} */ (targetKind))) {
@@ -431,7 +522,9 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
         ? TARGET_KINDS.RETAINER_SERIES
         : targetOutgoingItemId
           ? TARGET_KINDS.OUTGOING_CONTRACTOR
-          : TARGET_KINDS.VAR_RETAINER_SERIES;
+          : targetJobId
+            ? TARGET_KINDS.PULSE_CLIENT_JOB
+            : TARGET_KINDS.PULSE_CLIENT_JOB;
     }
     if (targetKind === TARGET_KINDS.OUTGOING_CONTRACTOR) {
       targetKey = targetOutgoingItemId ? `contractor:${targetOutgoingItemId}` : `contractor_name:${normalizeLearningPartyKey(targetDisplay)}`;
@@ -440,28 +533,50 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
     } else if (targetKind === TARGET_KINDS.PULSE_CLIENT_JOB && targetJobId) {
       targetKey = `job:${targetJobId}`;
     } else {
-      const cNorm = normalizeLearningPartyKey(targetClientName || targetDisplay.split("|")[0] || "");
-      const sNorm = normalizeSimpleKey(targetSeriesName || targetDisplay.split("|").slice(1).join("|") || targetDisplay, 80);
-      targetKey = `var_series:${cNorm}||${sNorm}`;
-      targetClientName = targetClientName || targetDisplay.split("|")[0]?.trim() || "";
-      targetSeriesName = targetSeriesName || targetDisplay.split("|").slice(1).join("|").trim() || targetDisplay;
+      const parts = targetDisplay.split("|").map((p) => p.trim()).filter(Boolean);
+      const effClient = targetClientName || (parts.length >= 2 ? parts[0] : "");
+      const effSeries = targetSeriesName || (parts.length >= 2 ? parts.slice(1).join(" | ") : targetDisplay);
+      const cNorm = normalizeLearningPartyKey(effClient);
+      const sNorm = normalizeSimpleKey(effSeries, 80);
+      if (targetKind === TARGET_KINDS.VAR_RETAINER_SERIES) targetKey = `var_series:${cNorm}||${sNorm}`;
+      else if (targetKind === TARGET_KINDS.RETAINER_SERIES) targetKey = `retainer_name:${cNorm}||${sNorm}`;
+      else targetKey = `job_name:${cNorm}||${sNorm}`;
+      targetClientName = effClient;
+      targetSeriesName = effSeries;
+      targetDisplay = effClient && effSeries ? `${effClient} | ${effSeries}` : effSeries;
     }
     if (affinityKind === AFFINITY_KINDS.SUPPLIER_TO_JOB_TARGET) contextKey = "";
   } else if (affinityKind === AFFINITY_KINDS.INVOICE_LINE_TO_TARGET) {
     contextKey = normalizeInvoiceLineStem(contextDisplay);
-    if (!contextKey) throw new Error("Line description phrase is required for line-item mappings.");
+    if (!contextKey) throw httpError_("Line description phrase is required for line-item mappings.", 400);
     if (!targetKind || !VALID_TARGET_KIND_SET.has(/** @type {any} */ (targetKind))) targetKind = TARGET_KINDS.PULSE_CLIENT_JOB;
-    targetKey = targetJobId
-      ? `job:${targetJobId}`
-      : targetRetainerSeriesId
-        ? `retainer_series:${targetRetainerSeriesId}`
-        : `job_name:${normalizeLearningPartyKey(targetClientName || targetDisplay)}||${normalizeSimpleKey(targetSeriesName || targetDisplay, 80)}`;
+    const parts = targetDisplay.split("|").map((p) => p.trim()).filter(Boolean);
+    const effClient = targetClientName || (parts.length >= 2 ? parts[0] : "");
+    const effSeries = targetSeriesName || (parts.length >= 2 ? parts.slice(1).join(" | ") : targetDisplay);
+    if (targetJobId) {
+      targetKey = `job:${targetJobId}`;
+    } else if (targetRetainerSeriesId) {
+      targetKey = `retainer_series:${targetRetainerSeriesId}`;
+    } else if (targetKind === TARGET_KINDS.VAR_RETAINER_SERIES) {
+      targetKey = `var_series:${normalizeLearningPartyKey(effClient)}||${normalizeSimpleKey(effSeries, 80)}`;
+    } else if (targetKind === TARGET_KINDS.RETAINER_SERIES) {
+      targetKey = `retainer_name:${normalizeLearningPartyKey(effClient)}||${normalizeSimpleKey(effSeries, 80)}`;
+    } else {
+      targetKey = `job_name:${normalizeLearningPartyKey(effClient)}||${normalizeSimpleKey(effSeries, 80)}`;
+    }
+    targetClientName = effClient;
+    targetSeriesName = effSeries;
+    targetDisplay = effClient && effSeries ? `${effClient} | ${effSeries}` : effSeries;
   } else if (affinityKind === AFFINITY_KINDS.PARTY_VAT_DEFAULT) {
     const scope = String(payload?.party_scope || payload?.partyScope || "exp_supplier").trim() === "inv_contact" ? "inv_contact" : "exp_supplier";
     sourceKey = `${scope}:${normalizeLearningPartyKey(sourceDisplay)}`;
     targetKind = TARGET_KINDS.VAT_APPLICABLE;
-    const isYes = String(targetDisplay).trim().toLowerCase() === "yes";
-    targetKey = isYes ? "yes" : "no";
+    const vatLower = String(targetDisplay).trim().toLowerCase();
+    if (vatLower !== "yes" && vatLower !== "no") {
+      throw httpError_("VAT applicable must be Yes or No.", 400);
+    }
+    targetKey = vatLower;
+    targetDisplay = vatLower === "yes" ? "Yes" : "No";
     contextKey = "";
   } else if (affinityKind === AFFINITY_KINDS.RECURRING_ALERT_IGNORE) {
     const ignoreScope = String(payload?.ignore_scope || payload?.ignoreScope || "crm_pipe").trim();
@@ -474,7 +589,28 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
   }
 
   if (!sourceKey || !targetKey) {
-    throw new Error("Could not normalize mapping source or target.");
+    throw httpError_("Could not normalize mapping source or target.", 400);
+  }
+
+  // Enforce per-client cap only on net-new tuples so updating/pinning existing rows stays allowed
+  const { data: existingTuple } = await supabase
+    .from("pulse_matching_affinities")
+    .select("id")
+    .eq("client_id", ctx.clientId)
+    .eq("affinity_kind", affinityKind)
+    .eq("source_key", sourceKey)
+    .eq("context_key", contextKey)
+    .eq("target_kind", targetKind)
+    .eq("target_key", targetKey)
+    .maybeSingle();
+  if (!existingTuple?.id) {
+    const { count: existingCount, error: cntErr } = await supabase
+      .from("pulse_matching_affinities")
+      .select("id", { count: "exact", head: true })
+      .eq("client_id", ctx.clientId);
+    if (!cntErr && Number(existingCount || 0) >= MAX_AFFINITIES_PER_CLIENT) {
+      throw httpError_(`Maximum of ${MAX_AFFINITIES_PER_CLIENT} learned mappings reached for this client.`, 400);
+    }
   }
 
   const res = await upsertMatchingAffinityObservation(supabase, {
@@ -514,7 +650,7 @@ export async function saveExplicitMatchingAffinityRule(supabase, ctx, payload, {
  */
 export async function setMatchingAffinityState(supabase, ctx, id, { isActive, isPinned, userEmail = "" } = {}) {
   const cleanId = cleanUuidOrNull_(id);
-  if (!supabase || !ctx?.clientId || !cleanId) throw new Error("Valid mapping ID is required.");
+  if (!supabase || !ctx?.clientId || !cleanId) throw httpError_("Valid mapping ID is required.", 400);
   const updateObj = {
     updated_by: cleanText_(userEmail, 160),
     updated_at: new Date().toISOString(),
@@ -528,8 +664,9 @@ export async function setMatchingAffinityState(supabase, ctx, id, { isActive, is
     .eq("id", cleanId)
     .eq("client_id", ctx.clientId)
     .select("*")
-    .single();
+    .maybeSingle();
   if (error) throw new Error(`Failed updating learned mapping: ${error.message}`);
+  if (!data?.id) throw httpError_("Learned mapping not found.", 404);
   invalidateClientMatchingLearningCache(ctx.clientId);
   return data;
 }
@@ -542,7 +679,7 @@ export async function setMatchingAffinityState(supabase, ctx, id, { isActive, is
  */
 export async function deleteMatchingAffinity(supabase, ctx, id) {
   const cleanId = cleanUuidOrNull_(id);
-  if (!supabase || !ctx?.clientId || !cleanId) throw new Error("Valid mapping ID is required.");
+  if (!supabase || !ctx?.clientId || !cleanId) throw httpError_("Valid mapping ID is required.", 400);
   const { error } = await supabase
     .from("pulse_matching_affinities")
     .delete()
@@ -634,13 +771,16 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
       fetchAllPagedRows((from, to) =>
         supabase
           .from("pulse_alerts")
-          .select("id, client_id, alert_type, status, ignore_reason, alert_summary, payload")
+          .select("id, client_id, alert_type, status, ignore_reason, alert_summary, payload, history")
           .eq("client_id", cid)
           .eq("status", "ignored")
           .order("id", { ascending: true })
           .range(from, to)
       ),
     ]);
+
+  const qErr = jobsRes?.error || jobInvsRes?.error || acctInvsRes?.error || outItemsRes?.error || ceRes?.error || jobExpsRes?.error || acctCostsRes?.error || alertsRes?.error;
+  if (qErr) throw new Error(`Backfill query failed: ${qErr.message || qErr}`);
 
   const jobs = Array.isArray(jobsRes?.data) ? jobsRes.data : [];
   const jobInvs = Array.isArray(jobInvsRes?.data) ? jobInvsRes.data : [];
@@ -670,6 +810,8 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
   const bucket = new Map();
   const invVatTracker = new Map();
   const expVatTracker = new Map();
+  const seenInvVatDocIds = new Set();
+  const seenExpVatDocIds = new Set();
 
   // 1. Invoices: client aliases (A), split/line stems (D1), contact VAT defaults (D2)
   for (const ji of jobInvs) {
@@ -706,7 +848,8 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
       });
     }
 
-    if (srcKey) {
+    if (srcKey && Math.abs(Number(ai.sub_total) || 0) > 0.01 && !seenInvVatDocIds.has(ai.id)) {
+      seenInvVatDocIds.add(ai.id);
       const vatYes = Math.abs(Number(ai.tax_total) || 0) > 0.01 ? "yes" : "no";
       if (!invVatTracker.has(srcKey)) invVatTracker.set(srcKey, { display: contactName, yes: 0, no: 0 });
       invVatTracker.get(srcKey)[vatYes] += 1;
@@ -758,7 +901,7 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
     const ext = String(ce.external_app_id || "").trim();
     if (!ext || /place-|manual-|unrecon-gap/i.test(ext)) continue;
     const outIt = outById.get(ce.outgoing_item_id);
-    if (!outIt) continue;
+    if (!outIt || String(outIt.section || "").trim().toLowerCase() !== "contractor") continue;
     const dc = (ce.accounting_direct_cost_id && costById.get(ce.accounting_direct_cost_id)) || costByExt.get(ext.replace(/-(?:P1|bal)$/i, ""));
     if (!dc) continue;
 
@@ -827,9 +970,12 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
       });
     }
 
-    const vatYes = Math.abs(Number(dc.vat_amount) || 0) > 0.01 ? "yes" : "no";
-    if (!expVatTracker.has(feat.supplierKey)) expVatTracker.set(feat.supplierKey, { display: feat.supplierDisplay, yes: 0, no: 0 });
-    expVatTracker.get(feat.supplierKey)[vatYes] += 1;
+    if (Math.abs(Number(dc.net_amount) || 0) > 0.01 && !seenExpVatDocIds.has(dc.id)) {
+      seenExpVatDocIds.add(dc.id);
+      const vatYes = Math.abs(Number(dc.vat_amount) || 0) > 0.01 ? "yes" : "no";
+      if (!expVatTracker.has(feat.supplierKey)) expVatTracker.set(feat.supplierKey, { display: feat.supplierDisplay, yes: 0, no: 0 });
+      expVatTracker.get(feat.supplierKey)[vatYes] += 1;
+    }
   }
 
   // 3. Job direct costs: destination, supplier->job/series (C), phrase->job/series (C), VAT (D2)
@@ -906,9 +1052,12 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
       });
     }
 
-    const vatYes = Math.abs(Number(dc.vat_amount) || 0) > 0.01 ? "yes" : "no";
-    if (!expVatTracker.has(feat.supplierKey)) expVatTracker.set(feat.supplierKey, { display: feat.supplierDisplay, yes: 0, no: 0 });
-    expVatTracker.get(feat.supplierKey)[vatYes] += 1;
+    if (Math.abs(Number(dc.net_amount) || 0) > 0.01 && !seenExpVatDocIds.has(dc.id)) {
+      seenExpVatDocIds.add(dc.id);
+      const vatYes = Math.abs(Number(dc.vat_amount) || 0) > 0.01 ? "yes" : "no";
+      if (!expVatTracker.has(feat.supplierKey)) expVatTracker.set(feat.supplierKey, { display: feat.supplierDisplay, yes: 0, no: 0 });
+      expVatTracker.get(feat.supplierKey)[vatYes] += 1;
+    }
   }
 
   // 4. Emit D2 VAT defaults only where strongly consistent (>= 2 samples, >= 95% same VAT setting)
@@ -942,14 +1091,17 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
   emitVat(invVatTracker, "inv_contact");
   emitVat(expVatTracker, "exp_supplier");
 
-  // 5. D3: Recurring non-transition ignored CRM/draft-invoice alerts
+  // 5. D3: Recurring non-transition ignored CRM/draft-invoice alerts (skip auto-ignored rows)
   for (const al of ignoredAlerts) {
     const reason = String(al.ignore_reason || "").trim();
-    if (!reason || TRANSITION_IGNORE_RE.test(reason)) continue;
+    if (!reason || TRANSITION_IGNORE_RE.test(reason) || reason.startsWith("[Auto-ignored by learned rule]")) continue;
+    const hist = Array.isArray(al.history) ? al.history : [];
+    if (hist.some((h) => h && (h.event === "auto_ignored_learned_rule" || h.event === "auto_ignored_by_learned_rule"))) continue;
     const p = al.payload && typeof al.payload === "object" ? al.payload : {};
     const desc = deriveRecurringAlertIgnoreDescriptor({
       alertType: al.alert_type,
-      summary: p.summary || {},
+      subType: p.subType || al.alert_summary?.subType || "",
+      summary: p.summary || al.alert_summary || {},
       data: p.data || {},
       crmEndClient: p.crmEndClient || "",
       crmJobName: p.crmJobName || "",
@@ -1002,24 +1154,43 @@ export async function computeHistoricalMatchingAffinitiesForClient(supabase, { c
  * Seeds `pulse_matching_affinities` from historical linked records for a client.
  * Defaults to `dryRun: true`. Never overwrites existing `explicit_rule` / pinned entries.
  * @param {any} supabase
- * @param {{ clientId?: string, clientName?: string, dryRun?: boolean, userEmail?: string }} [opts]
+ * @param {{ clientId?: string, clientName?: string, dryRun?: boolean, replaceUnpinnedBackfill?: boolean, userEmail?: string }} [opts]
  */
 export async function seedClientMatchingAffinitiesFromHistory(
   supabase,
-  { clientId = "", clientName = "", dryRun = true, userEmail = "system:backfill" } = {}
+  { clientId = "", clientName = "", dryRun = true, replaceUnpinnedBackfill = false, userEmail = "system:backfill" } = {}
 ) {
   const { candidates, stats } = await computeHistoricalMatchingAffinitiesForClient(supabase, {
     clientId,
     clientName,
   });
 
-  if (dryRun || candidates.length === 0) {
-    return { applied: false, dryRun: true, upsertedCount: 0, skippedExisting: 0, stats, candidates };
+  if (dryRun || (candidates.length === 0 && !replaceUnpinnedBackfill)) {
+    return { applied: !dryRun && candidates.length === 0, dryRun: Boolean(dryRun), upsertedCount: 0, skippedExisting: 0, deletedStaleBackfill: 0, stats, candidates };
   }
 
   const schema = await checkMatchingLearningSchemaStatus({ supabase, forceRefresh: true });
   if (!schema.affinitiesTableReady) {
     throw new Error("Migration 0099 (pulse_matching_affinities) must be applied before seeding.");
+  }
+
+  let deletedStaleBackfill = 0;
+  if (replaceUnpinnedBackfill) {
+    const { data: deletedRows, error: delErr } = await supabase
+      .from("pulse_matching_affinities")
+      .delete()
+      .eq("client_id", clientId)
+      .eq("origin", "backfill")
+      .eq("is_pinned", false)
+      .eq("negative_count", 0)
+      .select("id");
+    if (delErr) throw new Error(`Failed clearing stale backfill rows: ${delErr.message}`);
+    deletedStaleBackfill = Array.isArray(deletedRows) ? deletedRows.length : 0;
+  }
+
+  if (candidates.length === 0) {
+    invalidateClientMatchingLearningCache(clientId);
+    return { applied: true, dryRun: false, upsertedCount: 0, skippedExisting: 0, deletedStaleBackfill, stats };
   }
 
   const { data: existingRows, error: exErr } = await fetchAllPagedRows((from, to) =>
@@ -1090,5 +1261,5 @@ export async function seedClientMatchingAffinitiesFromHistory(
   }
 
   invalidateClientMatchingLearningCache(clientId);
-  return { applied: true, dryRun: false, upsertedCount: toInsert.length, skippedExisting, stats };
+  return { applied: true, dryRun: false, upsertedCount: toInsert.length, skippedExisting, deletedStaleBackfill, stats };
 }

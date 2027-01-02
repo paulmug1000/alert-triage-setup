@@ -96,6 +96,7 @@ export function buildBlankPoolRowMoveRequest({
 }
 
 export const JOB_CALC_TAB_FORMULA_START_COL0 = 108;
+export const JOB_CALC_TAB_PER_ROW_FORMULA_END_COL0 = 253; // DE..IS; cols >= 253 are Row-2 ARRAYFORMULAs that auto-expand on insertDimension
 
 /**
  * Expands a fixed-pool job tab (`Confirmed` / `Pipeline`) at its tail while
@@ -172,28 +173,34 @@ export function buildFixedPoolTailExpansionRequests({
         inheritFromBefore: true,
       },
     });
-    const safeCalcEndCol = Math.max(JOB_CALC_TAB_FORMULA_START_COL0 + 1, Math.trunc(Number(calcMaxColCount) || 280));
-    const srcRow0 = Math.max(1, calcInsAt - 1);
-    requests.push({
-      copyPaste: {
-        source: {
-          sheetId: calcTabMeta.sheetId,
-          startRowIndex: srcRow0,
-          endRowIndex: srcRow0 + 1,
-          startColumnIndex: JOB_CALC_TAB_FORMULA_START_COL0,
-          endColumnIndex: safeCalcEndCol,
+    const maxGridCols = Number(calcTabMeta?.columnCount) > 0
+      ? Math.trunc(Number(calcTabMeta.columnCount))
+      : (Number(calcMaxColCount) > 0 ? Math.trunc(Number(calcMaxColCount)) : JOB_CALC_TAB_PER_ROW_FORMULA_END_COL0);
+    const safeCalcEndCol = Math.min(JOB_CALC_TAB_PER_ROW_FORMULA_END_COL0, maxGridCols);
+    const srcRow0 = calcInsAt === 1 ? desiredCalcRows - 1 : 1;
+    const dstEndRow = calcInsAt === 1 ? desiredCalcRows - 1 : desiredCalcRows;
+    if (safeCalcEndCol > JOB_CALC_TAB_FORMULA_START_COL0 && dstEndRow > calcInsAt) {
+      requests.push({
+        copyPaste: {
+          source: {
+            sheetId: calcTabMeta.sheetId,
+            startRowIndex: srcRow0,
+            endRowIndex: srcRow0 + 1,
+            startColumnIndex: JOB_CALC_TAB_FORMULA_START_COL0,
+            endColumnIndex: safeCalcEndCol,
+          },
+          destination: {
+            sheetId: calcTabMeta.sheetId,
+            startRowIndex: calcInsAt,
+            endRowIndex: dstEndRow,
+            startColumnIndex: JOB_CALC_TAB_FORMULA_START_COL0,
+            endColumnIndex: safeCalcEndCol,
+          },
+          pasteType: "PASTE_FORMULA",
+          pasteOrientation: "NORMAL",
         },
-        destination: {
-          sheetId: calcTabMeta.sheetId,
-          startRowIndex: calcInsAt,
-          endRowIndex: desiredCalcRows,
-          startColumnIndex: JOB_CALC_TAB_FORMULA_START_COL0,
-          endColumnIndex: safeCalcEndCol,
-        },
-        pasteType: "PASTE_FORMULA",
-        pasteOrientation: "NORMAL",
-      },
-    });
+      });
+    }
     nextCalcRowCount = desiredCalcRows;
   }
   return { requests, nextCalcRowCount, formulaSeedRange };
@@ -212,7 +219,7 @@ function buildTailCapacityRequests_({
     neededRows,
     calcTabMeta,
     isLastRowOccupied,
-    calcMaxColCount: Math.max(280, Number(calcTabMeta?.columnCount) || 280),
+    calcMaxColCount: Number(calcTabMeta?.columnCount) || JOB_CALC_TAB_PER_ROW_FORMULA_END_COL0,
   });
 }
 

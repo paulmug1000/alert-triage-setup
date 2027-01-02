@@ -370,8 +370,8 @@ test("Cat184.4: Variable Retainer unreceived_expenses uses postMonthEndAlertDays
   row[0] = "Acme"; row[1] = "Var Ret - Nov 26"; row[2] = "VAR-DC";
   row[32] = 8000; row[33] = 4000; row[30] = "[VarRetainer] var2|sendDay:28"; row[35] = "Retainer";
   row[37] = "01-Nov-26"; row[38] = "30-Nov-26";
-  row[75] = "Real bill"; row[76] = 2500; row[79] = "Received"; row[81] = "BILL-1";
-  row[82] = "Placeholder"; row[83] = 1500; row[86] = "Placeholder"; row[88] = "TBD";
+  row[75] = "Real bill"; row[76] = 2500; row[80] = "Received"; row[81] = "BILL-1";
+  row[82] = "Placeholder"; row[83] = 1500; row[87] = "Placeholder"; row[88] = "TBD";
 
   const gridAlerts = await checkUnreceivedExpenses_(CLIENT_NAME, SHEET_ID, {
     confirmedData: [header, row],
@@ -764,7 +764,7 @@ test("Cat184.10: savePortalJobDirect rebalances PLACE-EXP rows after updating Fi
   assert.ok(expsAfter.some((e) => e.id === realExpId && Number(e.amount) === 6490), "Real bill preserved");
 });
 
-test("Cat184.9: 10% FX tolerance on FX-billed retainers and future/unstarted Draft period suppression", async () => {
+test("Cat184.9b: 10% FX tolerance on FX-billed retainers and future/unstarted Draft period suppression", async () => {
   const fxFixedJobId = makeSyntheticUuid(18491);
   const gbpFixedJobId = makeSyntheticUuid(18492);
   const fxVarJobId = makeSyntheticUuid(18493);
@@ -978,7 +978,7 @@ test("Cat184.9: 10% FX tolerance on FX-billed retainers and future/unstarted Dra
   assert.equal(gridUninvAlerts.length, 0, "Sheet-grid path suppresses USD 7.29% under-bill");
 });
 
-test("Cat184.10: Completed projects & uninvoiced_new_job hand-off respect postMonthEndAlertDays (entity & grid parity)", async () => {
+test("Cat184.10b: Completed projects & uninvoiced_new_job hand-off respect postMonthEndAlertDays (entity & grid parity)", async () => {
   const projId = makeSyntheticUuid(18491);
   const newJobId = makeSyntheticUuid(18492);
 
@@ -1045,7 +1045,7 @@ test("Cat184.10: Completed projects & uninvoiced_new_job hand-off respect postMo
   rProj[0] = "Beta Ltd"; rProj[1] = "Website Launch"; rProj[2] = "WEB-99";
   rProj[32] = 5000; rProj[33] = 2000; rProj[35] = "Project"; rProj[37] = "1-Oct-26"; rProj[38] = "30-Nov-26";
   rProj[41] = 2500; rProj[42] = "INV-P1"; rProj[43] = "15-Oct-26"; rProj[45] = "Paid";
-  rProj[75] = "Dev"; rProj[76] = 500; rProj[77] = "20-Oct-26"; rProj[79] = "Paid"; rProj[81] = "EXP-P1";
+  rProj[75] = "Dev"; rProj[76] = 500; rProj[78] = "20-Oct-26"; rProj[80] = "Paid"; rProj[81] = "EXP-P1";
 
   const rNew = new Array(96).fill("");
   rNew[0] = "Gamma Ltd"; rNew[1] = "Uninvoiced Build"; rNew[2] = "UNI-1";
@@ -1136,7 +1136,7 @@ test("Cat184.11: Overdue project milestones respect postMonthEndAlertDays and em
   row[0] = "JP Creative Limited"; row[1] = "Coaching - Talia"; row[2] = "";
   row[32] = 3000; row[33] = 1500; row[35] = "Project"; row[37] = "1-Dec-26"; row[38] = "31-Dec-26";
   row[41] = 3000; row[42] = "RV-1241"; row[43] = "16-Dec-26"; row[45] = "Draft";
-  row[75] = "Coach fee"; row[76] = 1500; row[77] = "16-Dec-26"; row[79] = ""; row[81] = "MANUAL-EXP-1";
+  row[75] = "Coach fee"; row[76] = 1500; row[78] = "16-Dec-26"; row[80] = ""; row[81] = "MANUAL-EXP-1";
   const gridRows = [header, row];
 
   const day5 = new Date("2026-12-21T12:00:00Z");

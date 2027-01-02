@@ -18,6 +18,7 @@ import { normalizeOverrideProjectCode } from "../../../utils/crmSyncPermissions"
 import { parseMoney } from "../../../services/deepDiveHelper";
 import { JOBS_PERIOD_OPTIONS } from "../PortalJobsView";
 import { JobPushedDateRange, JobPushedDateText } from "../../PushedDateIndicator";
+import { formatClientNameDisplay } from "../../../utils/noClientNameHelpers";
 
 export function PortalJobsSurfaceSection({ ctx }) {
   const {
@@ -1672,7 +1673,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       {/* Client */}
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
                         <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", lineHeight: "1.35", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
-                          <HighlightText text={job.client} query={trimmedSearchQuery} />
+                          <HighlightText text={formatClientNameDisplay(job.client)} query={trimmedSearchQuery} />
                         </div>
                       </td>
 
@@ -2762,7 +2763,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     {/* Client & Job name */}
                     <div>
                       <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3 }}>
-                        <HighlightText text={job.client} query={mSearchQuery} />
+                        <HighlightText text={formatClientNameDisplay(job.client)} query={mSearchQuery} />
                       </div>
                       <div style={{ color: "#334155", fontWeight: 500, fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.35, marginTop: "1px" }}>
                         <HighlightText text={job.jobName} query={mSearchQuery} />

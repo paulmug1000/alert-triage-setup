@@ -23,6 +23,7 @@ import { checkPhase12Stage2SchemaStatus } from "./phase12SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers.js";
 import { normalizeDirectCostAppIdKey } from "../utils/portalDirectCostsHelpers.js";
 import { toHomeCurrencyFromStoredDbColumn } from "../utils/accountingFx.js";
 import { normalizePlCategoryKey } from "./utils/plCategoryHelpers.js";
@@ -1125,7 +1126,7 @@ export async function evaluateEomSingleMonthCrossCheck(
       id: itemId,
       externalId: String(ai.external_id || "").trim(),
       invoiceNumber: invNo,
-      clientName: String(ai.contact_name || "Unknown customer").trim(),
+      clientName: formatClientNameDisplay(ai.contact_name),
       description: isCreditNote ? "Credit note" : "",
       amount: isDraft ? 0 : amtHome,
       draftAmount: isDraft ? Math.abs(amtHome) : 0,

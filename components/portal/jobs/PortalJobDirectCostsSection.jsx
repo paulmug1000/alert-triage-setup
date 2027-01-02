@@ -43,11 +43,8 @@ export default function PortalJobModalDirectCostsSection({
 }) {
   const effectiveDcDisabled = Boolean(isReadOnly || dcDisabled);
   const effectiveDcTitle = dcLockedTitle || undefined;
-  const effectiveContrDisabled = Boolean(isReadOnly || (contrDisabled !== undefined ? contrDisabled : dcDisabled));
-  const effectiveContrTitle = (contrLockedTitle !== undefined ? contrLockedTitle : dcLockedTitle) || undefined;
-  const effectivePtDisabled = Boolean(isReadOnly || (ptDisabled !== undefined ? ptDisabled : dcDisabled));
-  const effectivePtTitle = (ptLockedTitle !== undefined ? ptLockedTitle : dcLockedTitle) || undefined;
   const revExtLink = editingJob?.externalSheetLinks?.revenue || null;
+  const legacyDcExtLink = editingJob?.externalSheetLinks?.directCosts || null;
   const contrExtLink = editingJob?.externalSheetLinks?.directContractorCosts || null;
   const ptExtLink = editingJob?.externalSheetLinks?.directPassthroughCosts || null;
   const useContr = Boolean(editingJob?.useDirectContractorCosts);
@@ -68,6 +65,16 @@ export default function PortalJobModalDirectCostsSection({
   const showContr = Boolean(useContr || contrNum > 0.005);
   const showPt = Boolean(usePt || ptNum > 0.005);
   const showBoth = showContr && showPt;
+  const contrUsesLegacyLink = Boolean(!showBoth && showContr && !contrExtLink?.linked && legacyDcExtLink?.linked);
+  const ptUsesLegacyLink = Boolean(!showBoth && showPt && !ptExtLink?.linked && legacyDcExtLink?.linked);
+  const effectiveContrExtLink = contrUsesLegacyLink ? legacyDcExtLink : contrExtLink;
+  const effectiveContrLinkFieldType = contrUsesLegacyLink ? "directCosts" : "directContractorCosts";
+  const effectivePtExtLink = ptUsesLegacyLink ? legacyDcExtLink : ptExtLink;
+  const effectivePtLinkFieldType = ptUsesLegacyLink ? "directCosts" : "directPassthroughCosts";
+  const effectiveContrDisabled = Boolean(isReadOnly || (contrDisabled !== undefined ? contrDisabled : dcDisabled) || contrUsesLegacyLink);
+  const effectiveContrTitle = ((contrLockedTitle !== undefined ? contrLockedTitle : dcLockedTitle) || (contrUsesLegacyLink ? "Synced with linked source" : "")) || undefined;
+  const effectivePtDisabled = Boolean(isReadOnly || (ptDisabled !== undefined ? ptDisabled : dcDisabled) || ptUsesLegacyLink);
+  const effectivePtTitle = ((ptLockedTitle !== undefined ? ptLockedTitle : dcLockedTitle) || (ptUsesLegacyLink ? "Synced with linked source" : "")) || undefined;
   const isIncomeMode = String(editingJob?.revenueOrIncomeMode || "").trim().toLowerCase() === "income";
   const gridCols = showBoth ? "2fr 2fr 2fr" : "1fr";
 
@@ -197,9 +204,9 @@ export default function PortalJobModalDirectCostsSection({
                       externalSheetLinkingEnabled={externalSheetLinkingEnabled}
                       isSysAdmin={isSysAdmin}
                       fieldLabel="contractor costs"
-                      link={contrExtLink}
+                      link={effectiveContrExtLink}
                       compact
-                      onClick={() => onOpenExternalFieldLink("directContractorCosts", contrExtLink)}
+                      onClick={() => onOpenExternalFieldLink(effectiveContrLinkFieldType, effectiveContrExtLink)}
                     />
                   )}
                 </div>
@@ -258,9 +265,9 @@ export default function PortalJobModalDirectCostsSection({
                     externalSheetLinkingEnabled={externalSheetLinkingEnabled}
                     isSysAdmin={isSysAdmin}
                     fieldLabel="pass-through costs"
-                    link={ptExtLink}
+                    link={effectivePtExtLink}
                     compact
-                    onClick={() => onOpenExternalFieldLink("directPassthroughCosts", ptExtLink)}
+                    onClick={() => onOpenExternalFieldLink(effectivePtLinkFieldType, effectivePtExtLink)}
                   />
                 )}
               </div>

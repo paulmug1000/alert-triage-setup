@@ -1241,7 +1241,7 @@ export default async function handler(req, res) {
       return await handleUpdateJobFields(req, res, sheets);
     } else if (action === "assign_expense_to_job" || action === "update_expense_slot" || action === "assign_invoice_to_job" || action === "update_invoice_slot") {
       const _origJ = res.json.bind(res);
-      res.json = (p) => { if (p?.success) { try { waitUntil(recordManualTriageSlotFeedback({ action, body: req.body, userEmail: sessionUser?.email || "" })); } catch (_) {} } return _origJ(p); };
+      res.json = (p) => { if (p?.success) { try { const fbBody = { ...(req.body || {}), clientName: req.body?.clientName || p?.clientName || "", clientId: req.body?.clientId || p?.clientId || "" }; waitUntil(recordManualTriageSlotFeedback({ action, body: fbBody, userEmail: sessionUser?.email || "" })); } catch (_) {} } return _origJ(p); };
       if (action === "assign_expense_to_job") return await handleAssignExpenseToJob(req, res, sheets);
       if (action === "update_expense_slot") return await handleUpdateExpenseSlot(req, res, sheets);
       if (action === "assign_invoice_to_job") return await handleAssignInvoiceToJob(req, res, sheets);
@@ -1280,14 +1280,35 @@ export default async function handler(req, res) {
             lookbackMonths: b.lookbackMonths || 3,
             targetJob: b.targetJob || null,
           });
-          if (!isSysAdmin && result && typeof result === "object" && Array.isArray(result.assignedToOtherJobs)) {
+          if (!isSysAdmin && result && typeof result === "object") {
             return res.status(200).json({
               ...result,
-              assignedToOtherJobs: result.assignedToOtherJobs.map((entry) => {
-                if (!entry?.assignedJob || typeof entry.assignedJob !== "object") return entry;
-                const { rowNum: _hiddenRowNum, ...safeAssignedJob } = entry.assignedJob;
-                return { ...entry, assignedJob: safeAssignedJob };
-              }),
+              ...(Array.isArray(result.assignedToOtherJobs)
+                ? {
+                    assignedToOtherJobs: result.assignedToOtherJobs.map((entry) => {
+                      if (!entry?.assignedJob || typeof entry.assignedJob !== "object") return entry;
+                      const { rowNum: _hiddenRowNum, ...safeAssignedJob } = entry.assignedJob;
+                      return { ...entry, assignedJob: safeAssignedJob };
+                    }),
+                  }
+                : {}),
+              ...(result.learnedMatchingBundle
+                ? {
+                    learnedMatchingBundle: {
+                      enabled: Boolean(result.learnedMatchingBundle.enabled),
+                      rows: Array.isArray(result.learnedMatchingBundle.rows)
+                        ? result.learnedMatchingBundle.rows.map((r) => ({
+                            ...r,
+                            source_display: sanitizeSpreadsheetTerms(String(r?.source_display || "")),
+                            context_display: sanitizeSpreadsheetTerms(String(r?.context_display || "")),
+                            target_display: sanitizeSpreadsheetTerms(String(r?.target_display || "")),
+                            target_client_name: sanitizeSpreadsheetTerms(String(r?.target_client_name || "")),
+                            target_series_name: sanitizeSpreadsheetTerms(String(r?.target_series_name || "")),
+                          }))
+                        : [],
+                    },
+                  }
+                : {}),
             });
           }
           return res.status(200).json(result);
@@ -1593,7 +1614,7 @@ export default async function handler(req, res) {
 
     } else if (action === "update_outgoing_note") {
       const _origJn = res.json.bind(res);
-      res.json = (p) => { if (p?.success) { try { waitUntil(recordManualTriageSlotFeedback({ action, body: req.body, userEmail: sessionUser?.email || "" })); } catch (_) {} } return _origJn(p); };
+      res.json = (p) => { if (p?.success && (Array.isArray(req.body?.addedBlocks) || Array.isArray(req.body?.removedBlocks))) { try { waitUntil(recordManualTriageSlotFeedback({ action, body: { ...(req.body || {}), clientName: req.body?.clientName || p?.clientName || "", clientId: req.body?.clientId || p?.clientId || "" }, userEmail: sessionUser?.email || "" })); } catch (_) {} } return _origJn(p); };
       return await handleUpdateOutgoingNote(req, res, sheets);
     } else if (action === "update_outgoing_notes_batch") {
       return await handleUpdateOutgoingNotesBatch(req, res, sheets);

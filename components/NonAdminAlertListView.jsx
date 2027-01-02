@@ -20,6 +20,7 @@ import StaleCarryoverAlertCard from "./cash/StaleCarryoverAlertCard";
 import FixedDepreciationActualsAlertCard from "./expenses/FixedDepreciationActualsAlertCard";
 import RetainerCreditAdjustedAlertCard from "./alerts/RetainerCreditAdjustedAlertCard";
 import RetainerInvoiceAlertCard from "./alerts/RetainerInvoiceAlertCard";
+import LearnedMappingsDrawer from "./matching/LearnedMappingsDrawer";
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
@@ -112,6 +113,8 @@ export default function NonAdminAlertListView({
   const [confirmOverrideCrmKey, setConfirmOverrideCrmKey] = React.useState(null);
   const [crmBlockFeedback, setCrmBlockFeedback] = React.useState({});
   const { user } = useAuth();
+  const isClientManagerRole = Boolean(!user?.isReadOnly && (user?.role === "ClientManager" || user?.role === "Client Manager"));
+  const [showLearnedDrawer, setShowLearnedDrawer] = React.useState(false);
   const [resolvingCrmCorrection, setResolvingCrmCorrection] = React.useState({});
   const [crmCorrectionFeedback, setCrmCorrectionFeedback] = React.useState({});
   const [resolvingCrmOverride, setResolvingCrmOverride] = React.useState({});
@@ -616,8 +619,25 @@ export default function NonAdminAlertListView({
     }
   };
 
+  const selectedClientInfoForDrawer = selectedClient?.clientName
+    ? (getClientInfoForAlert(null, selectedClient.clientName) || selectedClient)
+    : (selectedClient || null);
+  const selectedClientDrawerId = selectedClientInfoForDrawer?.clientId || selectedClient?.clientId || "";
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "24px", minWidth: 0, maxWidth: "100%" }}>
+      {isClientManagerRole && selectedClient && selectedClientDrawerId && (
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button
+            type="button"
+            className="triage-btn"
+            onClick={() => setShowLearnedDrawer(true)}
+            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 12px" }}
+          >
+            Learned mappings
+          </button>
+        </div>
+      )}
       {/* 1. Actionable Groups */}
       {Object.keys(groupedAlerts).map((type) => {
         const groupAlerts = groupedAlerts[type];
@@ -3131,6 +3151,17 @@ export default function NonAdminAlertListView({
         <div style={{ textAlign: "center", padding: "40px 20px", color: "#666" }}>
           No alerts for this client
         </div>
+      )}
+
+      {isClientManagerRole && selectedClient && selectedClientDrawerId && (
+        <LearnedMappingsDrawer
+          isOpen={showLearnedDrawer}
+          clientId={selectedClientDrawerId}
+          clientName={selectedClient?.clientName || ""}
+          isSysAdmin={Boolean(user?.isAdmin || user?.role === "Admin")}
+          isReadOnly={Boolean(user?.isReadOnly)}
+          onClose={() => setShowLearnedDrawer(false)}
+        />
       )}
 
       <style jsx>{`

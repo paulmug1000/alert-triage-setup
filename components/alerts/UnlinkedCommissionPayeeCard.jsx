@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 
 import { formatMoney } from "../../utils/formatMoney";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 function fmtMoney(amount, currencySymbol, thousandsSeparator) {
   return formatMoney(amount, 2, currencySymbol, thousandsSeparator);
@@ -234,7 +235,7 @@ export default function UnlinkedCommissionPayeeCard({
           {deals.slice(0, 5).map((d, idx) => (
             <div key={d.commissionId || idx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
               <span style={{ color: "#1e293b", fontWeight: 500, minWidth: 0, overflowWrap: "anywhere" }}>
-                {d.customerName ? `${d.customerName} — ` : ""}{d.jobName || "Untitled job"}
+                {formatClientNameDisplay(d.customerName)} — {d.jobName || "Untitled job"}
                 <span style={{ color: "#64748b", fontWeight: 400 }}> ({d.tabType === "pipeline" ? "Pipeline" : "Confirmed"})</span>
               </span>
               <span style={{ fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>{fmtMoney(d.effectiveAmount, currencySymbol, thousandsSeparator)}</span>

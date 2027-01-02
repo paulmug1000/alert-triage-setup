@@ -13,6 +13,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import PaymentTranchesSection from "./PaymentTranchesSection";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { PushedDateText } from "../PushedDateIndicator";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
@@ -1377,7 +1378,7 @@ export default function PortalInvoiceDetailModal({
               )}
             </div>
             <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
-              Client: <strong style={{ color: "#0f172a" }}>{invoice.client || "—"}</strong>
+              Client: <strong style={{ color: "#0f172a" }}>{formatClientNameDisplay(invoice.client)}</strong>
               {invoice.displayDescription && (
                 <span> · {invoice.displayDescription}</span>
               )}
@@ -1400,7 +1401,7 @@ export default function PortalInvoiceDetailModal({
                   ...(primaryRawJob ? { parentEntityKey: buildJobNoteKey(primaryRawJob) } : {}),
                   entityLabel: primaryRawJob
                     ? buildInvoiceNoteLabel(primaryRawJob, { ref: invoice.invoiceNo, amount: invoice.netAmount, sendDate: invoice.sendDate }, 1, currencySymbol)
-                    : `${invoice.client || clientName} — ${cleanDisplayRef}`,
+                    : `${formatClientNameDisplay(invoice.client)} — ${cleanDisplayRef}`,
                   drawerTitle: "Invoice notes",
                   contextMeta: {
                     ref: invoice.invoiceNo || "",
@@ -2439,7 +2440,7 @@ export default function PortalInvoiceDetailModal({
                             <div style={{ minWidth: 0 }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                                 <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
-                                  {j.client}
+                                  {formatClientNameDisplay(j.client)}
                                 </span>
                                 <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}>· {j.jobName}</span>
                                 {cand.score >= candidateBadgeThreshold && (

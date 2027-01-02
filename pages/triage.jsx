@@ -1286,7 +1286,18 @@ function TriageSystemContent({
               preloadClientData?.(sc);
             }
           } else {
-            setManagedClient((prev) => prev ? (data.clients.find((x) => x.clientName?.toLowerCase() === prev.clientName?.toLowerCase()) || prev) : prev);
+            setManagedClient((prev) => {
+              if (!prev) return null;
+              const prevId = String(prev.clientId || "").trim();
+              const prevNameLower = String(prev.clientName || "").trim().toLowerCase();
+              return (
+                data.clients.find(
+                  (x) =>
+                    (prevId && String(x?.clientId || "").trim() === prevId) ||
+                    (prevNameLower && String(x?.clientName || "").trim().toLowerCase() === prevNameLower)
+                ) || prev
+              );
+            });
           }
           setAllClientsLoaded(true);
           clientsLoadedRef.current = true;

@@ -18,6 +18,7 @@ import PaymentTranchesSection from "./PaymentTranchesSection";
 import BillLineSplitterPanel from "./directCosts/BillLineSplitterPanel";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { PushedDateText } from "../PushedDateIndicator";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { resolveEffectiveContractorMonthState } from "../outgoings/ContractorsRoleExtensions";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
@@ -2542,7 +2543,7 @@ export default function PortalDirectCostDetailModal({
                             <div style={{ minWidth: 0 }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                                 <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
-                                  {j.client}
+                                  {formatClientNameDisplay(j.client)}
                                 </span>
                                 <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}>· {j.jobName}</span>
                                 {cand.score >= candidateBadgeThreshold && (

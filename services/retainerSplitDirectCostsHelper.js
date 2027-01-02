@@ -16,7 +16,7 @@
 import { isPlaceholderExpense } from "../utils/helpers.js";
 import { parseMoney } from "../utils/formatMoney.js";
 import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
-import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
+import { checkDirectCostsV2SchemaStatus, readJobCostingOptOut } from "./directCostsV2SchemaStatus.js";
 import { checkRetainerLifecycleSchemaStatus } from "./retainerLifecycleSchemaStatus.js";
 
 if (typeof window !== "undefined") {
@@ -75,8 +75,13 @@ export function buildChildDirectCostColumnsFromSplit({
   }
   if (dcCfg.wave10Active) {
     if (dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts) {
-      const pContr = Number(parentJob?.jc_contractor_costs) || 0;
       const pExt = Number(parentJob?.jc_external_costs) || 0;
+      const pContr =
+        parentJob?.jc_contractor_costs !== null && parentJob?.jc_contractor_costs !== undefined
+          ? Number(parentJob.jc_contractor_costs) || 0
+          : (dcCfg.jobCostingPct > 0 && !readJobCostingOptOut(parentJob)
+              ? Math.round(Math.max(0, (Number(parentJob?.revenue) || 0) - Math.max(0, pExt)) * dcCfg.jobCostingPct * 100) / 100
+              : 0);
       if (pContr > 0 && pExt > 0) {
         const contrShare = Math.round(amt * (pContr / (pContr + pExt)) * 100) / 100;
         return { jc_contractor_costs: contrShare, jc_external_costs: Math.round((amt - contrShare) * 100) / 100 };

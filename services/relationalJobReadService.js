@@ -74,6 +74,7 @@ import {
   parseVariableRetainerTag,
 } from "../utils/helpers.js";
 import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateShiftHelpers.js";
+import { NO_CLIENT_NAME_LABEL, isNoClientNamePlaceholder } from "../utils/noClientNameHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -1244,7 +1245,7 @@ export function buildPortalJobsDirectFromBundle(
       rowNumber: rowNum,
       type: tabName,
       isJobCosting,
-      client: client || "General",
+      client: client || NO_CLIENT_NAME_LABEL,
       jobName: jobName || `Job #${rowNum}`,
       revenue,
       revNum,
@@ -1931,9 +1932,9 @@ export function buildAllClientJobsDirectFromBundle(
   const distinctLs = new Set(leadSources);
   const distinctClients = new Set();
   jobs.forEach((j) => {
-    if (j.client) distinctClients.add(String(j.client).trim());
+    if (j.client && !isNoClientNamePlaceholder(j.client)) distinctClients.add(String(j.client).trim());
     j.rows?.forEach((r) => {
-      if (r.client) distinctClients.add(String(r.client).trim());
+      if (r.client && !isNoClientNamePlaceholder(r.client)) distinctClients.add(String(r.client).trim());
       if (r.prodLine) distinctPl.add(String(r.prodLine).trim());
       if (r.leadSrc) distinctLs.add(String(r.leadSrc).trim());
     });
@@ -2299,7 +2300,7 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
   const distinctClientsMap = Object.create(null);
   const recordClient = (name) => {
     const clean = String(name || "").trim();
-    if (!clean) return;
+    if (!clean || isNoClientNamePlaceholder(clean)) return;
     const key = clean.toLowerCase();
     if (!PROTOTYPE_KEYS.has(key) && !Object.prototype.hasOwnProperty.call(distinctClientsMap, key)) {
       distinctClientsMap[key] = clean;

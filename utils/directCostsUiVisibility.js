@@ -19,13 +19,13 @@ function toBoolFlag_(val) {
 }
 
 function parseCostPct_(val) {
-  if (typeof val === "number") return Number.isFinite(val) && val >= 0 ? (val > 10 ? val / 100 : val) : 0;
+  if (typeof val === "number") return Number.isFinite(val) && val >= 0 ? Math.min(10, val > 10 ? val / 100 : val) : 0;
   if (val === undefined || val === null) return 0;
   const s = String(val).trim();
   if (!s) return 0;
-  if (s.endsWith("%")) return Math.max(0, (parseMoney(s.slice(0, -1)) || 0) / 100);
+  if (s.endsWith("%")) return Math.min(10, Math.max(0, (parseMoney(s.slice(0, -1)) || 0) / 100));
   const n = parseMoney(s) || 0;
-  return n > 10 ? n / 100 : Math.max(0, n);
+  return Math.min(10, n > 10 ? n / 100 : Math.max(0, n));
 }
 
 /**

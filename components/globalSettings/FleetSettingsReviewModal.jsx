@@ -18,6 +18,15 @@ export default function FleetSettingsReviewModal({
   onConfirm,
 }) {
   const hasConflicts = Array.isArray(validationConflicts) && validationConflicts.length > 0;
+  const templateGroupCount = stagedGroups.filter((g) => g.isTemplate).length;
+  const clientGroupCount = stagedGroups.length - templateGroupCount;
+  const targetParts = [];
+  if (templateGroupCount > 0) {
+    targetParts.push(`${templateGroupCount} ${templateGroupCount === 1 ? "template" : "templates"}`);
+  }
+  if (clientGroupCount > 0) {
+    targetParts.push(`${clientGroupCount} ${clientGroupCount === 1 ? "client" : "clients"}`);
+  }
   useModalEscape(Boolean(isOpen), () => onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
     isSaving: Boolean(saving),
@@ -81,8 +90,8 @@ export default function FleetSettingsReviewModal({
                 marginTop: "2px",
               }}
             >
-              {totalChanges} {totalChanges === 1 ? "change" : "changes"} across {stagedGroups.length}{" "}
-              {stagedGroups.length === 1 ? "client" : "clients"}
+              {totalChanges} {totalChanges === 1 ? "change" : "changes"} across{" "}
+              {targetParts.join(" and ") || "0 targets"}
             </div>
           </div>
           <button
@@ -126,6 +135,23 @@ export default function FleetSettingsReviewModal({
                   <li key={c.clientId || idx}>{c.message || String(c)}</li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {templateGroupCount > 0 && (
+            <div
+              style={{
+                background: "#EFF6FF",
+                border: "1px solid #BFDBFE",
+                color: "#1E40AF",
+                borderRadius: "8px",
+                padding: "10px 14px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
+                marginBottom: "14px",
+                lineHeight: "1.45",
+              }}
+            >
+              Template changes update default settings for future new clients only and will not overwrite or recalculate existing clients.
             </div>
           )}
 
@@ -174,7 +200,7 @@ export default function FleetSettingsReviewModal({
               >
                 <div
                   style={{
-                    background: "#F8FAFC",
+                    background: group.isTemplate ? "#EEF2FF" : "#F8FAFC",
                     padding: "8px 12px",
                     borderBottom: "1px solid #E2E8F0",
                     display: "flex",
@@ -182,10 +208,40 @@ export default function FleetSettingsReviewModal({
                     alignItems: "center",
                     fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: "700",
-                    color: "#0F172A",
+                    color: group.isTemplate ? "#312E81" : "#0F172A",
                   }}
                 >
-                  <span>{group.clientName}</span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span>{group.clientName}</span>
+                    {group.isTemplate && (
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          fontWeight: "600",
+                          background: "#C7D2FE",
+                          color: "#312E81",
+                          padding: "1px 5px",
+                          borderRadius: "4px",
+                        }}
+                      >
+                        Template
+                      </span>
+                    )}
+                    {group.isTemplate && group.isSelfServe && (
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          fontWeight: "600",
+                          background: "#E0E7FF",
+                          color: "#3730A3",
+                          padding: "1px 5px",
+                          borderRadius: "4px",
+                        }}
+                      >
+                        Self-serve
+                      </span>
+                    )}
+                  </span>
                   <span style={{ color: "#64748B", fontWeight: "600", fontSize: "var(--pma-text-xs, 11px)" }}>
                     {group.diffs.length} {group.diffs.length === 1 ? "change" : "changes"}
                   </span>

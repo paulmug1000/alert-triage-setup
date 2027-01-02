@@ -227,8 +227,9 @@ export default async function handler(req, res) {
     }
 
     let validatedBlocks = blocks;
+    let existingBlocks = [];
     if (Array.isArray(blocks)) {
-      let existingBlocks = [];
+      existingBlocks = [];
       if (cellInfo?.handled) {
         existingBlocks = Array.isArray(cellInfo.blocks) ? cellInfo.blocks : [];
       } else {
@@ -339,19 +340,41 @@ export default async function handler(req, res) {
         user: sessionUser.name || sessionUser.email,
       }).catch(() => { });
       try { waitUntil(activityPromise); } catch (_) { }
-      if (Array.isArray(validatedBlocks) && validatedBlocks.length > 0 && contractorName) {
+      if (contractorName) {
         const pinExplicit = Boolean(req.body?.rememberMapping);
-        for (const blk of validatedBlocks) {
-          const aid = String(blk?.appId || "").trim();
-          if (!aid || isPlaceholderExpense(aid, blk?.description || "", blk?.status || "")) continue;
+        const existingAppIds = new Set(
+          (Array.isArray(existingBlocks) ? existingBlocks : [])
+            .map((b) => String(b?.appId || "").trim())
+            .filter(Boolean)
+        );
+        const nextAppIds = new Set(
+          (Array.isArray(validatedBlocks) ? validatedBlocks : [])
+            .map((b) => String(b?.appId || "").trim())
+            .filter(Boolean)
+        );
+        const addedBlocks = (Array.isArray(validatedBlocks) ? validatedBlocks : []).filter((b) => {
+          const aid = String(b?.appId || "").trim();
+          return aid && !existingAppIds.has(aid) && !isPlaceholderExpense(aid, b?.description || "", b?.status || "");
+        });
+        const removedBlocks = (Array.isArray(existingBlocks) ? existingBlocks : []).filter((b) => {
+          const aid = String(b?.appId || "").trim();
+          return aid && !nextAppIds.has(aid) && !isPlaceholderExpense(aid, b?.description || "", b?.status || "");
+        });
+        if (addedBlocks.length > 0 || removedBlocks.length > 0) {
           try {
-            waitUntil(recordOutgoingsContractorBillFeedback({
-              clientId: auth?.clientId || "",
-              clientName: verifiedClientName || "",
-              bill: { supplier: blk?.description || "", description: blk?.description || "", reference: aid },
-              contractorName: String(contractorName).trim(),
-              outgoingItemId: effItemUuid || null,
-              pinExplicit,
+            const { recordManualTriageSlotFeedback } = await import("../../../services/matchingLearningFeedbackHooks.js");
+            waitUntil(recordManualTriageSlotFeedback({
+              action: "update_outgoing_note",
+              body: {
+                clientId: auth?.clientId || "",
+                clientName: verifiedClientName || "",
+                contractorName: String(contractorName).trim(),
+                outgoingItemUuid: effItemUuid || null,
+                rememberMapping: pinExplicit,
+                blocks: validatedBlocks,
+                addedBlocks,
+                removedBlocks,
+              },
               userEmail: sessionUser?.email || "",
             }));
           } catch (_) { }

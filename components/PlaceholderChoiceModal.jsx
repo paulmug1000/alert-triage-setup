@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { formatCurrency } from "../utils/helpers";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 
 export default function PlaceholderChoiceModal({
   isOpen,
@@ -91,7 +92,7 @@ export default function PlaceholderChoiceModal({
               Placeholder choice
             </h3>
             <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "3px" }}>
-              {job.client} · {job.jobName}
+              {formatClientNameDisplay(job.client)} · {job.jobName}
             </div>
           </div>
           <button

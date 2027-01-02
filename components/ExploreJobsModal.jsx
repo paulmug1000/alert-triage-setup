@@ -11,6 +11,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 import { PushedDateRange, PushedDateText } from "./PushedDateIndicator";
 import { buildPushedDateTooltip, resolveJobDisplayDates } from "../utils/pipelineDateShiftHelpers";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 
 export default function ExploreJobsModal({
   isOpen,
@@ -584,7 +585,7 @@ export default function ExploreJobsModal({
                 <div style={{ minWidth: 0, flex: "1 1 260px" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                     <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "700", color: "#0f172a" }}>
-                      {job.client ? `${job.client} - ` : ""}{job.jobName}
+                      {formatClientNameDisplay(job.client)} - {job.jobName}
                     </span>
                     {job.projectCode && (
                       <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>

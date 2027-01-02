@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { compileSearchQuery, matchesCompiledSearchQuery } from "../utils/searchHelpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import {
@@ -1153,7 +1154,7 @@ export default function DirectCostsEditModal({
                               </span>
                             </div>
                             <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px", paddingLeft: "16px" }}>
-                              {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
+                              {formatClientNameDisplay(j.client)}{j.projectCode ? ` · ${j.projectCode}` : ""}
                             </div>
                           </div>
                           <button
@@ -1267,7 +1268,7 @@ export default function DirectCostsEditModal({
                           {isMovingToThis && <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
                         </div>
                         <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
-                          {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
+                          {formatClientNameDisplay(j.client)}{j.projectCode ? ` · ${j.projectCode}` : ""}
                         </div>
                       </div>
                       <div style={{ textAlign: "right" }}>

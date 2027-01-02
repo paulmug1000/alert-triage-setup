@@ -50,7 +50,7 @@ export default function TriageIgnoreAlertModal({
           : { alignItems: "center" }),
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onCancel?.();
+        if (e.target === e.currentTarget && !isIgnoring) onCancel?.();
       }}
     >
       <div
@@ -59,7 +59,7 @@ export default function TriageIgnoreAlertModal({
           ...styles.modalCard,
           ...(mobileViewport
             ? {
-                maxHeight: `${Math.max(240, mobileViewport.height - 24)}px`,
+                maxHeight: "100%",
                 overflowY: "auto",
                 margin: "auto 0",
                 width: "100%",
@@ -113,7 +113,7 @@ export default function TriageIgnoreAlertModal({
               <strong>Also permanently hide from the unassigned inbox</strong>
               <span style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                 {isCurrentAlertDraft
-                  ? "This item is a Draft — leave unticked if you still expect to assign it once issued."
+                  ? "This item is a draft — leave unticked if you still expect to assign it once issued."
                   : "Removes this item from the unassigned inbox and KPI counts until restored."}
               </span>
             </span>
@@ -130,7 +130,7 @@ export default function TriageIgnoreAlertModal({
             <span>
               <strong>Always ignore future alerts of this type for this client or job</strong>
               <span style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", color: "#1e40af", marginTop: "2px" }}>
-                Pins an automatic ignore rule you can review or pause later in Learned mappings.
+                Pins an automatic ignore rule you can review or pause later in learned mappings.
               </span>
             </span>
           </label>
@@ -139,7 +139,8 @@ export default function TriageIgnoreAlertModal({
           <button
             className="triage-btn"
             onClick={onCancel}
-            style={styles.buttonSecondary}
+            disabled={isIgnoring}
+            style={{ ...styles.buttonSecondary, opacity: isIgnoring ? 0.5 : 1, cursor: isIgnoring ? "not-allowed" : "pointer" }}
           >
             Cancel
           </button>

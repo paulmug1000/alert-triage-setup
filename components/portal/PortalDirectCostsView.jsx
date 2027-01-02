@@ -11,6 +11,7 @@ import UnassignedItemsModal, { UnassignedAssignButton } from "../inbox/Unassigne
 import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { PushedDateText } from "../PushedDateIndicator";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import {
@@ -796,6 +797,7 @@ export default function PortalDirectCostsView({
           thousandsSeparator={thousandsSeparator}
           isLoading={isLoading}
           isSysAdmin={isSysAdmin}
+          isReadOnly={isReadOnly}
           learnedMatchingBundle={data?.learnedMatchingBundle || null}
           smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setUnassignedModalOpen(false)}
@@ -1917,7 +1919,7 @@ export default function PortalDirectCostsView({
                                         whiteSpace: "normal",
                                       }}
                                     >
-                                      {aj.client ? `${aj.client} · ` : ""}{aj.displayJobName || aj.jobName}
+                                      {formatClientNameDisplay(aj.client)} · {aj.displayJobName || aj.jobName}
                                     </div>
                                     {(jobDateLabel || aj.type === "Pipeline") && (
                                       <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
@@ -2245,7 +2247,7 @@ export default function PortalDirectCostsView({
                       <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569" }}>
                         {!it.isUnassigned && primaryAttJob ? (
                           <span>
-                            {primaryAttJob.client ? `${primaryAttJob.client} · ` : ""}
+                            {formatClientNameDisplay(primaryAttJob.client)} · 
                             {primaryAttJob.displayJobName || primaryAttJob.jobName}
                           </span>
                         ) : (
@@ -2495,6 +2497,7 @@ export default function PortalDirectCostsView({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isSysAdmin={isSysAdmin}
+          isReadOnly={isReadOnly}
           learnedMatchingBundle={data?.learnedMatchingBundle || null}
           smartMatchingEnabled={data?.smartMatchingEnabled !== false}
           onClose={() => setAssignModalState(null)}

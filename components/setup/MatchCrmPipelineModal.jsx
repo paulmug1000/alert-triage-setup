@@ -4,6 +4,7 @@ import Spinner from "../Spinner";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { formatMoney } from "../../utils/formatMoney";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 export default function MatchCrmPipelineModal({
   clientId = "",
@@ -438,7 +439,7 @@ export default function MatchCrmPipelineModal({
                                     const optRowId = opt.jobUuid || (opt.rowNum != null ? String(opt.rowNum) : "") || opt.lineId;
                                     return (
                                       <option key={optRowId} value={optRowId}>
-                                        {opt.client} — {opt.job} ({formatDealMeta(opt)}){isAdmin && opt.rowNum ? ` [Row ${opt.rowNum}]` : ""}
+                                        {formatClientNameDisplay(opt.client)} — {opt.job} ({formatDealMeta(opt)}){isAdmin && opt.rowNum ? ` [Row ${opt.rowNum}]` : ""}
                                       </option>
                                     );
                                   })}
@@ -460,7 +461,7 @@ export default function MatchCrmPipelineModal({
               {unmatchedCrm.length > 0 && (
                 <div style={{ fontSize: "12px", color: "#64748B" }}>
                   Net new CRM deals with no existing match ({unmatchedCrm.length}):{" "}
-                  {unmatchedCrm.map((d) => `${d.client} — ${d.job}`).join("; ")}
+                  {unmatchedCrm.map((d) => `${formatClientNameDisplay(d.client)} — ${d.job}`).join("; ")}
                 </div>
               )}
             </div>

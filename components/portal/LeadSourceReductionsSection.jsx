@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 /**
  * KPI card strip for the separate Reductions view inside Bookings & pipeline.
@@ -275,7 +276,7 @@ export function ExcludedBookingsModal({
                         {it.dateDisplay || it.dateIso || "—"}
                       </td>
                       <td style={{ padding: "8px 12px", color: "#0f172a", fontWeight: 600 }}>
-                        {it.customerName || "—"}
+                        {formatClientNameDisplay(it.customerName)}
                       </td>
                       <td style={{ padding: "8px 12px", color: "#334155" }}>
                         <div>{it.jobName || "—"}</div>

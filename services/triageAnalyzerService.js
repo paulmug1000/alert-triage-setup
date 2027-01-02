@@ -1634,6 +1634,10 @@ export async function handleAnalyzeAlert(req, res, sheets) {
       if (Array.isArray(next.options)) next.options = sanitizeTriageOptionsForNonAdmin_(next.options);
       if (typeof next.error === "string") next.error = sanitizeSpreadsheetTerms(next.error);
       if (typeof next.message === "string") next.message = sanitizeSpreadsheetTerms(next.message);
+      if (typeof next.previousIgnoreReason === "string") next.previousIgnoreReason = sanitizeSpreadsheetTerms(next.previousIgnoreReason);
+      if (next.learnedIgnoreHint && typeof next.learnedIgnoreHint === "object") {
+        next.learnedIgnoreHint = { ...next.learnedIgnoreHint, reason: sanitizeSpreadsheetTerms(String(next.learnedIgnoreHint.reason || "")) };
+      }
       return next;
     };
     const origJson = res.json.bind(res);
@@ -1943,6 +1947,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             fromCache: true,
             pipelineChecked: hasPipelineCheckedFlag_(memoryRow.dataSnapshot) || Boolean(alert._pipelineChecked),
             previousIgnoreReason: await findPreviousIgnoreReason(memoryRows, alert),
+            ...(learnedIgnoreHint ? { learnedIgnoreHint } : {}),
             ...(cachedAccountingTool ? { accountingTool: cachedAccountingTool } : {}),
             ...(cacheUpdatedAlertPatch ? { updatedAlertPatch: cacheUpdatedAlertPatch } : {}),
           });
@@ -3988,7 +3993,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         fuzzyClientMatch_(effectiveInvClient, job.client) ||
         (invClientWords.length > 0 && invClientWords.some(w => jClientWords.includes(w)))
       );
-      const learnedClientMatch = (!isExactClient && !isPartialClient && learnedBundle?.enabled)
+      const learnedClientMatch = (!isExactClient && learnedBundle?.enabled)
         ? evaluateLearnedInvoiceClientMatch(learnedBundle, effectiveInvClient, job.client)
         : null;
       const isLearnedClientAlias = Boolean(learnedClientMatch?.matched);

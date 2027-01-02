@@ -9,6 +9,8 @@
  * ============================================================================
  */
 
+import { formatClientNameDisplay } from "./noClientNameHelpers.js";
+
 const MS_PER_DAY = 86_400_000;
 
 function round2(n) {
@@ -179,7 +181,7 @@ export function extractSandboxCandidateInvoices({
       }
       out.push({
         id: inv.id,
-        customerName: inv.customerName || "Customer",
+        customerName: formatClientNameDisplay(inv.customerName),
         jobName: inv.jobName || "",
         invoiceRef: inv.invoiceRef || "",
         sendDateYmd: inv.sendDateYmd || "",
@@ -541,7 +543,7 @@ export function applyWhatIfSandboxToWeekly({
             id: `sandbox_shift_out_${inv.id}`,
             dateYmd: inv.expectedDateYmd,
             bucket: "adjustment",
-            label: inv.customerName || "Invoice shift",
+            label: formatClientNameDisplay(inv.customerName),
             subLabel: `What-if: ${shiftTag}`,
             amount: -round2(inv.grossAmount),
             category: "sandbox_shift",
@@ -571,11 +573,11 @@ export function applyWhatIfSandboxToWeekly({
               originalDateYmd: inv.expectedDateYmd || "",
               sandboxShiftDays: shiftDays,
               bucket: "inflow",
-              label: `${inv.customerName || "Customer"}${inv.jobName ? ` — ${inv.jobName}` : ""}`,
+              label: `${formatClientNameDisplay(inv.customerName)}${inv.jobName ? ` — ${inv.jobName}` : ""}`,
               subLabel: origSubLabel ? `${origSubLabel} · ${shiftTag}` : `What-if: ${shiftTag}`,
               amount: round2(inv.grossAmount),
               category: inv.isPipeline ? "pipeline_in" : "confirmed_in",
-              customerName: inv.customerName || "",
+              customerName: formatClientNameDisplay(inv.customerName),
               jobName: inv.jobName || "",
               invoiceRef: inv.invoiceRef || "",
               sendDateYmd: inv.sendDateYmd || "",

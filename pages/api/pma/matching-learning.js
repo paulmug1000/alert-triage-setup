@@ -24,6 +24,8 @@ import {
 } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
+import { invalidateClientSettingsCaches_ } from "../../../services/clientSettingsService.js";
+import { logPmaActivity } from "../../../services/pmaLogger.js";
 import {
   listClientMatchingAffinities,
   saveExplicitMatchingAffinityRule,
@@ -33,7 +35,7 @@ import {
   invalidateClientMatchingLearningCache,
 } from "../../../services/matchingLearningService.js";
 import { isSmartMatchingEnabled } from "../../../utils/matchingLearningEngine.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms, sanitizeNonAdminServerErrorMessage } from "../../../utils/helpers.js";
 
 function isSysAdminUser_(u) {
   return Boolean(u && !u.isReadOnly && (u.isAdmin || u.role === "Admin"));
@@ -84,7 +86,7 @@ export default async function handler(req, res) {
 
   const isSysAdmin = isSysAdminUser_(sessionUser);
   const fmtErr = (msg, fallback) =>
-    isSysAdmin ? String(msg || fallback) : sanitizeSpreadsheetTerms(String(msg || fallback));
+    isSysAdmin ? String(msg || fallback) : sanitizeNonAdminServerErrorMessage(String(msg || ""), fallback);
 
   if (req.method === "POST" && isReadOnlySession(sessionUser)) {
     return res.status(403).json({
@@ -118,8 +120,10 @@ export default async function handler(req, res) {
   const reqClientId = String(src.clientId || "").trim();
   const reqClientName = String(src.clientName || "").trim();
   const reqClientSheetId = String(src.clientSheetId || "").trim();
+  const reqMasterSheetId = String(src.masterSheetId || "").trim();
+  const reqReconSheetId = String(src.reconSheetId || "").trim();
 
-  if (!reqClientId && !reqClientName && !reqClientSheetId) {
+  if (!reqClientId && !reqClientName && !reqClientSheetId && !reqMasterSheetId) {
     return res.status(400).json({ success: false, error: "Client identifier is required." });
   }
 
@@ -127,6 +131,8 @@ export default async function handler(req, res) {
     clientId: reqClientId,
     clientName: reqClientName,
     clientSheetId: reqClientSheetId,
+    masterSheetId: reqMasterSheetId,
+    reconSheetId: reqReconSheetId,
     sheets: null,
   });
   if (!auth.authorized) {
@@ -159,6 +165,7 @@ export default async function handler(req, res) {
           confirmed: 0,
           high: 0,
           emerging: 0,
+          suppressed: 0,
           paused: 0,
           pinned: 0,
         },
@@ -169,29 +176,57 @@ export default async function handler(req, res) {
     const action = String(body.action || "").trim();
 
     if (action === "toggle_smart_matching") {
-      const enabled = Boolean(body.enabled);
+      if (body.enabled === undefined || body.enabled === null || body.enabled === "") {
+        return res.status(400).json({ success: false, error: "Enabled value is required." });
+      }
+      const enabled =
+        typeof body.enabled === "boolean"
+          ? body.enabled
+          : isSmartMatchingEnabled({ smartMatchingEnabled: body.enabled });
       const { data: existingTki, error: tkiReadErr } = await supabase
         .from("tenant_key_info")
-        .select("automation_config")
+        .select("client_id, automation_config")
         .eq("client_id", clientId)
         .maybeSingle();
       if (tkiReadErr) {
         throw new Error(tkiReadErr.message || "Failed reading client settings.");
       }
+      if (!existingTki?.client_id) {
+        return res.status(404).json({ success: false, error: "Client settings record not found." });
+      }
       const prevAuto =
-        existingTki?.automation_config && typeof existingTki.automation_config === "object"
+        existingTki.automation_config && typeof existingTki.automation_config === "object"
           ? existingTki.automation_config
           : {};
       const nextAuto = { ...prevAuto, smartMatchingEnabled: enabled };
-      const { error: updErr } = await supabase
+      const { data: updatedRow, error: updErr } = await supabase
         .from("tenant_key_info")
         .update({ automation_config: nextAuto })
-        .eq("client_id", clientId);
+        .eq("client_id", clientId)
+        .select("client_id")
+        .maybeSingle();
       if (updErr) {
         throw new Error(updErr.message || "Failed updating smart matching setting.");
       }
+      if (!updatedRow?.client_id) {
+        return res.status(404).json({ success: false, error: "Client settings record not found." });
+      }
       invalidateTenantKeyInfoCache(clientName, clientId);
       invalidateClientMatchingLearningCache(clientId);
+      await invalidateClientSettingsCaches_({
+        clientName,
+        clientId,
+        masterSheetId: reqMasterSheetId,
+        clientSheetId: reqClientSheetId,
+      }).catch(() => {});
+      await logPmaActivity(null, {
+        clientName,
+        category: "SETTINGS",
+        action: "Smart matching toggled",
+        summary: `Smart matching and learning turned ${enabled ? "on" : "off"}`,
+        details: { smartMatchingEnabled: enabled },
+        actorEmail: sessionUser.email || "",
+      }).catch(() => {});
       return res.status(200).json({ success: true, smartMatchingEnabled: enabled });
     }
 
@@ -253,10 +288,13 @@ export default async function handler(req, res) {
 
     return res.status(400).json({ success: false, error: "Unknown action." });
   } catch (err) {
+    const status = Number(err?.statusCode) >= 400 && Number(err?.statusCode) < 600 ? Number(err.statusCode) : 500;
     console.error("[api/pma/matching-learning] error:", err?.message || err);
-    return res.status(500).json({
+    return res.status(status).json({
       success: false,
-      error: fmtErr(err?.message, "Failed to process learned mappings request."),
+      error: status >= 500 && !isSysAdmin
+        ? "Failed to process learned mappings request."
+        : fmtErr(err?.message, "Failed to process learned mappings request."),
     });
   }
 }

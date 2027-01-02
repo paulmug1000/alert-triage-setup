@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { toast } from "../../utils/toastManager";
 
@@ -48,10 +48,35 @@ const EMPTY_DRAFT = {
   sourceDisplay: "",
   contextDisplay: "",
   targetDisplay: "",
+  targetKind: "pulse_client_job",
+  targetClientName: "",
+  targetSeriesName: "",
   partyScope: "exp_supplier",
   ignoreScope: "crm_pipe",
   isPinned: true,
 };
+
+const STRUCTURED_TARGET_KINDS = new Set([
+  "invoice_line_to_target",
+  "supplier_to_job_target",
+  "supplier_phrase_to_target",
+]);
+
+function getDefaultDraftForKind(affinityKind) {
+  return {
+    ...EMPTY_DRAFT,
+    affinityKind,
+    targetDisplay:
+      affinityKind === "party_vat_default"
+        ? "Yes"
+        : affinityKind === "supplier_to_destination"
+          ? "Monthly contractors"
+          : "",
+    targetKind: "pulse_client_job",
+    targetClientName: "",
+    targetSeriesName: "",
+  };
+}
 
 function getStatusPill(row) {
   if (!row.is_active) {
@@ -86,7 +111,16 @@ export default function LearnedMappingsDrawer({
   const [seedPreview, setSeedPreview] = useState(null);
 
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
-  useModalEscape(Boolean(isOpen), onClose, { isSaving: saving });
+  const hasUnsavedDraft = Boolean(
+    showAddForm && (
+      draft.sourceDisplay.trim() ||
+      draft.contextDisplay.trim() ||
+      draft.targetClientName.trim() ||
+      draft.targetSeriesName.trim() ||
+      (draft.affinityKind !== "party_vat_default" && draft.affinityKind !== "supplier_to_destination" && draft.targetDisplay.trim())
+    )
+  );
+  useModalEscape(Boolean(isOpen), onClose, { isSaving: saving, hasUnsavedChanges: hasUnsavedDraft });
 
   const reqSeqRef = useRef(0);
   const abortRef = useRef(null);
@@ -97,7 +131,7 @@ export default function LearnedMappingsDrawer({
   );
 
   const loadData = useCallback(async () => {
-    if (!clientId) return;
+    if (!clientId) return false;
     if (abortRef.current) abortRef.current.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -108,7 +142,7 @@ export default function LearnedMappingsDrawer({
       const qs = new URLSearchParams({ clientId, clientName: clientName || "" });
       const resp = await fetch(`/api/pma/matching-learning?${qs.toString()}`, { signal: controller.signal });
       const json = await resp.json().catch(() => ({}));
-      if (seq !== reqSeqRef.current) return;
+      if (seq !== reqSeqRef.current) return false;
       if (!resp.ok || !json.success) {
         throw new Error(json.error || "Failed to load learned mappings.");
       }
@@ -116,9 +150,11 @@ export default function LearnedMappingsDrawer({
       setSchemaReady(Boolean(json.schemaReady));
       setAffinities(Array.isArray(json.affinities) ? json.affinities : []);
       setSummaryCounts(json.summaryCounts || { total: 0, confirmed: 0, high: 0, emerging: 0, paused: 0, pinned: 0 });
+      return true;
     } catch (err) {
-      if (err?.name === "AbortError" || seq !== reqSeqRef.current) return;
+      if (err?.name === "AbortError" || seq !== reqSeqRef.current) return false;
       setError(fmtMsg(err?.message, "Failed to load learned mappings."));
+      return false;
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
@@ -126,8 +162,14 @@ export default function LearnedMappingsDrawer({
 
   useEffect(() => {
     setAffinities([]);
+    setSummaryCounts({ total: 0, confirmed: 0, high: 0, emerging: 0, paused: 0, pinned: 0 });
+    setShowAddForm(false);
+    setDraft(EMPTY_DRAFT);
+    setSearch("");
+    setFilterTab("all");
     setSeedPreview(null);
     setError("");
+    setSaving(false);
     return () => {
       reqSeqRef.current += 1;
       if (abortRef.current) abortRef.current.abort();
@@ -152,6 +194,9 @@ export default function LearnedMappingsDrawer({
   }, [affinities, filterTab, search]);
 
   const runPost = useCallback(async (payload, successMsg) => {
+    const seq = reqSeqRef.current;
+    let loadStarted = false;
+    let loadCompleted = false;
     setSaving(true);
     setError("");
     try {
@@ -161,18 +206,24 @@ export default function LearnedMappingsDrawer({
         body: JSON.stringify({ clientId, clientName, ...payload }),
       });
       const json = await resp.json().catch(() => ({}));
+      if (seq !== reqSeqRef.current) return null;
       if (!resp.ok || !json.success) {
         throw new Error(json.error || "Action failed.");
       }
       if (successMsg) toast.success(successMsg);
-      await loadData();
+      loadStarted = true;
+      loadCompleted = await loadData();
+      if (!loadCompleted) return null;
       onChanged?.(json);
       return json;
     } catch (err) {
+      if (seq !== reqSeqRef.current) return null;
       setError(fmtMsg(err?.message, "Action failed."));
       return null;
     } finally {
-      setSaving(false);
+      if ((!loadStarted && seq === reqSeqRef.current) || loadCompleted) {
+        setSaving(false);
+      }
     }
   }, [clientId, clientName, fmtMsg, loadData, onChanged]);
 
@@ -189,8 +240,29 @@ export default function LearnedMappingsDrawer({
   const handleSaveRule = async (e) => {
     e.preventDefault();
     if (isReadOnly || saving) return;
+    const isStructuredTarget = STRUCTURED_TARGET_KINDS.has(draft.affinityKind);
+    const rulePayload = isStructuredTarget
+      ? {
+          ...draft,
+          targetKind: draft.targetKind || "pulse_client_job",
+          targetClientName: draft.targetKind === "outgoing_contractor" ? "" : draft.targetClientName.trim(),
+          targetSeriesName: draft.targetSeriesName.trim(),
+          targetDisplay:
+            draft.targetKind === "outgoing_contractor"
+              ? draft.targetSeriesName.trim()
+              : draft.targetClientName.trim() && draft.targetSeriesName.trim()
+                ? `${draft.targetClientName.trim()} | ${draft.targetSeriesName.trim()}`
+                : draft.targetSeriesName.trim(),
+        }
+      : {
+          ...draft,
+          contextDisplay:
+            draft.affinityKind === "recurring_alert_ignore" && draft.ignoreScope === "inv_draft_contact"
+              ? ""
+              : draft.contextDisplay,
+        };
     const res = await runPost(
-      { action: "save_rule", rule: draft },
+      { action: "save_rule", rule: rulePayload },
       "Mapping rule saved."
     );
     if (res) {
@@ -201,6 +273,7 @@ export default function LearnedMappingsDrawer({
 
   const handleSeedPreview = async () => {
     if (saving) return;
+    const seq = reqSeqRef.current;
     setSaving(true);
     setError("");
     try {
@@ -210,12 +283,14 @@ export default function LearnedMappingsDrawer({
         body: JSON.stringify({ clientId, clientName, action: "seed_from_history", dryRun: true }),
       });
       const json = await resp.json().catch(() => ({}));
+      if (seq !== reqSeqRef.current) return;
       if (!resp.ok || !json.success) throw new Error(json.error || "Failed to preview history.");
       setSeedPreview(json);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(fmtMsg(err?.message, "Failed to preview history."));
     } finally {
-      setSaving(false);
+      if (seq === reqSeqRef.current) setSaving(false);
     }
   };
 
@@ -253,7 +328,8 @@ export default function LearnedMappingsDrawer({
         background: "rgba(15, 23, 42, 0.45)",
         display: "flex",
         justifyContent: "flex-end",
-        padding: mobileViewport ? getSafeAreaOverlayPadding(mobileViewport, 0) : "env(safe-area-inset-top, 0px) 0px 0px 0px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 0, 0),
+        boxSizing: "border-box",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
       }}
       onClick={(e) => {
@@ -282,24 +358,41 @@ export default function LearnedMappingsDrawer({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={saving}
+            onClick={() => { if (!saving) onClose?.(); }}
             aria-label="Close drawer"
-            style={{ background: "none", border: "1px solid #CBD5E1", borderRadius: "6px", width: "30px", height: "30px", cursor: "pointer", color: "#475569", fontSize: "16px" }}
+            style={{ background: "none", border: "1px solid #CBD5E1", borderRadius: "6px", width: "30px", height: "30px", cursor: saving ? "not-allowed" : "pointer", opacity: saving ? 0.5 : 1, color: "#475569", fontSize: "16px", flexShrink: 0 }}
           >
             ×
           </button>
         </div>
 
-        <div style={{ flex: 1, overflowY: "auto", padding: "16px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            overflowX: "hidden",
+            WebkitOverflowScrolling: "touch",
+            overscrollBehavior: "contain",
+            padding: "16px 20px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "14px",
+          }}
+        >
           {error && (
-            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", fontSize: "12px" }}>
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", fontSize: "12px", wordBreak: "break-word" }}>
               {error}
             </div>
           )}
 
           {!schemaReady && (
             <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FFFBEB", border: "1px solid #FDE68A", color: "#92400E", fontSize: "12px" }}>
-              Learned mappings storage is not yet active in the database. Apply the latest schema update to begin saving mappings.
+              {isSysAdmin
+                ? "Learned mappings storage is not yet active in the database. Apply the latest schema update to begin saving mappings."
+                : "Learned mappings are not yet active for this workspace."}
             </div>
           )}
 
@@ -411,7 +504,7 @@ export default function LearnedMappingsDrawer({
                 Mapping type
                 <select
                   value={draft.affinityKind}
-                  onChange={(e) => setDraft((d) => ({ ...d, affinityKind: e.target.value }))}
+                  onChange={(e) => setDraft(getDefaultDraftForKind(e.target.value))}
                   style={inputStyle}
                 >
                   {ADD_KIND_OPTIONS.map((opt) => (
@@ -430,7 +523,9 @@ export default function LearnedMappingsDrawer({
                   style={inputStyle}
                 />
               </label>
-              {(draft.affinityKind === "supplier_phrase_to_target" || draft.affinityKind === "invoice_line_to_target" || draft.affinityKind === "recurring_alert_ignore") && (
+              {(draft.affinityKind === "supplier_phrase_to_target" ||
+                draft.affinityKind === "invoice_line_to_target" ||
+                (draft.affinityKind === "recurring_alert_ignore" && draft.ignoreScope !== "inv_draft_contact")) && (
                 <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {draft.affinityKind === "recurring_alert_ignore" ? "Job name (optional)" : "Description phrase"}
                   <input
@@ -461,7 +556,14 @@ export default function LearnedMappingsDrawer({
                   Alert scope
                   <select
                     value={draft.ignoreScope}
-                    onChange={(e) => setDraft((d) => ({ ...d, ignoreScope: e.target.value }))}
+                    onChange={(e) => {
+                      const nextScope = e.target.value;
+                      setDraft((d) => ({
+                        ...d,
+                        ignoreScope: nextScope,
+                        ...(nextScope === "inv_draft_contact" ? { contextDisplay: "" } : {}),
+                      }));
+                    }}
                     style={inputStyle}
                   >
                     <option value="crm_pipe">Missing in CRM pipeline</option>
@@ -470,17 +572,92 @@ export default function LearnedMappingsDrawer({
                   </select>
                 </label>
               )}
-              <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
-                {draft.affinityKind === "party_vat_default" ? "VAT default (Yes or No)" : draft.affinityKind === "recurring_alert_ignore" ? "Ignore reason" : draft.affinityKind === "supplier_to_destination" ? "Destination (Outgoings contractors or Confirmed jobs)" : "Target name"}
-                <input
-                  type="text"
-                  required
-                  value={draft.targetDisplay}
-                  onChange={(e) => setDraft((d) => ({ ...d, targetDisplay: e.target.value }))}
-                  placeholder={draft.affinityKind === "party_vat_default" ? "Yes or No" : "Enter target..."}
-                  style={inputStyle}
-                />
-              </label>
+              {draft.affinityKind === "party_vat_default" ? (
+                <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
+                  VAT applicable
+                  <select
+                    value={draft.targetDisplay === "No" ? "No" : "Yes"}
+                    onChange={(e) => setDraft((d) => ({ ...d, targetDisplay: e.target.value }))}
+                    style={inputStyle}
+                  >
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                </label>
+              ) : draft.affinityKind === "supplier_to_destination" ? (
+                <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
+                  Preferred destination
+                  <select
+                    value={draft.targetDisplay === "Confirmed jobs" ? "Confirmed jobs" : "Monthly contractors"}
+                    onChange={(e) => setDraft((d) => ({ ...d, targetDisplay: e.target.value }))}
+                    style={inputStyle}
+                  >
+                    <option value="Monthly contractors">Monthly contractors</option>
+                    <option value="Confirmed jobs">Confirmed jobs</option>
+                  </select>
+                </label>
+              ) : STRUCTURED_TARGET_KINDS.has(draft.affinityKind) ? (
+                <>
+                  <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
+                    Target type
+                    <select
+                      value={draft.targetKind}
+                      onChange={(e) => {
+                        const nextKind = e.target.value;
+                        setDraft((d) => ({
+                          ...d,
+                          targetKind: nextKind,
+                          ...(nextKind === "outgoing_contractor" ? { targetClientName: "" } : {}),
+                        }));
+                      }}
+                      style={inputStyle}
+                    >
+                      <option value="pulse_client_job">Project or job</option>
+                      <option value="var_retainer_series">Variable retainer series</option>
+                      <option value="retainer_series">Fixed retainer series</option>
+                      {draft.affinityKind === "supplier_phrase_to_target" && (
+                        <option value="outgoing_contractor">Monthly contractor</option>
+                      )}
+                    </select>
+                  </label>
+                  {draft.targetKind !== "outgoing_contractor" && (
+                    <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
+                      Target client name
+                      <input
+                        type="text"
+                        required
+                        value={draft.targetClientName}
+                        onChange={(e) => setDraft((d) => ({ ...d, targetClientName: e.target.value }))}
+                        placeholder="Enter client name..."
+                        style={inputStyle}
+                      />
+                    </label>
+                  )}
+                  <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
+                    {draft.targetKind === "outgoing_contractor" ? "Contractor name" : "Target job or retainer name"}
+                    <input
+                      type="text"
+                      required
+                      value={draft.targetSeriesName}
+                      onChange={(e) => setDraft((d) => ({ ...d, targetSeriesName: e.target.value }))}
+                      placeholder={draft.targetKind === "outgoing_contractor" ? "Enter contractor name..." : "Enter job or retainer name..."}
+                      style={inputStyle}
+                    />
+                  </label>
+                </>
+              ) : (
+                <label style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "4px" }}>
+                  {draft.affinityKind === "recurring_alert_ignore" ? "Ignore reason" : "Target name"}
+                  <input
+                    type="text"
+                    required
+                    value={draft.targetDisplay}
+                    onChange={(e) => setDraft((d) => ({ ...d, targetDisplay: e.target.value }))}
+                    placeholder="Enter target..."
+                    style={inputStyle}
+                  />
+                </label>
+              )}
               <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
                 <input
                   type="checkbox"
@@ -527,11 +704,11 @@ export default function LearnedMappingsDrawer({
                     style={{ padding: "12px 14px", borderRadius: "8px", border: "1px solid #E2E8F0", background: "#FFFFFF", display: "flex", flexDirection: "column", gap: "6px" }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap" }}>
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 200px" }}>
                         <span style={{ fontSize: "11px", color: "#64748B", fontWeight: 600 }}>
                           {KIND_LABELS[row.affinity_kind] || row.affinity_kind}
                         </span>
-                        <div style={{ fontSize: "13px", fontWeight: 600, color: "#0F172A", marginTop: "2px" }}>
+                        <div style={{ fontSize: "13px", fontWeight: 600, color: "#0F172A", marginTop: "2px", wordBreak: "break-word" }}>
                           {row.source_display}
                           {row.context_display ? ` (${row.context_display})` : ""}
                           {" → "}

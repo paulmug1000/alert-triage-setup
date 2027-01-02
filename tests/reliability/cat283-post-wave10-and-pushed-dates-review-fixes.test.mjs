@@ -204,9 +204,10 @@ test("cat283 #6 & #7: Wave 10 per-bucket external links and net-of-passthrough f
     path.join(APP_ROOT, "components/portal/jobs/PortalJobDirectCostsSection.jsx"),
     "utf8"
   );
-  assert.match(sectionSrc, /onOpenExternalFieldLink\("directContractorCosts"/);
-  assert.match(sectionSrc, /onOpenExternalFieldLink\("directPassthroughCosts"/);
-  assert.doesNotMatch(sectionSrc, /onOpenExternalFieldLink\("directCosts"/);
+  assert.match(sectionSrc, /effectiveContrLinkFieldType/);
+  assert.match(sectionSrc, /effectivePtLinkFieldType/);
+  assert.match(sectionSrc, /"directContractorCosts"/);
+  assert.match(sectionSrc, /"directPassthroughCosts"/);
 
   const svcSrc = fs.readFileSync(path.join(APP_ROOT, "services/externalSheetLinksService.js"), "utf8");
   assert.match(svcSrc, /Math\.max\(0,\s*\(Number\(rev\)\s*\|\|\s*0\)\s*-\s*Math\.max\(0,\s*Number\(pt\)\s*\|\|\s*0\)\)\s*\*\s*linkDcCfg\.jobCostingPct/);

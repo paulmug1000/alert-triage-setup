@@ -439,7 +439,7 @@ test("Cat168.6: Wiring contract assertions across alertMemory, alertState, triag
   assert.match(memSrc, /queryPulseAlertsAsCompatMemoryRows/);
 
   const stateSrc = readSource("services/alertState.js");
-  assert.match(stateSrc, /if\s*\(memoryRow\.cachedOptionsJSON\)\s*\{\s*scheduleWaitUntil_/);
+  assert.match(stateSrc, /scheduleWaitUntil_\(async \(\) => \{\s*const \{ mirrorUnignoreAlertToPulseAlerts \}/);
 
   const sweepSrc = readSource("services/triageSweepService.js");
   assert.match(sweepSrc, /includeUncappedAdditions:\s*clItems\.some/);

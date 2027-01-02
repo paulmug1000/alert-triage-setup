@@ -13,6 +13,7 @@ import {
   resolveJobDirectCostBreakdownForMonth_,
 } from "./deepDiveHelper.js";
 import { isEmployeeCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers.js";
 import { resolveNbMonthlyDualDirectCosts, resolveScenarioDualFlags } from "../utils/scenarioDualDirectCostsHelper.js";
 import {
   COMMISSION_PHASING_TOOLTIP,
@@ -474,7 +475,7 @@ function buildGroupedJobNodes({
         const rawLik = item.likelihood || (isPipe ? "50%" : "100%");
         rec = {
           key,
-          client: String(item.client || "General").trim() || "General",
+          client: formatClientNameDisplay(item.client),
           name: String(item.name || "Unnamed job").trim(),
           typeLabel,
           productLine: plLabel || "Unassigned",

@@ -2038,11 +2038,14 @@ export async function reconcileClientPulseAlerts(
         } else if (initialStatus === "active" && isLegacyPendingInitial && !isLegacyCachedInitial) {
           initialStatus = "pending_automation";
         }
-        const ignMeta = resolveLearnedAutoIgnoreForNewAlert(learnedBundle, derived, snapshotClean, initialStatus, nowIso);
+        const execModeNow = String(clientMeta?.alerts_exec_mode || clientMeta?.alertsExecMode || "").trim().toLowerCase();
+        const ignMeta = (execModeNow === "shadow" || execModeNow === "legacy")
+          ? { initialStatus, ignoreReason: "", historyEntry: { at: nowIso, event: "created", status: initialStatus } }
+          : resolveLearnedAutoIgnoreForNewAlert(learnedBundle, derived, snapshotClean, initialStatus, nowIso);
         initialStatus = ignMeta.initialStatus;
         const newRow = buildRowFromDerived_(derived, {
           status: initialStatus,
-          ...(ignMeta.ignoreReason ? { ignore_reason: ignMeta.ignoreReason } : {}),
+          ...(ignMeta.ignoreReason ? { ignore_reason: ignMeta.ignoreReason, handled_condition_hash: derived.conditionHash, actioned_at: nowIso, action_kind: "acknowledged", action_taken: "Auto-ignored (learned rule)" } : {}),
           alert_summary: summary,
           beyond_legacy_grid_cap: Boolean(alert?.beyondLegacyGridCap),
           payload: snapshotClean,

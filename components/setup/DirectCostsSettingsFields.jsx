@@ -40,7 +40,7 @@ export default function DirectCostsSettingsFields({
 
   const emitChange = (patch) => {
     if (typeof onChange !== "function") return;
-    const nextPct = Math.min(1, Math.max(0, patch.jobCostingPct !== undefined ? Number(patch.jobCostingPct) || 0 : Number(jobCostingPct) || 0));
+    const nextPct = Math.min(10, Math.max(0, patch.jobCostingPct !== undefined ? Number(patch.jobCostingPct) || 0 : Number(jobCostingPct) || 0));
     const nextContr = nextPct > 0
       ? "Yes"
       : (patch.useDirectContractorCosts !== undefined ? patch.useDirectContractorCosts : (contrYes ? "Yes" : "No"));
@@ -58,7 +58,7 @@ export default function DirectCostsSettingsFields({
     const ch = Number(chargeRate);
     const co = Number(contractorRate);
     if (!Number.isFinite(ch) || ch <= 0 || !Number.isFinite(co) || co < 0) return;
-    const ratio = Math.min(1, Math.max(0, Math.round((co / ch) * 1e8) / 1e8));
+    const ratio = Math.min(10, Math.max(0, Math.round((co / ch) * 1e8) / 1e8));
     emitChange({ jobCostingPct: ratio, useDirectContractorCosts: ratio > 0 ? "Yes" : (contrYes ? "Yes" : "No") });
   };
 
@@ -121,7 +121,7 @@ export default function DirectCostsSettingsFields({
           <input
             type="number"
             min={0}
-            max={100}
+            max={1000}
             step="0.0001"
             disabled={disabled}
             value={pctInputValue}
@@ -137,7 +137,7 @@ export default function DirectCostsSettingsFields({
               if (raw.trim() === "") return;
               const parsed = Number(raw);
               if (!Number.isFinite(parsed)) return;
-              emitChange({ jobCostingPct: Math.min(1, Math.max(0, Math.round((parsed / 100) * 1e8) / 1e8)) });
+              emitChange({ jobCostingPct: Math.min(10, Math.max(0, Math.round((parsed / 100) * 1e8) / 1e8)) });
             }}
             onBlur={() => {
               const raw = pctDraft;
@@ -152,7 +152,7 @@ export default function DirectCostsSettingsFields({
               }
               const parsed = Number(raw);
               if (!Number.isFinite(parsed)) return;
-              emitChange({ jobCostingPct: Math.min(1, Math.max(0, Math.round((parsed / 100) * 1e8) / 1e8)) });
+              emitChange({ jobCostingPct: Math.min(10, Math.max(0, Math.round((parsed / 100) * 1e8) / 1e8)) });
             }}
             style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
           />

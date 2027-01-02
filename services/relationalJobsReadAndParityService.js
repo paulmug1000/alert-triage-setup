@@ -15,6 +15,7 @@ import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
 import { buildPushedDateFields, getLondonTodayYmd } from "../utils/pipelineDateShiftHelpers.js";
+import { NO_CLIENT_NAME_LABEL } from "../utils/noClientNameHelpers.js";
 import { computeParentJobDatesAndMonths_, getLondonTodaySerial_, parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
@@ -1921,7 +1922,7 @@ export function parsePortalJobsFromFormattedRows({
         rowNumber: rowNum,
         type: jobType,
         isJobCosting,
-        client: client || "General",
+        client: client || NO_CLIENT_NAME_LABEL,
         jobName: jobName || `Job #${rowNum}`,
         revenue,
         revNum,

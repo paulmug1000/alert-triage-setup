@@ -3351,14 +3351,20 @@ export async function applyExternalSheetJobUpdatesDirect({
     const job = jobById.get(upd.jobId);
     if (!job?.id) continue;
     const prevMerged = mergedByJobId.get(job.id);
+    const inContr = upd.jcContractorCosts !== undefined ? upd.jcContractorCosts : upd.jc_contractor_costs;
+    const inExt = upd.jcExternalCosts !== undefined ? upd.jcExternalCosts : upd.jc_external_costs;
     if (prevMerged) {
       if (upd.revenue !== undefined) prevMerged.revenue = upd.revenue;
       if (upd.directCosts !== undefined) prevMerged.directCosts = upd.directCosts;
+      if (inContr !== undefined) prevMerged.jcContractorCosts = inContr;
+      if (inExt !== undefined) prevMerged.jcExternalCosts = inExt;
     } else {
       mergedByJobId.set(job.id, {
         jobId: job.id,
         revenue: upd.revenue,
         directCosts: upd.directCosts,
+        ...(inContr !== undefined ? { jcContractorCosts: inContr } : {}),
+        ...(inExt !== undefined ? { jcExternalCosts: inExt } : {}),
       });
     }
   }
@@ -3395,6 +3401,22 @@ export async function applyExternalSheetJobUpdatesDirect({
       delete customFormulas["fg:0:32"];
       delete fieldFormulasInput.revenue;
       clearSemanticField_("revenue");
+    }
+    if (upd.jcContractorCosts !== undefined) {
+      patch.jc_contractor_costs = upd.jcContractorCosts;
+      rawScalars["10"] = upd.jcContractorCosts;
+      delete customFormulas["0:10"];
+      delete customFormulas["fg:0:10"];
+      delete fieldFormulasInput.jc_contractor_costs;
+      clearSemanticField_("jc_contractor_costs");
+    }
+    if (upd.jcExternalCosts !== undefined) {
+      patch.jc_external_costs = upd.jcExternalCosts;
+      rawScalars["16"] = upd.jcExternalCosts;
+      delete customFormulas["0:16"];
+      delete customFormulas["fg:0:16"];
+      delete fieldFormulasInput.jc_external_costs;
+      clearSemanticField_("jc_external_costs");
     }
     if (upd.directCosts !== undefined) {
       patch.direct_costs = upd.directCosts;

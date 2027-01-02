@@ -6,6 +6,7 @@ import {
   QuickLinkChip,
   InlineSignoffForm,
 } from "./EomCrossCheckDetailModal";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 export default function EomCrossCheckStep2DirectCosts({
   selectedClient,
@@ -198,7 +199,7 @@ export default function EomCrossCheckStep2DirectCosts({
                       {unbackedPlaceholders.map((ph) => (
                         <tr key={ph.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                           <td style={{ padding: "6px 8px", fontWeight: 600 }}>
-                            {ph.kind === "contractor" ? ph.contractorName : `${ph.job?.customerName || ""} — ${ph.job?.jobName || ""}`}
+                            {ph.kind === "contractor" ? ph.contractorName : `${formatClientNameDisplay(ph.job?.customerName)} — ${ph.job?.jobName || ""}`}
                           </td>
                           <td style={{ padding: "6px 8px", color: "#475569" }}>{ph.description}</td>
                           <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{fmtCrossCheckMoney(ph.amount, currencySymbol)}</td>

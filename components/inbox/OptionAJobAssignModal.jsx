@@ -16,6 +16,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hook
 import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
 import { useTriage } from "../../contexts/TriageContext";
 import { useAuth } from "../../hooks/useAuth";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
   isPlaceholderExpense,
@@ -871,6 +872,7 @@ export function JobAssignmentWorkspace({
     setPlaceInvoiceCtx(null);
     setOverrunPrompt(null);
     setPipelineConfirmCtx(null);
+    setRememberMapping(false);
     setCrmOverrideChecked(false);
     setCrmOverrideNote("");
     const isMobilePortrait = isMobilePortraitRef.current;
@@ -1797,7 +1799,7 @@ export function JobAssignmentWorkspace({
                   isUnderrun ? (
                     <>
                       Assigning this {normalizedItems.length === 1 ? "bill" : "batch"} to{" "}
-                      <strong>{overrunPrompt.job.client} — {overrunPrompt.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
+                      <strong>{formatClientNameDisplay(overrunPrompt.job.client)} — {overrunPrompt.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
                       <strong>{formatDeepMoney(re.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong>, against the current {re.periodLabel} budget of{" "}
                       <strong>{formatDeepMoney(re.currentBudget, 2, currencySymbol, thousandsSeparator)}</strong>. If no further bills are expected for {re.periodLabel}, you can cap this month&apos;s budget at{" "}
                       <strong>{formatDeepMoney(re.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong> to remove the{" "}
@@ -1806,7 +1808,7 @@ export function JobAssignmentWorkspace({
                   ) : (
                     <>
                       Assigning this {normalizedItems.length === 1 ? "bill" : "batch"} to{" "}
-                      <strong>{overrunPrompt.job.client} — {overrunPrompt.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
+                      <strong>{formatClientNameDisplay(overrunPrompt.job.client)} — {overrunPrompt.job.jobName} ({re.periodLabel})</strong> brings committed direct costs for {re.periodLabel} to{" "}
                       <strong>{formatDeepMoney(re.projectedTotal, 2, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current {re.periodLabel} budget of{" "}
                       <strong>{formatDeepMoney(re.currentBudget, 2, currencySymbol, thousandsSeparator)}</strong>.
                     </>
@@ -1908,7 +1910,7 @@ export function JobAssignmentWorkspace({
               Confirm pipeline job and assign cost
             </div>
             <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#1e40af", lineHeight: 1.45 }}>
-              <strong>{pipelineConfirmCtx.job.client} — {pipelineConfirmCtx.job.jobName}</strong> is currently a pipeline job. Assigning direct costs will move it to Confirmed jobs first.
+              <strong>{formatClientNameDisplay(pipelineConfirmCtx.job.client)} — {pipelineConfirmCtx.job.jobName}</strong> is currently a pipeline job. Assigning direct costs will move it to Confirmed jobs first.
             </div>
             {pipelineConfirmCtx.pipelinePromotion?.blockedByCrmPermissions && (
               <div style={{ marginTop: "10px", padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600 }}>
@@ -2128,6 +2130,15 @@ export function JobAssignmentWorkspace({
             </div>
           )}
 
+          {!effectiveReadOnly && smartMatchingEnabled !== false && learnedMatchingBundle?.enabled !== false && (
+            <div style={{ padding: isMobilePortrait ? "8px 16px" : "6px 16px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", alignItems: "center", justifyContent: "flex-start", flexShrink: 0 }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-xs, 12px)", color: "#475569", cursor: "pointer" }}>
+                <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
+                Remember this mapping for future matches
+              </label>
+            </div>
+          )}
+
           <div style={{ flex: "1 1 auto", overflowY: "auto", scrollbarGutter: "stable", padding: isMobilePortrait ? "10px 16px 20px" : isMobile ? "10px 12px 16px" : "0 0 8px", minHeight: 0 }}>
             {displayEntries.length === 0 ? (
               <div style={{ padding: "36px 20px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
@@ -2203,7 +2214,7 @@ export function JobAssignmentWorkspace({
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#475569" }}>{entry.client || "—"}</div>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#475569" }}>{formatClientNameDisplay(entry.client)}</div>
                             <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a", marginTop: "1px" }}>
                               {entry.displayJobName || entry.jobName || entry.seriesName || "—"}
                             </div>
@@ -2357,12 +2368,6 @@ export function JobAssignmentWorkspace({
                           );
                         })()}
                       </div>
-                      {smartMatchingEnabled && !effectiveReadOnly && (
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", marginTop: "6px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
-                          <input type="checkbox" checked={rememberMapping} onChange={(e) => setRememberMapping(e.target.checked)} />
-                          Remember this mapping for future matches
-                        </label>
-                      )}
                     </div>
                   );
                 })}
@@ -2467,7 +2472,7 @@ export function JobAssignmentWorkspace({
                               {isExpanded ? "▾" : "▸"}
                             </td>
                             <td style={{ padding: "9px 10px", fontWeight: 600, color: "#0f172a", verticalAlign: "top", whiteSpace: "nowrap", maxWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {entry.client || "—"}
+                              {formatClientNameDisplay(entry.client)}
                             </td>
                             <td style={{ padding: "9px 10px", color: "#1e293b", verticalAlign: "top" }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
@@ -2496,6 +2501,7 @@ export function JobAssignmentWorkspace({
                                     Potential match
                                   </span>
                                 )}
+                                {smartMatchingEnabled !== false && normalizedItems[0] && (() => { const lb = describeLearnedCandidateBadge(itemType === "invoice" ? "invoice" : "directCost", normalizedItems[0], entry, learnedMatchingBundle); return lb ? <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, padding: "1px 6px", borderRadius: "999px", background: "#ecfdf5", color: "#047857", border: "1px solid #a7f3d0", whiteSpace: "nowrap" }}>{lb}</span> : null; })()}
                                 {isSeries && hasMatchingMonth && (
                                   <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#f3e8ff", color: "#6b21a8", border: "1px solid #d8b4fe", whiteSpace: "nowrap" }}>
                                     Includes matching month
@@ -2986,6 +2992,7 @@ export default function OptionAJobAssignModal({
   currencySymbol = "£",
   thousandsSeparator = ",",
   isSysAdmin = false,
+  isReadOnly = false,
   onClose,
   onAssigned,
   onMutated = null,
@@ -3145,6 +3152,7 @@ export default function OptionAJobAssignModal({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           isSysAdmin={isSysAdmin}
+          isReadOnly={isReadOnly}
           onAssigned={onAssigned}
           onMutated={onMutated}
           onCreateNewJob={onCreateNewJob}

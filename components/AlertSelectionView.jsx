@@ -23,6 +23,7 @@ import ProactiveFinancialImpactNote from "./alerts/ProactiveFinancialImpactNote"
 import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
 import OutgoingsGapQuickActions from "./alerts/OutgoingsGapQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
+import { NO_CLIENT_NAME_LABEL } from "../utils/noClientNameHelpers";
 import AnimatedAlertExitWrapper, { getAlertExitCardStyle } from "./alerts/AnimatedAlertExitWrapper";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
@@ -2627,7 +2628,7 @@ export default function AlertSelectionView({
 
     if (isAppDiscr) {
       const sd = alert.data?.sheetData || [];
-      const client = String(sd[0] || alert.data?.crmData?.[1] || alert.options?.[0]?.jobRowsData?.[0]?.client || "").trim() || "(No client)";
+      const client = String(sd[0] || alert.data?.crmData?.[1] || alert.options?.[0]?.jobRowsData?.[0]?.client || "").trim() || NO_CLIENT_NAME_LABEL;
       const job = sd[1] || "";
       const code = sd[2] || "";
       const revVal = sd[3] !== undefined && sd[3] !== null && String(sd[3]).trim() !== "" ? parseMoneyUtil(sd[3], alertThousandsSep) : null;
@@ -2664,7 +2665,7 @@ export default function AlertSelectionView({
 
     if (isDashDiscr) {
       const cd = alert.data?.crmData || [];
-      const client = String(cd[0] || alert.data?.sheetData?.[1] || alert.options?.[0]?.jobRowsData?.[0]?.client || "").trim() || "(No client)";
+      const client = String(cd[0] || alert.data?.sheetData?.[1] || alert.options?.[0]?.jobRowsData?.[0]?.client || "").trim() || NO_CLIENT_NAME_LABEL;
       const job = cd[1] || "";
       const code = cd[2] || "";
       const revVal = cd[3] !== undefined && cd[3] !== null && String(cd[3]).trim() !== "" ? parseMoneyUtil(cd[3], alertThousandsSep) : null;

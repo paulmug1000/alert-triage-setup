@@ -32,14 +32,14 @@ function parseNum_(raw, thousandsSeparator = ",") {
 function parsePctRatio_(raw) {
   if (typeof raw === "number") {
     if (!Number.isFinite(raw) || raw < 0) return 0;
-    return raw > 10 ? raw / 100 : raw;
+    return Math.min(10, raw > 10 ? raw / 100 : raw);
   }
   const s = String(raw || "").trim();
   if (!s) return 0;
   const hasPct = s.includes("%");
   const n = parseFloat(s.replace(/[^0-9.\-]/g, ""));
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return hasPct || n > 10 ? n / 100 : n;
+  return Math.min(10, hasPct || n > 10 ? n / 100 : n);
 }
 
 /**
@@ -204,7 +204,7 @@ export function resolveJobDualCostTotals(job, { thousandsSeparator = ",", flags 
       : flags
         ? flags.usePt
         : true;
-  const pct = Math.max(0, Number(job.jobCostingPct ?? flags?.jobCostingPct ?? 0) || 0);
+  const pct = Math.min(10, Math.max(0, parsePctRatio_(job.jobCostingPct ?? flags?.jobCostingPct ?? 0)));
   const optOut = Boolean(job.jobCostingOptOut || job.job_costing_opt_out);
 
   const hasExtRaw =
@@ -248,20 +248,13 @@ export function filterJobExpensesForBucket(directExpenses, bucket = "all", defau
   if (!Array.isArray(directExpenses) || directExpenses.length === 0 || bucket === "all") {
     return Array.isArray(directExpenses) ? directExpenses : [];
   }
-  const hasAnyTag = directExpenses.some((e) =>
-    Boolean(String(e?.costCategory || e?.cost_category || "").trim())
-  );
-  if (!hasAnyTag) {
-    return bucket === defaultUntaggedBucket ? directExpenses : [];
-  }
-  if (bucket === "passthrough") {
-    return directExpenses.filter(
-      (e) => String(e?.costCategory || e?.cost_category || "").trim().toLowerCase() === "passthrough"
-    );
-  }
-  return directExpenses.filter(
-    (e) => String(e?.costCategory || e?.cost_category || "").trim().toLowerCase() !== "passthrough"
-  );
+  const want = bucket === "passthrough" ? "passthrough" : "contractor";
+  const fallback = defaultUntaggedBucket === "passthrough" ? "passthrough" : "contractor";
+  return directExpenses.filter((e) => {
+    const raw = String(e?.costCategory || e?.cost_category || "").trim().toLowerCase();
+    const resolved = raw ? (raw === "passthrough" ? "passthrough" : "contractor") : fallback;
+    return resolved === want;
+  });
 }
 
 /**

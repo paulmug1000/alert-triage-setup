@@ -9,6 +9,7 @@ import { sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel, toInp
 import { getVisibleCommissionBasisOptions } from "../utils/directCostsUiVisibility";
 import { PushedDateRange } from "./PushedDateIndicator";
 import { buildPushedDateTooltip, resolveJobDisplayDates } from "../utils/pipelineDateShiftHelpers";
+import { formatClientNameDisplay } from "../utils/noClientNameHelpers";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -776,7 +777,7 @@ export default function JobCommissionsModal({
                 const hasDates = Boolean(activeDeal.startDate || activeDeal.endDate || activeDeal.noEndDate);
                 return (
                   <>
-                    {activeDeal.customerName || "Client"} — {activeDeal.jobName || "Job"}
+                    {formatClientNameDisplay(activeDeal.customerName)} — {activeDeal.jobName || "Job"}
                     {hasDates ? (
                       <>
                         {" ("}
@@ -903,7 +904,7 @@ export default function JobCommissionsModal({
                 {filteredDeals.map((d) => (
                   <option key={d.dealKey} value={d.dealKey}>
                     [{d.tabType === "pipeline" ? `Pipeline ${Math.round((d.likelihoodPct || 0) * 100)}%` : "Confirmed"}
-                    {d.isRetainer ? " · Retainer" : ""}] {d.customerName ? `${d.customerName} — ` : ""}{d.jobName} ({fmtMoney(d.feeRevenue, currencySymbol, thousandsSeparator)})
+                    {d.isRetainer ? " · Retainer" : ""}] {formatClientNameDisplay(d.customerName)} — {d.jobName} ({fmtMoney(d.feeRevenue, currencySymbol, thousandsSeparator)})
                   </option>
                 ))}
               </select>

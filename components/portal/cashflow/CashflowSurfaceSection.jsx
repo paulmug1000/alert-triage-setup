@@ -11,6 +11,7 @@ import WeeklyCashflowView, { WeeklyKpiStrip } from "../../cash/WeeklyCashflowVie
 import { computePortalCashflowKpis } from "../../../utils/portalKeyDataKpis";
 import { createFigureSnapshot, normalizeComparisonMetric } from "../../../services/figureComparisonHelper";
 import { formatMoney as universalFormatMoney } from "../../../services/deepDiveHelper";
+import { formatClientNameDisplay } from "../../../utils/noClientNameHelpers";
 
 export default function CashflowSurfaceSection({
   CASH_DDTYPE_TO_ADJ_CATS,
@@ -463,7 +464,7 @@ export default function CashflowSurfaceSection({
                     }}
                   >
                     <span>
-                      <strong>{sj.customerName || "Unknown customer"}</strong>
+                      <strong>{formatClientNameDisplay(sj.customerName)}</strong>
                       {sj.jobName ? ` — ${sj.jobName}` : ""}
                       <span style={{ color: "#64748b" }}>
                         {" "}({sj.section === "pipeline" ? "Pipeline" : "Confirmed"} · missing {sj.missingField})

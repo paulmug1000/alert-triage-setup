@@ -82,6 +82,8 @@ export default function SettingsView({
   const matrixNavGuardRef = useRef(null);
   const globalNavGuardRef = useRef(null);
   const [localHighlightSettingId, setLocalHighlightSettingId] = useState("");
+  const [localGlobalSection, setLocalGlobalSection] = useState("payroll");
+  const [localNewClientProfile, setLocalNewClientProfile] = useState("standard");
 
   // Top tab mode: "system" | "client" | "matrix" | "global" (for admin), or "client" | "notifications" (for non-admin)
   const [settingsMode, setSettingsMode] = useState(() => {
@@ -125,11 +127,12 @@ export default function SettingsView({
     }
   };
 
+  const managedClientKey = managedClient?.clientId || managedClient?.clientName || "";
   useEffect(() => {
-    if (managedClient || initialClientName) {
+    if (managedClientKey || initialClientName) {
       setSettingsMode("client");
     }
-  }, [managedClient, initialClientName]);
+  }, [managedClientKey, initialClientName]);
 
   const [showZeroActivityLogs, setShowZeroActivityLogs] = useState(false);
 
@@ -641,12 +644,27 @@ export default function SettingsView({
             setLocalHighlightSettingId(setId || "");
             setSettingsMode("client");
           }}
+          onOpenGlobalDefaults={(profileKey) => {
+            const targetProfile = profileKey === "selfServe" ? "selfServe" : "standard";
+            const proceed = () => {
+              setLocalGlobalSection("newClientDefaults");
+              setLocalNewClientProfile(targetProfile);
+              setSettingsMode("global");
+            };
+            if (matrixNavGuardRef.current) {
+              matrixNavGuardRef.current(proceed);
+            } else {
+              proceed();
+            }
+          }}
           onClientsChanged={onClientsChanged}
         />
       ) : effectiveIsAdmin && settingsMode === "global" ? (
         <GlobalSettingsView
           user={user}
           isAdmin={effectiveIsAdmin}
+          initialSection={localGlobalSection}
+          initialNewClientProfile={localNewClientProfile}
           onRegisterNavGuard={(guardFn) => {
             globalNavGuardRef.current = guardFn;
             onRegisterNavGuard?.(guardFn);

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPmaClientCacheStore, readScopedLocalCache, writeScopedLocalCache } from "../utils/pmaClientCacheStore";
+import { resolveNextManagedClient } from "../utils/managedClientState";
 import {
   broadcastClientDataChanged,
   subscribeClientDataChanged,
@@ -61,7 +62,8 @@ export function AppGlobalsProvider({ children }) {
         const parsed = readScopedLocalCache("pma_managed_client", sessionUser, {
           requireSysAdminMatch: true,
         });
-        if (!parsed || !parsed.clientId || !UUID_KEY_RE.test(String(parsed.clientId).trim())) {
+        const hasValidName = typeof parsed?.clientName === "string" && parsed.clientName.trim().length > 0;
+        if (!parsed || !hasValidName || !parsed.clientId || !UUID_KEY_RE.test(String(parsed.clientId).trim())) {
           localStorage.removeItem("pma_managed_client");
           return null;
         }
@@ -77,44 +79,73 @@ export function AppGlobalsProvider({ children }) {
   }, [allClientsMap]);
 
   const setManagedClient = useCallback((clientOrName) => {
-    if (!clientOrName) {
-      setManagedClientState(null);
-      if (typeof window !== "undefined") {
-        try { localStorage.removeItem("pma_managed_client"); } catch { }
+    setManagedClientState((prev) => {
+      const next = resolveNextManagedClient(prev, clientOrName, allClientsMapRef.current);
+      if (!next) {
+        if (typeof window !== "undefined") {
+          try { localStorage.removeItem("pma_managed_client"); } catch { }
+        }
+        return null;
       }
-      return;
-    }
-    let clientObj = typeof clientOrName === "string" ? { clientName: clientOrName } : { ...clientOrName };
-    const curMap = allClientsMapRef.current;
-    if (curMap && clientObj.clientName && curMap[clientObj.clientName]) {
-      clientObj = { ...curMap[clientObj.clientName], ...clientObj };
-    }
-    setManagedClientState(clientObj);
-    if (typeof window !== "undefined") {
-      try { writeScopedLocalCache("pma_managed_client", user || window.__PULSE_SESSION_USER__, clientObj); } catch { }
-    }
+      if (next === prev) return prev;
+      if (typeof window !== "undefined") {
+        try { writeScopedLocalCache("pma_managed_client", user || window.__PULSE_SESSION_USER__, next); } catch { }
+      }
+      return next;
+    });
   }, [user]);
 
-  // Keep managedClient UUID and directCostsMode in sync with allClientsMap
+  // Keep managedClient UUID, directCostsMode, and Wave 10 dual direct-cost flags in sync with allClientsMap
   useEffect(() => {
     if (managedClient?.clientName && allClientsMap) {
       const targetName = managedClient.clientName.toLowerCase();
-      const match = allClientsMap[managedClient.clientName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === targetName);
-      if (
-        match &&
-        (match.clientId !== managedClient.clientId ||
-          (match.directCostsMode && match.directCostsMode !== managedClient.directCostsMode))
-      ) {
-        setManagedClientState(prev => {
-          const next = prev ? ({ ...prev, ...match }) : match;
-          if (typeof window !== "undefined") {
-            try { writeScopedLocalCache("pma_managed_client", user || window.__PULSE_SESSION_USER__, next); } catch { }
-          }
-          return next;
-        });
+      const match =
+        (Object.prototype.hasOwnProperty.call(allClientsMap, managedClient.clientName)
+          ? allClientsMap[managedClient.clientName]
+          : null) ||
+        Object.values(allClientsMap).find((c) => c.clientName?.toLowerCase() === targetName);
+      if (match) {
+        const w10Changed =
+          typeof match.wave10DirectCostsActive === "boolean" &&
+          match.wave10DirectCostsActive !== managedClient.wave10DirectCostsActive;
+        const dualV2Changed =
+          typeof match.isDualDirectCostsV2 === "boolean" &&
+          match.isDualDirectCostsV2 !== managedClient.isDualDirectCostsV2;
+        const contrChanged =
+          typeof match.useDirectContractorCosts === "boolean" &&
+          match.useDirectContractorCosts !== managedClient.useDirectContractorCosts;
+        const ptChanged =
+          typeof match.useDirectPassthroughCosts === "boolean" &&
+          match.useDirectPassthroughCosts !== managedClient.useDirectPassthroughCosts;
+        if (
+          match.clientId !== managedClient.clientId ||
+          (match.directCostsMode && match.directCostsMode !== managedClient.directCostsMode) ||
+          w10Changed ||
+          dualV2Changed ||
+          contrChanged ||
+          ptChanged
+        ) {
+          setManagedClientState((prev) => {
+            const next = prev ? ({ ...prev, ...match }) : match;
+            if (typeof window !== "undefined") {
+              try { writeScopedLocalCache("pma_managed_client", user || window.__PULSE_SESSION_USER__, next); } catch { }
+            }
+            return next;
+          });
+        }
       }
     }
-  }, [allClientsMap, managedClient?.clientName, managedClient?.clientId, managedClient?.directCostsMode, user]);
+  }, [
+    allClientsMap,
+    managedClient?.clientName,
+    managedClient?.clientId,
+    managedClient?.directCostsMode,
+    managedClient?.wave10DirectCostsActive,
+    managedClient?.isDualDirectCostsV2,
+    managedClient?.useDirectContractorCosts,
+    managedClient?.useDirectPassthroughCosts,
+    user,
+  ]);
 
   // Optimistic assignment cache TTL: 15 minutes max to avoid permanent alert suppression
   const ASSIGNED_APP_ID_TTL_MS = 15 * 60 * 1000;

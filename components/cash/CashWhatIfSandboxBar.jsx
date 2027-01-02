@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { formatPulseDateDmy } from "../../utils/cashflowHorizonAndBasisHelper";
+import { formatClientNameDisplay } from "../../utils/noClientNameHelpers";
 
 const SHIFT_OPTIONS = [
   { value: -15, label: "-15d" },
@@ -268,7 +269,7 @@ export default function CashWhatIfSandboxBar({
                       }}
                     >
                       <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        <strong style={{ color: "#0f172a" }}>{inv.customerName}</strong>{" "}
+                        <strong style={{ color: "#0f172a" }}>{formatClientNameDisplay(inv.customerName)}</strong>{" "}
                         <span style={{ color: "#64748b" }}>
                           ({fmt(inv.grossAmount)}{inv.expectedDateYmd ? ` · ${formatPulseDateDmy(inv.expectedDateYmd)}` : ""})
                         </span>
@@ -290,7 +291,7 @@ export default function CashWhatIfSandboxBar({
                         )}
                       </div>
                       <select
-                        aria-label={`Timing shift for ${inv.customerName}`}
+                        aria-label={`Timing shift for ${formatClientNameDisplay(inv.customerName)}`}
                         value={curShift}
                         onChange={(e) => onShiftInvoice?.(inv.id, parseInt(e.target.value, 10) || 0)}
                         style={{

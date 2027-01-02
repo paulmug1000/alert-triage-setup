@@ -42,7 +42,10 @@ test("Cat292.1: PortalJobEditModal layout places Invoicing frequency under Type,
   assert.ok(stripSrc.includes("if (!hasLoaded || (items.length === 0 && !errorMsg)) return null;"), "Bookings history hides when empty");
   assert.ok(stripSrc.includes("useEffect(() => {\n    loadHistory();\n  }, [loadHistory]);"), "Bookings history fetches eagerly on mount");
   const phasingSrc = readRel("components/portal/jobs/JobPhasingScheduleSection.jsx");
-  assert.ok(phasingSrc.includes("Delivery phasing") && phasingSrc.includes("contractor cost") && phasingSrc.includes("pass-through cost") && phasingSrc.includes("direct cost"), "Phasing heading adapts to captured cost types");
+  assert.ok(phasingSrc.includes("Revenue phasing") && phasingSrc.includes("Revenue and costs phasing"), "Phasing heading uses Revenue phasing / Revenue and costs phasing");
+  assert.ok(!phasingSrc.includes("Delivery phasing") && !phasingSrc.includes("Delivery &"), "Old Delivery phasing heading removed");
+  assert.ok(phasingSrc.includes("{showCostTab && (") && phasingSrc.includes("effectiveTab"), "Single-tab Revenue phasing selector button hidden when only revenue is shown");
+  assert.ok(modalSrc.includes("revenue and costs phasing schedule") && modalSrc.includes("revenue phasing schedule"), "Modal phasing schedule label matches new heading");
   assert.ok(row2Block.includes("Project code"), "Row 2 contains Project code");
   assert.ok(row2Block.includes("title={freqLockedTooltip}"), "Invoicing frequency lock message is tooltip-only");
   assert.ok(modalSrc.includes("Locked because real invoices have already been recorded."), "Invoicing frequency keeps lock message in tooltip");

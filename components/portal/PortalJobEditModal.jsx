@@ -2159,9 +2159,10 @@ export default function PortalJobEditModal({ ctx }) {
                     });
                     const phasingShowContr = Boolean(phasingDcUi.isWave10 ? phasingDcUi.useContr : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.useContr));
                     const phasingShowPt = Boolean(phasingDcUi.isWave10 ? phasingDcUi.usePt : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.usePt));
-                    const phasingScheduleLabel = phasingDcUi.showJobDirectCosts
-                      ? `delivery & ${phasingShowContr && phasingShowPt ? "direct cost" : phasingShowContr ? "contractor cost" : phasingShowPt ? "pass-through cost" : "direct cost"} phasing schedule`
-                      : "delivery phasing schedule";
+                    const phasingDraftDc = Math.abs(parseMoney(editingJob?.directCosts ?? editingJob?.externalCosts ?? 0, thousandsSeparator) || 0);
+                    const phasingScheduleLabel = phasingDraftDc > 0.01
+                      ? "revenue and costs phasing schedule"
+                      : "revenue phasing schedule";
                     return (
                     <>
                   {editingJob?.jobUuid &&

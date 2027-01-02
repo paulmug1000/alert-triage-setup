@@ -39,7 +39,7 @@ export default function JobPhasingScheduleSection({
   canUnlockClosedMonths = false,
   isReadOnly = false,
   isRevenueLocked = false,
-  showDirectCosts = true,
+  showDirectCosts: _showDirectCosts = true,
   useContractorCosts = true,
   usePassthroughCosts = true,
   onScheduleLoaded = null,
@@ -256,20 +256,11 @@ export default function JobPhasingScheduleSection({
           ? "Custom schedule"
           : "Straight-line";
 
-  const capturesCosts = Boolean(showDirectCosts || draftDc > 0.01);
-  const costScopeLabel =
-    !capturesCosts
-      ? ""
-      : useContractorCosts && usePassthroughCosts
-        ? "direct cost"
-        : useContractorCosts
-          ? "contractor cost"
-          : usePassthroughCosts
-            ? "pass-through cost"
-            : "direct cost";
-  const sectionHeading = capturesCosts
-    ? `Delivery & ${costScopeLabel} phasing`
-    : "Delivery phasing";
+  const showCostTab = draftDc > 0.01 || Boolean(compiled.hasCustomDirectCostSplit);
+  const effectiveTab = showCostTab ? activeTab : "revenue";
+  const sectionHeading = showCostTab
+    ? "Revenue and costs phasing"
+    : "Revenue phasing";
   const costTabLabel =
     useContractorCosts && !usePassthroughCosts
       ? "Contractor cost phasing"
@@ -355,33 +346,33 @@ export default function JobPhasingScheduleSection({
 
       {expanded && (
         <div style={{ marginTop: "10px" }}>
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "8px" }}>
-            <button
-              type="button"
-              onClick={() => setActiveTab("revenue")}
-              style={{
-                padding: "4px 10px",
-                borderRadius: "6px",
-                border: activeTab === "revenue" ? "1px solid #0047AB" : "1px solid #cbd5e1",
-                background: activeTab === "revenue" ? "#eff6ff" : "#ffffff",
-                color: activeTab === "revenue" ? "#0047AB" : "#334155",
-                fontSize: "var(--pma-text-sm, 12px)",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              Revenue phasing
-            </button>
-            {draftDc > 0.01 && (
+          {showCostTab && (
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "8px" }}>
+              <button
+                type="button"
+                onClick={() => setActiveTab("revenue")}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: effectiveTab === "revenue" ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: effectiveTab === "revenue" ? "#eff6ff" : "#ffffff",
+                  color: effectiveTab === "revenue" ? "#0047AB" : "#334155",
+                  fontSize: "var(--pma-text-sm, 12px)",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Revenue phasing
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("direct_costs")}
                 style={{
                   padding: "4px 10px",
                   borderRadius: "6px",
-                  border: activeTab === "direct_costs" ? "1px solid #0047AB" : "1px solid #cbd5e1",
-                  background: activeTab === "direct_costs" ? "#eff6ff" : "#ffffff",
-                  color: activeTab === "direct_costs" ? "#0047AB" : "#334155",
+                  border: effectiveTab === "direct_costs" ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: effectiveTab === "direct_costs" ? "#eff6ff" : "#ffffff",
+                  color: effectiveTab === "direct_costs" ? "#0047AB" : "#334155",
                   fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
@@ -389,10 +380,10 @@ export default function JobPhasingScheduleSection({
               >
                 {costTabLabel}
               </button>
-            )}
-          </div>
+            </div>
+          )}
 
-          {activeTab === "revenue" && (
+          {effectiveTab === "revenue" && (
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
               {[
                 ["straight_line", "Straight-line"],
@@ -421,7 +412,7 @@ export default function JobPhasingScheduleSection({
             </div>
           )}
 
-          {activeTab === "direct_costs" && (
+          {effectiveTab === "direct_costs" && (
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
               {[
                 ["follow_revenue", "Follow revenue %"],
@@ -476,7 +467,7 @@ export default function JobPhasingScheduleSection({
             <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "260px", overflowY: "auto" }}>
               {compiled.months.map((m) => {
                 const isLockedClosed = m.isClosedMonth && !unlockClosedMonths;
-                const isRevTab = activeTab === "revenue";
+                const isRevTab = effectiveTab === "revenue";
                 const isPaused = isRevTab ? m.revenueMode === "paused" : m.directCostMode === "paused";
                 return (
                   <div
@@ -628,12 +619,12 @@ export default function JobPhasingScheduleSection({
           >
             <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: compiled.isValid ? "#166534" : "#b91c1c" }}>
               {compiled.isValid
-                ? activeTab === "revenue"
+                ? effectiveTab === "revenue"
                   ? `Allocated ${fmtMoney(compiled.totalAllocatedRevenue, currencySymbol, thousandsSeparator)} of ${fmtMoney(draftRev, currencySymbol, thousandsSeparator)}`
                   : `Allocated ${fmtMoney(compiled.totalAllocatedDirectCosts, currencySymbol, thousandsSeparator)} of ${fmtMoney(draftDc, currencySymbol, thousandsSeparator)}`
                 : compiled.validationError}
             </div>
-            {!(activeTab === "revenue" ? revLocked : isReadOnly) && (
+            {!(effectiveTab === "revenue" ? revLocked : isReadOnly) && (
               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                 {(compiled.hasCustomRevenueSplit || compiled.hasCustomDirectCostSplit) && (
                   <button

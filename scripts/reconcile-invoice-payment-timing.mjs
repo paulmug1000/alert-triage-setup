@@ -28,6 +28,7 @@ import {
   getFallbackAccountingOverridesMap,
 } from "../services/invoiceTimingSchemaStatus.js";
 import { reconcileClientUnpaidInvoiceEffectiveDates } from "../services/invoicePaymentDateService.js";
+import { waitForPendingOutboundSheetBridge } from "../services/clientSheetBridgeService.js";
 import {
   isAutoPlaceholderInvoiceSlot,
   lookupCustomerPaymentStatPure,
@@ -128,7 +129,7 @@ async function previewClientReconciliation(sb, clientRow, timingStatus, todayYmd
     fetchAllPagedRows((from, to) =>
       sb
         .from("pulse_jobs")
-        .select("id, customer_name, tab_type")
+        .select("id, customer_name, tab_type, copied_to_confirmed, likelihood_pct")
         .eq("client_id", cid)
         .order("id", { ascending: true })
         .range(from, to)
@@ -167,9 +168,21 @@ async function previewClientReconciliation(sb, clientRow, timingStatus, todayYmd
   const samples = [];
 
   for (const inv of invsRes?.data || []) {
-    if (isPaidOrReceivedSlot(inv)) continue;
+    const stLow = String(inv.status || "").trim().toLowerCase();
+    if (isPaidOrReceivedSlot(inv) || ["void", "voided", "deleted", "cancelled", "complete"].includes(stLow)) continue;
     const ownerJob = jobById.get(inv.job_id);
     if (!ownerJob) continue;
+    if (String(ownerJob.tab_type || "").trim().toLowerCase() === "pipeline") {
+      const copied = String(ownerJob.copied_to_confirmed || "").trim().toLowerCase() === "yes";
+      const pctRaw = ownerJob.likelihood_pct;
+      const zeroPct =
+        pctRaw !== null &&
+        pctRaw !== undefined &&
+        pctRaw !== "" &&
+        Number.isFinite(Number(pctRaw)) &&
+        Number(pctRaw) === 0;
+      if (copied || zeroPct) continue;
+    }
     const acct = inv.accounting_invoice_id ? acctById.get(inv.accounting_invoice_id) || null : null;
     if (isCreditNoteAcctRow(acct)) continue;
 
@@ -202,7 +215,7 @@ async function previewClientReconciliation(sb, clientRow, timingStatus, todayYmd
       overrideStatus: effOvStatus,
       todayYmd,
       stalePushDays,
-      rollPastDueToFuture: true,
+      rollPastDueToFuture: stLow !== "" || Boolean(effOvDate),
       existingDaysToPay: inv.days_to_pay,
       storedPaymentDateSource: existingMeta.paymentDateSource,
     });
@@ -310,6 +323,20 @@ async function main() {
         clientName: c.client_name,
         todayYmd,
         supabase: sb,
+      });
+      await new Promise((resolve) => {
+        /** @type {any} */
+        const timer = setTimeout(() => {
+          console.warn("Bridge sync wait warning: timed out after 60s");
+          resolve();
+        }, 60000);
+        if (typeof timer?.unref === "function") timer.unref();
+        waitForPendingOutboundSheetBridge(c.client_name)
+          .catch((e) => console.warn("Bridge sync wait warning:", e?.message || e))
+          .finally(() => {
+            clearTimeout(timer);
+            resolve();
+          });
       });
       console.log(JSON.stringify({ clientName: c.client_name, applied: true, ...res }));
     } else {

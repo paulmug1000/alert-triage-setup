@@ -415,7 +415,7 @@ export function isAutoPlaceholderInvoiceSlot(inv) {
     return false;
   }
   const ref = String(inv.invoice_ref ?? inv.invoiceRef ?? "").trim();
-  return /^(?:PLACE|UNRECON-GAP)/i.test(ref);
+  return /^(?:PLACE-INV|UNRECON-GAP)/i.test(ref);
 }
 
 /**

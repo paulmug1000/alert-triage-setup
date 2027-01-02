@@ -520,6 +520,7 @@ test("Cat198.7: Auto-placeholder terms isolation, dual-mode shifts (incl. >30d &
   // 2) isAutoPlaceholderInvoiceSlot protects manual blank-ref and linked/sent/paid slots
   assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "PLACE-INV-Jan-27-1234", status: "" }), true);
   assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "UNRECON-GAP-1", status: "" }), true);
+  assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "PLACEHOLDER", status: "" }), false);
   assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "", status: "" }), false);
   assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "MANUAL-INV-1", status: "" }), false);
   assert.equal(isAutoPlaceholderInvoiceSlot({ invoice_ref: "PLACE-INV-Jan-27-1234", status: "Sent" }), false);

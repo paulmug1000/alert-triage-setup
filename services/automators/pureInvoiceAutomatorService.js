@@ -2201,7 +2201,7 @@ export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
           overrideStatus: effOvStatus,
           todayYmd,
           stalePushDays: effectivePushDays,
-          rollPastDueToFuture: effectivePushDays > 0,
+          rollPastDueToFuture: effectivePushDays > 0 && (overdueStatuses.includes(statusLower) || Boolean(effOvDate)),
           existingDaysToPay: isBlankDays ? null : curDays,
           storedPaymentDateSource: existingMeta.paymentDateSource,
         });

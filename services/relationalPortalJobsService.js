@@ -1360,10 +1360,77 @@ export async function savePortalJobDirect({
     }
   }
 
+  const incomingPhasingSchedule =
+    !isRetainer &&
+    workingJob?.phasingSchedule &&
+    typeof workingJob.phasingSchedule === "object" &&
+    !Array.isArray(workingJob.phasingSchedule)
+      ? workingJob.phasingSchedule
+      : null;
+
+  if (incomingPhasingSchedule) {
+    if (Array.isArray(incomingPhasingSchedule.rows) && incomingPhasingSchedule.rows.length > 240) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Schedule exceeds maximum of 240 months.",
+      };
+    }
+    const unevenSplitEnabled = String(tkiDirect?.uneven_split || "Yes").trim().toLowerCase() === "yes";
+    const incMode = String(incomingPhasingSchedule.mode || "save").trim().toLowerCase();
+    const incRecMode = String(incomingPhasingSchedule.recognitionMode || "straight_line").trim();
+    const incDcMode = String(incomingPhasingSchedule.directCostPhasingMode || "follow_revenue").trim();
+    const hasExistingSplitOnSource = Boolean(
+      !isEffectiveNewTarget &&
+      sourceJob &&
+      (/^\[split\]/i.test(String(sourceJob.uneven_split || "").trim()) ||
+        (sourceJob.recognition_mode && sourceJob.recognition_mode !== "straight_line"))
+    );
+    if (incMode !== "clear" && !unevenSplitEnabled && incRecMode !== "straight_line" && !hasExistingSplitOnSource) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Custom revenue splits are disabled for this workspace.",
+      };
+    }
+    if (incMode === "clear") {
+      workingJob.splitStr = "";
+      workingJob.unevenSplit = "";
+    } else if (incRecMode !== "straight_line" || incDcMode !== "follow_revenue") {
+      const { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } = await import("../utils/jobRecognitionScheduleEngine.js");
+      const draftMonths = buildJobDeliveryMonthsList(workingJob.startDate, workingJob.endDate, {
+        noEndDate: Boolean(workingJob.noEndDate),
+      });
+      const preCompiled = compileJobRecognitionSchedule({
+        months: draftMonths,
+        scheduleRows: Array.isArray(incomingPhasingSchedule.rows) ? incomingPhasingSchedule.rows.slice(0, 240) : [],
+        totalRevenue: parseMoneyVal_(workingJob.revenue) || 0,
+        totalDirectCosts: parseMoneyVal_(workingJob.directCosts) || 0,
+        recognitionMode: incRecMode,
+        directCostPhasingMode: incDcMode,
+        reconciledThroughYm: "",
+        spreadMethod: String(tkiDirect?.revenue_spread_method || "EvenByMonth"),
+      });
+      if (!preCompiled.isValid) {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error: preCompiled.validationError || "Invalid phasing schedule.",
+        };
+      }
+      workingJob.splitStr = preCompiled.compiledSplitTagString;
+      workingJob.unevenSplit = preCompiled.compiledSplitTagString;
+    }
+  }
+
   // Interactive closed-month date-change choice check for existing Confirmed Projects
   const requestedClosedMonthMode = String(closedMonthSpreadMode || job.closedMonthSpreadMode || "").trim().toLowerCase();
   let pendingClosedMonthChoice = null;
   let closedMonthChoiceResult = null;
+  let savedPhasingResult = null;
   if (
     !isNewJobFlag &&
     !isSheetChange &&
@@ -1372,7 +1439,8 @@ export async function savePortalJobDirect({
     !isRetainer &&
     String(sourceJob.job_type || workingJob.projectRetainer || "").trim().toLowerCase() === "project" &&
     !existingAeTag &&
-    !incomingAeTag
+    !incomingAeTag &&
+    !incomingPhasingSchedule
   ) {
     const { inspectPortalJobClosedMonthDateChange } = await import("./jobRecognitionScheduleService.js");
     const nextDraft = {
@@ -2482,6 +2550,22 @@ export async function savePortalJobDirect({
       impact: pendingClosedMonthChoice.impact,
       sessionUser: { email: userEmail, role: userRole, isAdmin: Boolean(isAdmin) },
     });
+  } else if (incomingPhasingSchedule && !isRetainer && persistRes?.savedJob?.id) {
+    const { saveJobRecognitionSchedule } = await import("./jobRecognitionScheduleService.js");
+    savedPhasingResult = await saveJobRecognitionSchedule({
+      sessionUser: effSessionUser,
+      clientId: sbCtx.clientId,
+      clientSheetId: sbCtx.clientSheetId,
+      clientName: sbCtx.clientName,
+      jobId: persistRes.savedJob.id,
+      recognitionMode: String(incomingPhasingSchedule.recognitionMode || "straight_line").trim(),
+      directCostPhasingMode: String(incomingPhasingSchedule.directCostPhasingMode || "follow_revenue").trim(),
+      rows: Array.isArray(incomingPhasingSchedule.rows) ? incomingPhasingSchedule.rows.slice(0, 240) : [],
+      unlockClosedMonths: Boolean(incomingPhasingSchedule.unlockClosedMonths),
+      mode: String(incomingPhasingSchedule.mode || "save").trim(),
+      skipClosedMonthLockForNewJob: Boolean(isEffectiveNewTarget),
+      skipRecalcAndBridge: true,
+    });
   } else if (!isNewJobFlag && !isSheetChange && sourceJob?.id && isTargetConfirmed && !isRetainer) {
     const { reconcileJobRecognitionScheduleOnJobMutation } = await import("./jobRecognitionScheduleService.js");
     await reconcileJobRecognitionScheduleOnJobMutation({
@@ -2995,12 +3079,18 @@ export async function savePortalJobDirect({
     addedAt: addedMetaOverride?.at || persistRes.savedJob?.extra_fields?._addedMeta?.at || null,
     addedSource: addedMetaOverride?.source || persistRes.savedJob?.extra_fields?._addedMeta?.source || "",
     dateConfirmed: persistRes.savedJob?.date_confirmed || "",
-    ...(closedMonthChoiceResult
+    ...(savedPhasingResult
       ? {
-          recognitionMode: closedMonthChoiceResult.recognitionMode,
-          compiledSplitTagString: closedMonthChoiceResult.compiledSplitTagString,
+          recognitionMode: savedPhasingResult.recognitionMode,
+          directCostPhasingMode: savedPhasingResult.directCostPhasingMode,
+          compiledSplitTagString: savedPhasingResult.compiled?.compiledSplitTagString ?? "",
         }
-      : {}),
+      : closedMonthChoiceResult
+        ? {
+            recognitionMode: closedMonthChoiceResult.recognitionMode,
+            compiledSplitTagString: closedMonthChoiceResult.compiledSplitTagString,
+          }
+        : {}),
     didInvalidateCache: true,
   };
   });

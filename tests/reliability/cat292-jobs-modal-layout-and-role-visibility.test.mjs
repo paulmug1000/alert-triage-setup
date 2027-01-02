@@ -42,10 +42,30 @@ test("Cat292.1: PortalJobEditModal layout places Invoicing frequency under Type,
   assert.ok(stripSrc.includes("if (!hasLoaded || (items.length === 0 && !errorMsg)) return null;"), "Bookings history hides when empty");
   assert.ok(stripSrc.includes("useEffect(() => {\n    loadHistory();\n  }, [loadHistory]);"), "Bookings history fetches eagerly on mount");
   const phasingSrc = readRel("components/portal/jobs/JobPhasingScheduleSection.jsx");
-  assert.ok(phasingSrc.includes("Revenue phasing") && phasingSrc.includes("Revenue and costs phasing"), "Phasing heading uses Revenue phasing / Revenue and costs phasing");
+  assert.ok(phasingSrc.includes("Revenue phasing") && phasingSrc.includes("Direct-cost phasing"), "Phasing tabs use Revenue phasing and cost phasing labels");
   assert.ok(!phasingSrc.includes("Delivery phasing") && !phasingSrc.includes("Delivery &"), "Old Delivery phasing heading removed");
   assert.ok(phasingSrc.includes("{showCostTab && (") && phasingSrc.includes("effectiveTab"), "Single-tab Revenue phasing selector button hidden when only revenue is shown");
-  assert.ok(modalSrc.includes("revenue and costs phasing schedule") && modalSrc.includes("revenue phasing schedule"), "Modal phasing schedule label matches new heading");
+  assert.ok(phasingSrc.includes("Phasing:") && phasingSrc.includes("Straight line") && phasingSrc.includes('expanded ? "Hide" : "Edit"'), "Phasing shows subtle inline Phasing: Straight line indicator + Edit button");
+  assert.ok(phasingSrc.includes("const isNewJob = !jobUuid;") && phasingSrc.includes("onDraftChange"), "Phasing supports new unsaved jobs and emits draft state");
+  assert.ok(phasingSrc.includes("Saved when you save this job"), "New or modified-draft jobs defer phasing save to the main job Save button");
+
+  // Legacy Uneven revenue split checkbox completely removed; phasing embedded inside Row 3 and gated by uneven split setting
+  assert.ok(!modalSrc.includes('id="enable-split"') && !modalSrc.includes('id="split-revenue-section"') && !modalSrc.includes("Uneven revenue split?"), "Legacy Uneven revenue split? checkbox and section must be removed");
+  assert.ok(!modalSrc.includes("SplitMonthCard"), "Unused SplitMonthCard import removed from PortalJobEditModal");
+  assert.ok(modalSrc.includes("phasingSection={phasingSectionNode}"), "Dual direct costs Row 3 renders phasing inside its box");
+  assert.ok(dcSrc.includes("phasingSection = null") && dcSrc.includes("{phasingSection}"), "PortalJobDirectCostsSection renders phasingSection inside its box");
+  assert.ok((modalSrc.match(/\{phasingSectionNode\}/g) || []).length === 2, "Legacy JobCosting and Standard Row 3 boxes both render phasingSectionNode inside the box");
+
+  const jobsViewSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(jobsViewSrc.includes("const isPhasingSectionVisible = isProject && (clientSplitEnabled || hasExistingCustomPhasing);"), "Phasing section is gated on the existing client uneven split setting");
+  assert.ok(!jobsViewSrc.includes("enableSplit") && !jobsViewSrc.includes("lockedMonthsRef"), "Legacy split state removed from PortalJobsView");
+
+  const saveJobApiSrc = readRel("pages/api/portal/save-job.js");
+  assert.ok(saveJobApiSrc.includes("job.phasingSchedule.rows.length > 240"), "save-job API bounds phasingSchedule row count");
+  const relSaveSrc = readRel("services/relationalPortalJobsService.js");
+  assert.ok(relSaveSrc.includes("incomingPhasingSchedule") && relSaveSrc.includes("saveJobRecognitionSchedule"), "savePortalJobDirect persists incoming phasingSchedule via saveJobRecognitionSchedule");
+  const schedApiSrc = readRel("pages/api/portal/job-recognition-schedule.js");
+  assert.ok(!schedApiSrc.includes("skipClosedMonthLockForNewJob") && !schedApiSrc.includes("skipRecalcAndBridge"), "Internal save options must never be exposed on HTTP API");
   assert.ok(row2Block.includes("Project code"), "Row 2 contains Project code");
   assert.ok(row2Block.includes("title={freqLockedTooltip}"), "Invoicing frequency lock message is tooltip-only");
   assert.ok(modalSrc.includes("Locked because real invoices have already been recorded."), "Invoicing frequency keeps lock message in tooltip");

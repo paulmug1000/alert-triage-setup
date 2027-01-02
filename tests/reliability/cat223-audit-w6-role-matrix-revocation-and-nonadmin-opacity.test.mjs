@@ -75,7 +75,7 @@ test("cat223.3: Portal surface isolation, formula blocking, read-only & feature-
 
   const phasing = read("components/portal/jobs/JobPhasingScheduleSection.jsx");
   assert.match(phasing, /isRevTab \? revLocked : isReadOnly/);
-  assert.match(phasing, /activeTab === "revenue" \? revLocked : isReadOnly/);
+  assert.match(phasing, /effectiveTab === "revenue" \? revLocked : isReadOnly/);
 
   const scen = read("components/portal/ScenariosView.jsx");
   assert.match(scen, /showCashMenu = true/);

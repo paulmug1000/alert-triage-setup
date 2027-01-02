@@ -847,6 +847,14 @@ export default async function handler(req, res) {
         }
       }
     }
+    if (job?.phasingSchedule !== undefined && job?.phasingSchedule !== null) {
+      if (typeof job.phasingSchedule !== "object" || Array.isArray(job.phasingSchedule)) {
+        return res.status(400).json({ success: false, error: "Invalid phasing schedule payload." });
+      }
+      if (Array.isArray(job.phasingSchedule.rows) && job.phasingSchedule.rows.length > 240) {
+        return res.status(400).json({ success: false, error: "Schedule exceeds maximum of 240 months." });
+      }
+    }
 
     if (Boolean(job?.isVariableRetainerSeries)) {
       const delegatedVarReq = {

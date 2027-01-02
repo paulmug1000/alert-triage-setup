@@ -383,6 +383,8 @@ export async function getJobRecognitionSchedule({
  * @param {any[]} [params.rows]
  * @param {boolean} [params.unlockClosedMonths]
  * @param {string} [params.mode]
+ * @param {boolean} [params.skipClosedMonthLockForNewJob]
+ * @param {boolean} [params.skipRecalcAndBridge]
  */
 export async function saveJobRecognitionSchedule({
   sessionUser,
@@ -395,6 +397,8 @@ export async function saveJobRecognitionSchedule({
   rows = [],
   unlockClosedMonths = false,
   mode = "save",
+  skipClosedMonthLockForNewJob = false,
+  skipRecalcAndBridge = false,
 }) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Database is not configured.");
@@ -419,6 +423,7 @@ export async function saveJobRecognitionSchedule({
   }
 
   const allowUnlock = Boolean(unlockClosedMonths && canUnlockClosedMonths_(sessionUser));
+  const effectiveReconciledThroughYm = skipClosedMonthLockForNewJob ? "" : reconciledThroughYm;
   const unevenSplitEnabled = String(tki?.uneven_split || "Yes").trim().toLowerCase() === "yes";
   const spreadMethod = String(tki?.revenue_spread_method || "EvenByMonth");
   const months = buildJobDeliveryMonthsList(jobRow.start_date, jobRow.end_date, {
@@ -468,7 +473,7 @@ export async function saveJobRecognitionSchedule({
     .trim()
     .toLowerCase();
   const hasClosedDeliveryMonths = Boolean(
-    reconciledThroughYm && months.some((m) => m?.periodYm && m.periodYm <= reconciledThroughYm)
+    effectiveReconciledThroughYm && months.some((m) => m?.periodYm && m.periodYm <= effectiveReconciledThroughYm)
   );
   const priorBaselineCompiled =
     hasClosedDeliveryMonths && !allowUnlock
@@ -479,7 +484,7 @@ export async function saveJobRecognitionSchedule({
           totalDirectCosts: Number(jobRow.direct_costs) || 0,
           recognitionMode: prevRecMode,
           directCostPhasingMode: prevDcMode,
-          reconciledThroughYm,
+          reconciledThroughYm: effectiveReconciledThroughYm,
           spreadMethod,
         })
       : null;
@@ -493,7 +498,7 @@ export async function saveJobRecognitionSchedule({
       const pinnedClosed = [];
       for (const m of months) {
         const ym = m?.periodYm || "";
-        if (!ym || ym > reconciledThroughYm) continue;
+        if (!ym || ym > effectiveReconciledThroughYm) continue;
         const prev = existingByYm.get(ym);
         const base = priorBaselineByYm.get(ym);
         pinnedClosed.push({
@@ -529,7 +534,7 @@ export async function saveJobRecognitionSchedule({
     const allYms = new Set([...incomingByYm.keys(), ...existingByYm.keys()]);
     if (hasClosedDeliveryMonths && !allowUnlock) {
       for (const m of months) {
-        if (m?.periodYm && m.periodYm <= reconciledThroughYm) allYms.add(m.periodYm);
+        if (m?.periodYm && m.periodYm <= effectiveReconciledThroughYm) allYms.add(m.periodYm);
       }
     }
     const scheduleOrModeChanged =
@@ -538,7 +543,7 @@ export async function saveJobRecognitionSchedule({
       const prev = existingByYm.get(ym);
       const inc = incomingByYm.get(ym);
       const base = priorBaselineByYm.get(ym);
-      const isClosed = Boolean(reconciledThroughYm && ym <= reconciledThroughYm);
+      const isClosed = Boolean(effectiveReconciledThroughYm && ym <= effectiveReconciledThroughYm);
       const prevPinnedRev = (prev?.revenue_mode ?? prev?.revenueMode) === "closed_pin";
       const prevPinnedDc = (prev?.direct_cost_mode ?? prev?.directCostMode) === "closed_pin";
 
@@ -635,7 +640,7 @@ export async function saveJobRecognitionSchedule({
     totalDirectCosts: Number(jobRow.direct_costs) || 0,
     recognitionMode: nextRecMode,
     directCostPhasingMode: nextDcMode,
-    reconciledThroughYm,
+    reconciledThroughYm: effectiveReconciledThroughYm,
     spreadMethod,
   });
   if (!compiled.isValid) {
@@ -697,21 +702,23 @@ export async function saveJobRecognitionSchedule({
     }).catch(() => {});
   }
 
-  const dirtyDomain = String(jobRow.tab_type || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
-  try {
-    await markClientRelationalInputsDirty(cid).catch(() => {});
-    await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true, dirtyDomains: [dirtyDomain] });
-  } finally {
-    await invalidatePmaClientCache(sbCtx.clientSheetId || cid, sbCtx.masterSheetId || null, [
-      "jobs",
-      "views",
-      "commissions",
-    ]).catch(() => {});
-  }
+  if (!skipRecalcAndBridge) {
+    const dirtyDomain = String(jobRow.tab_type || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
+    try {
+      await markClientRelationalInputsDirty(cid).catch(() => {});
+      await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true, dirtyDomains: [dirtyDomain] });
+    } finally {
+      await invalidatePmaClientCache(sbCtx.clientSheetId || cid, sbCtx.masterSheetId || null, [
+        "jobs",
+        "views",
+        "commissions",
+      ]).catch(() => {});
+    }
 
-  const tabName = String(jobRow.tab_type || "confirmed").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
-  if (String(sbCtx.sheetBridgeMode || "").toLowerCase() !== "off") {
-    scheduleOutboundSheetBridgeSync(resolvedName, [tabName]);
+    const tabName = String(jobRow.tab_type || "confirmed").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+    if (String(sbCtx.sheetBridgeMode || "").toLowerCase() !== "off") {
+      scheduleOutboundSheetBridgeSync(resolvedName, [tabName]);
+    }
   }
 
   return {

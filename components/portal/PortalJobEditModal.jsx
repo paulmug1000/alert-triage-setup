@@ -3,7 +3,6 @@ import { compileSearchQuery, matchesCompiledSearchQuery } from "../../utils/sear
 import { scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding, SAFE_AREA_MODAL_PADDING } from "../../hooks/useMobileVisualViewport";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
-import SplitMonthCard from "../SplitMonthCard";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isDraftExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, formatInvoiceRefForDisplay, toSheetDateFormat } from "../../utils/helpers";
 import { sumRealReceivedJobExpenses, computeJobCostingContractorFromBills } from "../../utils/jobItemsHelpers";
@@ -74,15 +73,12 @@ export default function PortalJobEditModal({ ctx }) {
     editingJobCostMatchInfo,
     editingJobInvoiceMatchInfo,
     editingJobOverride,
-    enableSplit,
-    evenSplit,
     existingClientsList,
     existingVarConvertEligibility,
     extLinkModalTarget,
     externalSheetLinkingEnabled,
     invoiceNumberFormatting,
     formatGBP,
-    formatSummaryNum,
     formulaOverridePrompt,
     formulaOverrideSaving,
     closedMonthChoicePrompt,
@@ -119,27 +115,25 @@ export default function PortalJobEditModal({ ctx }) {
     isRechargedActiveForJob,
     isSaving,
     isSeniorRestricted,
-    isSplitError,
-    isSplitSectionVisible,
+    isPhasingSectionVisible,
     isSysAdmin,
     jobModalBodyRef,
     leadSourceOptions,
-    lockedMonthsRef,
-    lockedSum,
     mobileViewport,
     modalOnly,
     modalZIndex,
     newJobFromInvoice,
     normalizeAmount,
     onCommissionsChanged,
+    onPhasingScheduleLoaded,
     onRefresh,
     onViewInJobs,
     openNotes,
     overAllocationWarnings,
+    phasingForceExpandSeq,
     prefetchedCatalogByType,
     productLineOptions,
     reloadCommissions,
-    remaining,
     requestCloseEditingModal,
     resetPipelineSectionStates,
     resolveVarTargetMonthMeta,
@@ -157,13 +151,12 @@ export default function PortalJobEditModal({ ctx }) {
     setCustomModalHeading,
     setDeleteJobPrompt,
     setEditingJob,
-    setEnableSplit,
     setExtLinkModalTarget,
     setFormulaOverridePrompt,
     setFormulaOverrideSaving,
     setIsCrmModalUnlocked,
-    setLockedMonths,
     setNewJobFromInvoice,
+    setPhasingDraft,
     setPrefetchedCatalogByType,
     setSaveError,
     setSendDatesTarget,
@@ -178,11 +171,8 @@ export default function PortalJobEditModal({ ctx }) {
     setViewingInvoiceDetails,
     showVarMonthlyForecasts,
     showVarRechargedCol,
-    splitDateError,
     splitError,
-    splitErrorText,
     splitMonth,
-    splitMonths,
     splitNewAmount,
     splitPanelOpen,
     splitSaving,
@@ -193,11 +183,8 @@ export default function PortalJobEditModal({ ctx }) {
     thousandsSeparator,
     todayYmd,
     toggleRechargedExpenses,
-    totRev,
-    unlockedCount,
     updateJobCostingField,
     user,
-    validLocked,
     varForecastScrollRef,
     viewingExpenseDetails,
     viewingInvoiceDetails,
@@ -206,15 +193,9 @@ export default function PortalJobEditModal({ ctx }) {
   const resolvedModalZIndex = Number.isFinite(Number(modalZIndex)) && Number(modalZIndex) > 0 ? Number(modalZIndex) : 9999;
   const subModalZIndex = Math.max(10050, resolvedModalZIndex + 10);
 
-  const [activePhasingMode, setActivePhasingMode] = React.useState(
-    () => String(editingJob?.recognitionMode || "straight_line")
-  );
   const [extLinkSaveSeq, setExtLinkSaveSeq] = React.useState(0);
-  const phasingCompiledSplitRef = React.useRef(null);
   const lifecycleMutatedRef = React.useRef(false);
   React.useEffect(() => {
-    setActivePhasingMode(String(editingJob?.recognitionMode || "straight_line"));
-    phasingCompiledSplitRef.current = null;
     lifecycleMutatedRef.current = false;
   }, [editingJob?.jobUuid, editingJob?.recognitionMode]);
 
@@ -611,8 +592,7 @@ export default function PortalJobEditModal({ ctx }) {
                             ...(val !== "Retainer" ? { noEndDate: false, isVariableRetainer: false } : {}),
                           });
                           if (val === "Retainer") {
-                            setEnableSplit(false);
-                            setLockedMonths({});
+                            setPhasingDraft?.(null);
                           }
                         }}
                         style={{
@@ -866,7 +846,68 @@ export default function PortalJobEditModal({ ctx }) {
                   })()}
 
                   {/* Row 3: Revenue | Direct Costs | VAT */}
-                  {Boolean(editingJob.isDualDirectCostsV2) ? (
+                  {(() => {
+                    const phasingDcUi = resolveDirectCostsUiState({
+                      isDualDirectCostsV2: Boolean(editingJob?.isDualDirectCostsV2),
+                      useDirectContractorCosts: editingJob?.useDirectContractorCosts,
+                      useDirectPassthroughCosts: editingJob?.useDirectPassthroughCosts,
+                      jobCostingPct: editingJob?.jobCostingPct,
+                      directCostsMode: data?.directCostsMode,
+                      revenueOrIncomeMode: editingJob?.revenueOrIncomeMode || data?.mode,
+                      hasLegacyNonZeroJobDc: Math.abs(parseMoney(editingJob?.directCosts ?? editingJob?.externalCosts ?? 0, thousandsSeparator) || 0) > 0.01,
+                    });
+                    const phasingShowContr = Boolean(phasingDcUi.isWave10 ? phasingDcUi.useContr : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.useContr));
+                    const phasingShowPt = Boolean(phasingDcUi.isWave10 ? phasingDcUi.usePt : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.usePt));
+                    const phasingSectionNode = isPhasingSectionVisible ? (
+                      <JobPhasingScheduleSection
+                        clientId={clientId || ""}
+                        clientName={clientName || ""}
+                        jobUuid={editingJob?.jobUuid || ""}
+                        startDate={editingJob.startDate || ""}
+                        endDate={editingJob.endDate || ""}
+                        revenue={editingJob.revenue ?? 0}
+                        directCosts={editingJob.directCosts ?? editingJob.externalCosts ?? 0}
+                        originalStartDate={editingJob.originalStartDate || editingJob.startDate || ""}
+                        originalEndDate={editingJob.originalEndDate || editingJob.endDate || ""}
+                        originalRevenue={editingJob.originalRevenue ?? editingJob.revenue ?? 0}
+                        originalDirectCosts={editingJob.originalDirectCosts ?? editingJob.directCosts ?? 0}
+                        currencySymbol={currencySymbol || "£"}
+                        thousandsSeparator={thousandsSeparator}
+                        defaultSpreadMethod={String(data?.formOptions?.revenueSpreadMethod || data?.revenueSpreadMethod || "EvenByMonth")}
+                        initialSplitStr={String(editingJob.splitStr || editingJob.unevenSplit || "")}
+                        initialRecognitionMode={String(editingJob.recognitionMode || "")}
+                        initialDirectCostPhasingMode={String(editingJob.directCostPhasingMode || "")}
+                        canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
+                        isReadOnly={Boolean(
+                          isReadOnly ||
+                            editingJob?.externalSheetLinks?.revenue?.linked ||
+                            editingJob?.externalSheetLinks?.directCosts?.linked
+                        )}
+                        isRevenueLocked={Boolean(
+                          isEditFieldLocked("revenue") ||
+                            editingJob?.externalSheetLinks?.revenue?.linked ||
+                            editingJob?.externalSheetLinks?.directCosts?.linked
+                        )}
+                        showDirectCosts={phasingDcUi.showJobDirectCosts}
+                        useContractorCosts={phasingShowContr}
+                        usePassthroughCosts={phasingShowPt}
+                        forceExpandSeq={phasingForceExpandSeq || 0}
+                        onDraftChange={(draft) => setPhasingDraft?.(draft)}
+                        onScheduleLoaded={(json) => {
+                          if (typeof onPhasingScheduleLoaded === "function") {
+                            onPhasingScheduleLoaded(json);
+                          }
+                        }}
+                        onScheduleSaved={(json) => {
+                          setPhasingDraft?.(null);
+                          if (typeof ctx.onPhasingScheduleSaved === "function") {
+                            ctx.onPhasingScheduleSaved(json);
+                          }
+                        }}
+                      />
+                    ) : null;
+                    return (
+                  Boolean(editingJob.isDualDirectCostsV2) ? (
                     <PortalJobDirectCostsSection
                       editingJob={editingJob}
                       updateJobCostingField={updateJobCostingField}
@@ -912,6 +953,7 @@ export default function PortalJobEditModal({ ctx }) {
                       editingJobInvoiceMatchInfo={editingJobInvoiceMatchInfo}
                       editingJobCostMatchInfo={editingJobCostMatchInfo}
                       totalBillableFormatted={computeJobCostingTotals(editingJob).totalRevFormatted}
+                      phasingSection={phasingSectionNode}
                     />
                   ) : Boolean(editingJob.isJobCosting || isClientJobCosting) ? (() => {
                     const jcTotals = computeJobCostingTotals(editingJob);
@@ -1243,6 +1285,7 @@ export default function PortalJobEditModal({ ctx }) {
                             />
                           </div>
                         </div>
+                        {phasingSectionNode}
                       </div>
                     );
                   })() : (() => {
@@ -1269,6 +1312,7 @@ export default function PortalJobEditModal({ ctx }) {
                       (isRetainerRow3 && editingJob.isVariableRetainer)
                     );
                     return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
                     <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRow3GridCols, gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
                         <div className="modal-row3-label-wrap" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
@@ -1561,7 +1605,10 @@ export default function PortalJobEditModal({ ctx }) {
                         </div>
                       )}
                     </div>
+                    {phasingSectionNode}
+                    </div>
                     );
+                  })();
                   })()}
 
                   {/* Row 4: Start date | End date | Product line (when relevant) | Lead source (when relevant) */}
@@ -2143,294 +2190,6 @@ export default function PortalJobEditModal({ ctx }) {
                           </div>
                         )}
                       </div>
-                    );
-                  })()}
-
-                  {/* Phasing Schedule Section (independent of uneven split flag so direct-cost phasing is always available) */}
-                  {(() => {
-                    const phasingDcUi = resolveDirectCostsUiState({
-                      isDualDirectCostsV2: Boolean(editingJob?.isDualDirectCostsV2),
-                      useDirectContractorCosts: editingJob?.useDirectContractorCosts,
-                      useDirectPassthroughCosts: editingJob?.useDirectPassthroughCosts,
-                      jobCostingPct: editingJob?.jobCostingPct,
-                      directCostsMode: data?.directCostsMode,
-                      revenueOrIncomeMode: editingJob?.revenueOrIncomeMode || data?.mode,
-                      hasLegacyNonZeroJobDc: Math.abs(parseMoney(editingJob?.directCosts ?? editingJob?.externalCosts ?? 0, thousandsSeparator) || 0) > 0.01,
-                    });
-                    const phasingShowContr = Boolean(phasingDcUi.isWave10 ? phasingDcUi.useContr : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.useContr));
-                    const phasingShowPt = Boolean(phasingDcUi.isWave10 ? phasingDcUi.usePt : (editingJob?.isJobCosting || isClientJobCosting || phasingDcUi.usePt));
-                    const phasingDraftDc = Math.abs(parseMoney(editingJob?.directCosts ?? editingJob?.externalCosts ?? 0, thousandsSeparator) || 0);
-                    const phasingScheduleLabel = phasingDraftDc > 0.01
-                      ? "revenue and costs phasing schedule"
-                      : "revenue phasing schedule";
-                    return (
-                    <>
-                  {editingJob?.jobUuid &&
-                    String(editingJob?.projectRetainer || "").toLowerCase() === "project" && (
-                      <JobPhasingScheduleSection
-                        clientId={clientId || ""}
-                        clientName={clientName || ""}
-                        jobUuid={editingJob.jobUuid}
-                        startDate={editingJob.startDate || ""}
-                        endDate={editingJob.endDate || ""}
-                        revenue={editingJob.revenue ?? 0}
-                        directCosts={editingJob.directCosts ?? editingJob.externalCosts ?? 0}
-                        originalStartDate={editingJob.originalStartDate || editingJob.startDate || ""}
-                        originalEndDate={editingJob.originalEndDate || editingJob.endDate || ""}
-                        originalRevenue={editingJob.originalRevenue ?? editingJob.revenue ?? 0}
-                        originalDirectCosts={editingJob.originalDirectCosts ?? editingJob.directCosts ?? 0}
-                        currencySymbol={currencySymbol || "£"}
-                        thousandsSeparator={thousandsSeparator}
-                        canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
-                        isReadOnly={Boolean(
-                          isReadOnly ||
-                            editingJob?.externalSheetLinks?.revenue?.linked ||
-                            editingJob?.externalSheetLinks?.directCosts?.linked
-                        )}
-                        isRevenueLocked={Boolean(
-                          isEditFieldLocked("revenue") ||
-                            editingJob?.externalSheetLinks?.revenue?.linked ||
-                            editingJob?.externalSheetLinks?.directCosts?.linked
-                        )}
-                        showDirectCosts={phasingDcUi.showJobDirectCosts}
-                        useContractorCosts={phasingShowContr}
-                        usePassthroughCosts={phasingShowPt}
-                        onScheduleLoaded={(json) => {
-                          if (json?.recognitionMode) {
-                            setActivePhasingMode(String(json.recognitionMode));
-                          }
-                          if (json?.compiled?.unevenSplitString !== undefined) {
-                            phasingCompiledSplitRef.current = String(json.compiled.unevenSplitString || "");
-                          }
-                        }}
-                        onScheduleSaved={(json) => {
-                          const nextMode = String(json?.recognitionMode || "straight_line");
-                          setActivePhasingMode(nextMode);
-                          if (json?.compiled?.unevenSplitString !== undefined) {
-                            phasingCompiledSplitRef.current = String(json.compiled.unevenSplitString || "");
-                          }
-                          if (json?.compiled?.hasCustomRevenueSplit) {
-                            setEnableSplit(true);
-                          } else if (nextMode === "straight_line") {
-                            setEnableSplit(false);
-                            setLockedMonths({});
-                            lockedMonthsRef.current = {};
-                          }
-                          if (typeof ctx.onPhasingScheduleSaved === "function") {
-                            ctx.onPhasingScheduleSaved(json);
-                          }
-                        }}
-                      />
-                    )}
-
-                  {/* Uneven Revenue Split Section */}
-                  {isSplitSectionVisible && (() => {
-                    const hasExternalSheetLinks = Boolean(
-                      editingJob?.externalSheetLinks?.revenue?.linked ||
-                      editingJob?.externalSheetLinks?.directCosts?.linked
-                    );
-                    const isSplitLocked = isEditFieldLocked("revenue") || hasExternalSheetLinks;
-                    const splitTooltip = hasExternalSheetLinks
-                      ? "External source linking cannot be combined with an uneven revenue split"
-                      : getFieldLockTitle("revenue");
-                    if (activePhasingMode !== "straight_line") {
-                      return (
-                        <div
-                          id="split-revenue-section"
-                          style={{
-                            marginTop: "0.35rem",
-                            marginBottom: "0.35rem",
-                            padding: "6px 10px",
-                            borderRadius: "6px",
-                            border: "1px solid #cbd5e1",
-                            background: "#f8fafc",
-                            fontSize: "var(--pma-text-sm, 12px)",
-                            color: "#475569",
-                          }}
-                        >
-                          Uneven revenue split is managed by the {phasingScheduleLabel} above.
-                        </div>
-                      );
-                    }
-                    return (
-                    <div
-                      id="split-revenue-section"
-                      title={splitTooltip}
-                      style={{
-                        marginTop: enableSplit ? "0.5rem" : "0.15rem",
-                        marginBottom: enableSplit ? "0.5rem" : "0.1rem",
-                        padding: enableSplit ? "0.85rem 1rem" : "2px 0",
-                        border: enableSplit ? `1px solid ${isSplitError ? "#ef4444" : "#cbd5e1"}` : "none",
-                        borderRadius: enableSplit ? "8px" : 0,
-                        background: enableSplit ? "#f8fafc" : "transparent",
-                        transition: "border-color 0.2s ease",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }} title={splitTooltip}>
-                        <input
-                          type="checkbox"
-                          id="enable-split"
-                          name="enableSplit"
-                          checked={enableSplit}
-                          disabled={isReadOnly || isSplitLocked}
-                          title={splitTooltip}
-                          onChange={(e) => {
-                            if (isSplitLocked) return;
-                            const checked = e.target.checked;
-                            setEnableSplit(checked);
-                            if (!checked) {
-                              setLockedMonths({});
-                              lockedMonthsRef.current = {};
-                            }
-                          }}
-                          style={{ width: enableSplit ? "16px" : "15px", height: enableSplit ? "16px" : "15px", cursor: isSplitLocked ? "not-allowed" : "pointer" }}
-                        />
-                        <label
-                          htmlFor="enable-split"
-                          style={{
-                            fontWeight: 600,
-                            color: isSplitLocked ? "#64748b" : "#0047AB",
-                            cursor: isSplitLocked ? "not-allowed" : "pointer",
-                            userSelect: "none",
-                            fontSize: "var(--pma-text-sm, 12.5px)",
-                          }}
-                        >
-                          Uneven revenue split?
-                        </label>
-                      </div>
-
-                      {enableSplit && isSplitError && (
-                        <div
-                          id="split-error-message"
-                          style={{
-                            color: "#ef4444",
-                            fontSize: "0.85rem",
-                            marginTop: "0.5rem",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {splitErrorText || "Revenue split must be updated to match the total before saving."}
-                        </div>
-                      )}
-
-                      {enableSplit && (
-                        <div
-                          id="split-grid-container"
-                          title={getFieldLockTitle("revenue")}
-                          style={{
-                            marginTop: "0.75rem",
-                            pointerEvents: isEditFieldLocked("revenue") ? "none" : "auto",
-                            opacity: isEditFieldLocked("revenue") ? 0.75 : 1,
-                          }}
-                        >
-                          {splitDateError ? (
-                            <p style={{ color: "#64748b", fontSize: "0.9rem", margin: "0.5rem 0" }}>
-                              {splitDateError}
-                            </p>
-                          ) : (
-                            <>
-                              <div
-                                style={{
-                                  display: "grid",
-                                  gridTemplateColumns: "repeat(auto-fill, minmax(min(165px, 100%), 1fr))",
-                                  gap: "0.75rem",
-                                  marginBottom: "1rem",
-                                }}
-                              >
-                                {splitMonths.map((m) => {
-                                  const mKey = m.toLowerCase();
-                                  const isLocked = validLocked[mKey] !== undefined;
-                                  const val = isLocked ? validLocked[mKey] : evenSplit;
-                                  const valStr = Number.isInteger(val) ? val.toString() : val.toFixed(2);
-
-                                  return (
-                                    <SplitMonthCard
-                                      key={m}
-                                      month={m}
-                                      mKey={mKey}
-                                      isLocked={isLocked}
-                                      displayVal={valStr}
-                                      currencySymbol={currencySymbol}
-                                      onCommit={(k, newVal) => {
-                                        setLockedMonths((prev) => {
-                                          const next = { ...prev };
-                                          if (newVal === null || newVal === undefined || isNaN(newVal)) {
-                                            delete next[k];
-                                          } else {
-                                            next[k] = newVal;
-                                          }
-                                          lockedMonthsRef.current = next;
-                                          return next;
-                                        });
-                                      }}
-                                    />
-                                  );
-                                })}
-                              </div>
-
-                              <div style={{ marginTop: "-0.5rem", marginBottom: "0.75rem", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", textAlign: "right", fontStyle: "italic" }}>
-                                Click Locked to unlock, or delete an amount to return that month to automatic allocation.
-                              </div>
-
-                              <div
-                                style={{
-                                  display: "flex",
-                                  justifyContent: "flex-end",
-                                  alignItems: "center",
-                                  flexWrap: "wrap",
-                                  gap: "1.25rem",
-                                  paddingTop: "0.75rem",
-                                  borderTop: "1px dashed #cbd5e1",
-                                  fontSize: "0.85rem",
-                                }}
-                              >
-                                <div>
-                                  <span style={{ color: "#64748b" }}>Job revenue:</span>{" "}
-                                  <strong style={{ color: "#1e293b" }}>
-                                    {currencySymbol}{formatSummaryNum(totRev)}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span style={{ color: "#64748b" }}>Locked assigned:</span>{" "}
-                                  <strong style={{ color: "#0047AB" }}>
-                                    {currencySymbol}{formatSummaryNum(lockedSum)}
-                                  </strong>
-                                </div>
-                                <div
-                                  style={{
-                                    color:
-                                      (unlockedCount === 0 && Math.abs(remaining) > 0.05) || lockedSum > totRev + 0.05
-                                        ? "#ef4444"
-                                        : "#64748b",
-                                  }}
-                                >
-                                  <span style={{ opacity: 0.9 }}>
-                                    {unlockedCount === 0 ? "Unassigned:" : "Remaining (Auto-spread):"}
-                                  </span>{" "}
-                                  <strong>
-                                    {currencySymbol}{formatSummaryNum(remaining)}
-                                  </strong>
-                                </div>
-                              </div>
-                              <div
-                                style={{
-                                  textAlign: "right",
-                                  marginTop: "0.5rem",
-                                  fontSize: "0.8rem",
-                                  color: "#64748b",
-                                  fontStyle: "italic",
-                                }}
-                              >
-                                Delete an amount to unlock that month and return to automatic allocations.
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    );
-                  })()}
-                    </>
                     );
                   })()}
 

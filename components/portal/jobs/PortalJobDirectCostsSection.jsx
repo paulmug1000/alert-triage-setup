@@ -43,6 +43,7 @@ export default function PortalJobModalDirectCostsSection({
   editingJobInvoiceMatchInfo,
   editingJobCostMatchInfo,
   totalBillableFormatted = "",
+  phasingSection = null,
 }) {
   const effectiveDcDisabled = Boolean(isReadOnly || dcDisabled);
   const effectiveDcTitle = dcLockedTitle || undefined;
@@ -374,6 +375,7 @@ export default function PortalJobModalDirectCostsSection({
           )}
         </div>
       )}
+      {phasingSection}
     </div>
   );
 }

@@ -36,16 +36,24 @@ export default function JobPhasingScheduleSection({
   originalDirectCosts = 0,
   currencySymbol = "£",
   thousandsSeparator = ",",
+  defaultSpreadMethod = "EvenByMonth",
+  initialSplitStr = "",
+  initialRecognitionMode = "",
+  initialDirectCostPhasingMode = "",
   canUnlockClosedMonths = false,
   isReadOnly = false,
   isRevenueLocked = false,
   showDirectCosts: _showDirectCosts = true,
   useContractorCosts = true,
   usePassthroughCosts = true,
+  forceExpandSeq = 0,
+  onDraftChange = null,
   onScheduleLoaded = null,
   onScheduleSaved = null,
 }) {
   const revLocked = Boolean(isReadOnly || isRevenueLocked);
+  const isNewJob = !jobUuid;
+  const canRender = Boolean(clientId || clientName);
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -54,18 +62,28 @@ export default function JobPhasingScheduleSection({
   const [schemaReady, setSchemaReady] = useState(true);
   const [reconciledThroughYm, setReconciledThroughYm] = useState("");
   const [signedOffMonths, setSignedOffMonths] = useState([]);
-  const [spreadMethod, setSpreadMethod] = useState("EvenByMonth");
-  const [recognitionMode, setRecognitionMode] = useState("straight_line");
-  const [directCostPhasingMode, setDirectCostPhasingMode] = useState("follow_revenue");
+  const [spreadMethod, setSpreadMethod] = useState(() => String(defaultSpreadMethod || "EvenByMonth"));
+  const [recognitionMode, setRecognitionMode] = useState(() =>
+    String(
+      initialRecognitionMode ||
+        (/^\[split\]/i.test(String(initialSplitStr || "").trim()) ? "custom_schedule" : "straight_line")
+    )
+  );
+  const [directCostPhasingMode, setDirectCostPhasingMode] = useState(() =>
+    String(initialDirectCostPhasingMode || "follow_revenue")
+  );
   const [rows, setRows] = useState([]);
   const [activeTab, setActiveTab] = useState("revenue");
   const [unlockClosedMonths, setUnlockClosedMonths] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
   const hydratedKeyRef = useRef("");
   const onScheduleLoadedRef = useRef(onScheduleLoaded);
   onScheduleLoadedRef.current = onScheduleLoaded;
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
 
   const hasId = Boolean((clientId || clientName) && jobUuid);
-  const lookupKey = `${clientId}|${clientName}|${jobUuid}`;
+  const lookupKey = `${clientId}|${clientName}|${jobUuid || "new"}`;
 
   const draftRev = useMemo(() => ROUND2(parseMoneySafe(revenue, thousandsSeparator)), [revenue, thousandsSeparator]);
   const draftDc = useMemo(() => ROUND2(parseMoneySafe(directCosts, thousandsSeparator)), [directCosts, thousandsSeparator]);
@@ -100,14 +118,8 @@ export default function JobPhasingScheduleSection({
       setDirectCostPhasingMode(String(json?.directCostPhasingMode || "follow_revenue"));
       const loadedRows = Array.isArray(json?.rows) ? json.rows : [];
       setRows(loadedRows);
+      setIsDirty(false);
       if (typeof onScheduleLoadedRef.current === "function") onScheduleLoadedRef.current(json);
-      if (
-        json?.compiled?.hasClosedPins ||
-        json?.compiled?.hasCustomDirectCostSplit ||
-        (json?.recognitionMode && json.recognitionMode !== "straight_line")
-      ) {
-        setExpanded(true);
-      }
     } catch (err) {
       if (hydrateSeqRef.current !== reqSeq) return;
       setError(sanitizeSpreadsheetTerms(err?.message || "Could not load phasing schedule."));
@@ -117,10 +129,25 @@ export default function JobPhasingScheduleSection({
   }, [hasId, clientId, clientName, jobUuid]);
 
   useEffect(() => {
-    if (!hasId || hydratedKeyRef.current === lookupKey) return;
+    if (!canRender || hydratedKeyRef.current === lookupKey) return;
     hydratedKeyRef.current = lookupKey;
-    hydrate();
-  }, [hasId, lookupKey, hydrate]);
+    setIsDirty(false);
+    setError("");
+    setNotice("");
+    setUnlockClosedMonths(false);
+    setExpanded(false);
+    if (hasId) {
+      hydrate();
+    } else {
+      setRows([]);
+      setReconciledThroughYm("");
+      setSignedOffMonths([]);
+      setSpreadMethod(String(defaultSpreadMethod || "EvenByMonth"));
+      setRecognitionMode("straight_line");
+      setDirectCostPhasingMode("follow_revenue");
+      setSchemaReady(true);
+    }
+  }, [canRender, hasId, lookupKey, hydrate, defaultSpreadMethod]);
 
   const months = useMemo(() => buildJobDeliveryMonthsList(startDate, endDate), [startDate, endDate]);
 
@@ -161,6 +188,7 @@ export default function JobPhasingScheduleSection({
   const updateRow = (periodYm, patch) => {
     setError("");
     setNotice("");
+    setIsDirty(true);
     setRows((prev) => {
       const idx = prev.findIndex((r) => r.periodYm === periodYm);
       if (idx >= 0) {
@@ -185,8 +213,48 @@ export default function JobPhasingScheduleSection({
     });
   };
 
+  useEffect(() => {
+    if (forceExpandSeq > 0) {
+      setExpanded(true);
+      if (!compiled.isValid && compiled.validationError) {
+        setError(compiled.validationError);
+      }
+    }
+  }, [forceExpandSeq, compiled.isValid, compiled.validationError]);
+
+  useEffect(() => {
+    if (typeof onDraftChangeRef.current !== "function") return;
+    const isClearing =
+      recognitionMode === "straight_line" &&
+      directCostPhasingMode === "follow_revenue" &&
+      !compiled.hasCustomRevenueSplit &&
+      !compiled.hasCustomDirectCostSplit;
+    onDraftChangeRef.current({
+      isDirty,
+      isValid: compiled.isValid,
+      validationError: compiled.validationError || "",
+      recognitionMode,
+      directCostPhasingMode,
+      unlockClosedMonths: Boolean(unlockClosedMonths && canUnlockClosedMonths),
+      mode: isClearing ? "clear" : "save",
+      compiledSplitTagString: compiled.compiledSplitTagString || "",
+      rows: isClearing
+        ? []
+        : compiled.months.map((m) => ({
+            periodYm: m.periodYm,
+            revenueMode: m.revenueMode,
+            revenueAmount: ROUND2(m.revenueAmount),
+            milestonePct: Number(m.milestonePct) || 0,
+            milestoneLabel: m.milestoneLabel || "",
+            directCostMode: m.directCostMode,
+            directCostAmount: ROUND2(m.directCostAmount),
+            notes: m.notes || "",
+          })),
+    });
+  }, [isDirty, recognitionMode, directCostPhasingMode, compiled, unlockClosedMonths, canUnlockClosedMonths]);
+
   const handleSave = async (mode = "save") => {
-    if (isReadOnly || saving) return;
+    if (isReadOnly || saving || isNewJob) return;
     if (mode === "save" && !compiled.isValid) {
       setError(compiled.validationError || "Schedule must balance before saving.");
       return;
@@ -231,7 +299,8 @@ export default function JobPhasingScheduleSection({
       setRecognitionMode(String(json?.recognitionMode || "straight_line"));
       setDirectCostPhasingMode(String(json?.directCostPhasingMode || "follow_revenue"));
       setRows(Array.isArray(json?.rows) ? json.rows : []);
-      setNotice(mode === "clear" ? "Phasing schedule reset to straight-line." : "Phasing schedule saved.");
+      setIsDirty(false);
+      setNotice(mode === "clear" ? "Phasing schedule reset to straight line." : "Phasing schedule saved.");
       if (typeof onScheduleSaved === "function") {
         await onScheduleSaved(json);
       }
@@ -242,7 +311,7 @@ export default function JobPhasingScheduleSection({
     }
   };
 
-  if (!hasId) return null;
+  if (!canRender) return null;
 
   const closedSumRev = ROUND2(closedOverlapMonths.reduce((s, m) => s + (Number(m.revenueAmount) || 0), 0));
   const openSumRev = ROUND2(draftRev - closedSumRev);
@@ -254,75 +323,74 @@ export default function JobPhasingScheduleSection({
         ? "Milestone %"
         : recognitionMode === "custom_schedule"
           ? "Custom schedule"
-          : "Straight-line";
+          : "Straight line";
 
   const showCostTab = draftDc > 0.01 || Boolean(compiled.hasCustomDirectCostSplit);
   const effectiveTab = showCostTab ? activeTab : "revenue";
-  const sectionHeading = showCostTab
-    ? "Revenue and costs phasing"
-    : "Revenue phasing";
   const costTabLabel =
     useContractorCosts && !usePassthroughCosts
       ? "Contractor cost phasing"
       : !useContractorCosts && usePassthroughCosts
         ? "Pass-through cost phasing"
         : "Direct-cost phasing";
+  const useDeferredSave = isNewJob || hasDraftChange;
 
   return (
     <div
       style={{
-        marginTop: "0.55rem",
-        border: "1px solid #cbd5e1",
-        borderRadius: "8px",
-        background: "#f8fafc",
-        padding: "10px 12px",
+        borderTop: "1px solid #e2e8f0",
+        paddingTop: "8px",
+        marginTop: "2px",
       }}
     >
       <div
         style={{
           display: "flex",
-          justifyContent: "space-between",
           alignItems: "center",
           flexWrap: "wrap",
           gap: "8px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
-            {sectionHeading}
-          </span>
+        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: 500 }}>
+          Phasing:{" "}
           <span
             style={{
-              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 600,
-              padding: "2px 8px",
-              borderRadius: "999px",
-              background: compiled.hasClosedPins ? "#fef3c7" : compiled.hasCustomRevenueSplit || compiled.hasCustomDirectCostSplit ? "#dbeafe" : "#e2e8f0",
-              color: compiled.hasClosedPins ? "#92400e" : compiled.hasCustomRevenueSplit || compiled.hasCustomDirectCostSplit ? "#1e40af" : "#334155",
+              color: compiled.hasClosedPins
+                ? "#92400e"
+                : compiled.hasCustomRevenueSplit || compiled.hasCustomDirectCostSplit
+                  ? "#1e40af"
+                  : "#334155",
             }}
           >
             {loading ? "Loading..." : badgeText}
           </span>
-        </div>
+        </span>
+        {isDirty && !expanded && (
+          <span style={{ fontSize: "var(--pma-text-2xs, 11px)", color: "#64748b", fontStyle: "italic" }}>
+            (unsaved)
+          </span>
+        )}
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           style={{
-            padding: "4px 9px",
-            borderRadius: "6px",
+            padding: "2px 8px",
+            borderRadius: "5px",
             border: "1px solid #cbd5e1",
             background: "#ffffff",
             color: "#334155",
-            fontSize: "var(--pma-text-sm, 12px)",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             fontWeight: 600,
             cursor: "pointer",
+            lineHeight: 1.4,
           }}
         >
-          {expanded ? "Hide phasing" : "Edit phasing"}
+          {expanded ? "Hide" : "Edit"}
         </button>
       </div>
 
-      {!schemaReady && (
+      {!schemaReady && expanded && (
         <div style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e" }}>
           Saving schedules in compatibility mode while database updates finish.
         </div>
@@ -331,12 +399,12 @@ export default function JobPhasingScheduleSection({
       {closedOverlapMonths.length > 0 && hasDraftChange && !unlockClosedMonths && (
         <div
           style={{
-            marginTop: "8px",
-            padding: "7px 10px",
+            marginTop: "6px",
+            padding: "6px 9px",
             borderRadius: "6px",
             background: "#fffbeb",
             border: "1px solid #fde68a",
-            fontSize: "var(--pma-text-sm, 12px)",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             color: "#92400e",
           }}
         >
@@ -345,7 +413,15 @@ export default function JobPhasingScheduleSection({
       )}
 
       {expanded && (
-        <div style={{ marginTop: "10px" }}>
+        <div
+          style={{
+            marginTop: "8px",
+            padding: "10px 12px",
+            borderRadius: "6px",
+            border: "1px solid #e2e8f0",
+            background: "#ffffff",
+          }}
+        >
           {showCostTab && (
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "8px" }}>
               <button
@@ -386,7 +462,7 @@ export default function JobPhasingScheduleSection({
           {effectiveTab === "revenue" && (
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
               {[
-                ["straight_line", "Straight-line"],
+                ["straight_line", "Straight line"],
                 ["custom_schedule", `Custom ${currencySymbol || "£"} schedule`],
                 ["milestone_pct", "Milestone %"],
               ].map(([val, label]) => (
@@ -394,7 +470,25 @@ export default function JobPhasingScheduleSection({
                   key={val}
                   type="button"
                   disabled={revLocked || saving}
-                  onClick={() => setRecognitionMode(val)}
+                  onClick={() => {
+                    setError("");
+                    setNotice("");
+                    setRecognitionMode(val);
+                    if (val === "straight_line") {
+                      setRows((prev) =>
+                        isNewJob || unlockClosedMonths
+                          ? prev
+                              .filter((r) => r.directCostMode && r.directCostMode !== "follow_revenue")
+                              .map((r) => ({ ...r, revenueMode: "auto", revenueAmount: 0, milestonePct: 0 }))
+                          : prev.map((r) =>
+                              r.revenueMode === "closed_pin"
+                                ? r
+                                : { ...r, revenueMode: "auto", revenueAmount: 0, milestonePct: 0 }
+                            )
+                      );
+                    }
+                    setIsDirty(true);
+                  }}
                   style={{
                     padding: "4px 8px",
                     borderRadius: "6px",
@@ -423,7 +517,12 @@ export default function JobPhasingScheduleSection({
                   key={val}
                   type="button"
                   disabled={isReadOnly || saving}
-                  onClick={() => setDirectCostPhasingMode(val)}
+                  onClick={() => {
+                    setError("");
+                    setNotice("");
+                    setDirectCostPhasingMode(val);
+                    setIsDirty(true);
+                  }}
                   style={{
                     padding: "4px 8px",
                     borderRadius: "6px",
@@ -447,7 +546,10 @@ export default function JobPhasingScheduleSection({
                 <input
                   type="checkbox"
                   checked={unlockClosedMonths}
-                  onChange={(e) => setUnlockClosedMonths(e.target.checked)}
+                  onChange={(e) => {
+                    setUnlockClosedMonths(e.target.checked);
+                    setIsDirty(true);
+                  }}
                 />
                 Unlock closed months to restate
               </label>
@@ -461,7 +563,7 @@ export default function JobPhasingScheduleSection({
 
           {compiled.months.length === 0 ? (
             <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
-              Set valid start and end dates above to view monthly phasing.
+              Set valid start and end dates to view monthly phasing.
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "260px", overflowY: "auto" }}>
@@ -625,12 +727,23 @@ export default function JobPhasingScheduleSection({
                 : compiled.validationError}
             </div>
             {!(effectiveTab === "revenue" ? revLocked : isReadOnly) && (
-              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                 {(compiled.hasCustomRevenueSplit || compiled.hasCustomDirectCostSplit) && (
                   <button
                     type="button"
                     disabled={saving}
-                    onClick={() => handleSave("clear")}
+                    onClick={() => {
+                      if (useDeferredSave) {
+                        setError("");
+                        setNotice("");
+                        setRecognitionMode("straight_line");
+                        setDirectCostPhasingMode("follow_revenue");
+                        setRows([]);
+                        setIsDirty(true);
+                      } else {
+                        handleSave("clear");
+                      }
+                    }}
                     style={{
                       padding: "4px 9px",
                       borderRadius: "6px",
@@ -642,26 +755,32 @@ export default function JobPhasingScheduleSection({
                       cursor: "pointer",
                     }}
                   >
-                    Reset to straight-line
+                    Reset to straight line
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={saving || !compiled.isValid}
-                  onClick={() => handleSave("save")}
-                  style={{
-                    padding: "4px 11px",
-                    borderRadius: "6px",
-                    border: "none",
-                    background: compiled.isValid ? "#0047AB" : "#94a3b8",
-                    color: "#ffffff",
-                    fontSize: "var(--pma-text-sm, 12px)",
-                    fontWeight: 600,
-                    cursor: saving || !compiled.isValid ? "not-allowed" : "pointer",
-                  }}
-                >
-                  {saving ? "Saving..." : "Save phasing"}
-                </button>
+                {useDeferredSave ? (
+                  <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontStyle: "italic" }}>
+                    Saved when you save this job
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saving || !compiled.isValid}
+                    onClick={() => handleSave("save")}
+                    style={{
+                      padding: "4px 11px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: compiled.isValid ? "#0047AB" : "#94a3b8",
+                      color: "#ffffff",
+                      fontSize: "var(--pma-text-sm, 12px)",
+                      fontWeight: 600,
+                      cursor: saving || !compiled.isValid ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {saving ? "Saving..." : "Save phasing"}
+                  </button>
+                )}
               </div>
             )}
           </div>

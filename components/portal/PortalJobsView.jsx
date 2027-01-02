@@ -11,7 +11,7 @@ import { PortalTableSkeleton } from "../Skeleton";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, isPlaceholderInvoice, isPlaceholderExpense, hasActiveAccountingIntegration, hasActiveCrmIntegration, isCrmDeal, getCrmDisplayName, toSheetDateFormat, toInputDateFormat, NO_END_DATE_SHEET_VALUE, isNoEndDateSentinel, generateDuplicateJobName, generateRenewalJobName, calculateRenewalDates, formatLikelihood, normalizeLikelihoodInput, getRetainerRowMonthLabel, isValidDateInputValue, validateDateRange, evaluateVariableRetainerConversionEligibility, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, resolveJobAddedBadgeInfo, DEFAULT_DIRECT_COST_VAT, resolveDirectCostPlaceholderVat, extractCopiedJobPlaceholderDefaults } from "../../utils/helpers";
 import { sumRealReceivedJobExpenses, computeJobCostingContractorFromBills, computeMatchBilledDirectCostsTarget, computeMatchBilledContractorCostsTarget } from "../../utils/jobItemsHelpers";
-import { parseSplitString, formatSplitString, extractSplitMonths } from "../../services/splitHelper";
+import { extractSplitMonths } from "../../services/splitHelper";
 import CrmSyncBadge, { CrmSyncIcon } from "../CrmSyncBadge";
 import { isCrmJobFieldLocked, normalizeOverrideProjectCode } from "../../utils/crmSyncPermissions";
 import { isAutoPlaceholder } from "../PlaceholderPill";
@@ -209,10 +209,8 @@ export default function PortalJobsView({
   const [bulkMoveSearch, setBulkMoveSearch] = useState("");
   const [saveError, setSaveError] = useState(null);
   const [optimisticJobs, setOptimisticJobs] = useState({}); // { [key]: job }
-  const [enableSplit, setEnableSplit] = useState(false);
-  const [lockedMonths, setLockedMonths] = useState({});
-  const lockedMonthsRef = useRef(lockedMonths);
-  lockedMonthsRef.current = lockedMonths;
+  const [phasingDraft, setPhasingDraft] = useState(null);
+  const [phasingForceExpandSeq, setPhasingForceExpandSeq] = useState(0);
 
   const [deletePromptInvoice, setDeletePromptInvoice] = useState(null); // { idx, inv }
   const [movingPromptInvoice, setMovingPromptInvoice] = useState(null); // { idx, inv }
@@ -249,7 +247,7 @@ export default function PortalJobsView({
   const onCloseExternalJobModalRef = useRef(onCloseExternalJobModal);
   onCloseExternalJobModalRef.current = onCloseExternalJobModal;
 
-  const serializeEditingJobState = (jobObj, splitVal, lockedMap) => {
+  const serializeEditingJobState = (jobObj) => {
     if (!jobObj) return "";
     return JSON.stringify({
       type: jobObj.type || "",
@@ -278,8 +276,6 @@ export default function PortalJobsView({
       inheritedPlaceholderDefaults: jobObj.inheritedPlaceholderDefaults || null,
       invoices: jobObj.invoices || [],
       directExpenses: jobObj.directExpenses || [],
-      enableSplit: Boolean(splitVal),
-      lockedMonths: lockedMap || {},
     });
   };
 
@@ -294,13 +290,13 @@ export default function PortalJobsView({
     if (!prevEditingJobOpenRef.current || syncEditingJobBaselineRef.current) {
       prevEditingJobOpenRef.current = true;
       syncEditingJobBaselineRef.current = false;
-      editingJobBaselineRef.current = serializeEditingJobState(editingJob, enableSplit, lockedMonths);
+      editingJobBaselineRef.current = serializeEditingJobState(editingJob);
     }
-  }, [editingJob, enableSplit, lockedMonths]);
+  }, [editingJob]);
 
   const hasEditingJobChanges = () => {
     if (!editingJob || isReadOnly || !editingJobBaselineRef.current) return false;
-    return serializeEditingJobState(editingJob, enableSplit, lockedMonths) !== editingJobBaselineRef.current;
+    return serializeEditingJobState(editingJob) !== editingJobBaselineRef.current || Boolean(phasingDraft?.isDirty);
   };
 
   const requestCloseEditingModal = () => {
@@ -329,6 +325,8 @@ export default function PortalJobsView({
   useModalEscape(
     Boolean(editingJob),
     () => {
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setEditingJob(null);
       setCustomModalHeading(null);
       setIsCrmModalUnlocked(false);
@@ -2714,9 +2712,8 @@ export default function PortalJobsView({
     setMovingPromptInvoice(null);
     setDeletePromptExpense(null);
     setMovingPromptExpense(null);
-    setEnableSplit(false);
-    setLockedMonths({});
-    lockedMonthsRef.current = {};
+    setPhasingDraft(null);
+    setPhasingForceExpandSeq(0);
     setVarItemMonthFilter("all");
     setShowVarMonthlyForecasts(false);
     setBookingOptions({});
@@ -2864,9 +2861,8 @@ export default function PortalJobsView({
         };
       });
 
-      setEnableSplit(false);
-      setLockedMonths({});
-      lockedMonthsRef.current = {};
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setVarItemMonthFilter("all");
       setShowVarMonthlyForecasts(true);
       setShowVarRechargedCol(
@@ -2918,18 +2914,8 @@ export default function PortalJobsView({
       return;
     }
 
-    const splitStr = String(job?.splitStr || "").trim();
-    if (splitStr.toLowerCase().startsWith("[split]")) {
-      setEnableSplit(true);
-      const rev = parseMoney(job?.revenue || 0, thousandsSeparator);
-      const initialLocked = parseSplitString(splitStr, [], rev);
-      setLockedMonths(initialLocked);
-      lockedMonthsRef.current = initialLocked;
-    } else {
-      setEnableSplit(false);
-      setLockedMonths({});
-      lockedMonthsRef.current = {};
-    }
+    setPhasingDraft(null);
+    setPhasingForceExpandSeq(0);
 
     const hasNoEndDate = isNoEndDateSentinel(job?.endDate);
     const jobIsJobCosting = Boolean(job?.isJobCosting || isClientJobCosting);
@@ -3193,9 +3179,8 @@ export default function PortalJobsView({
     if (!job) return;
     setSaveError(null);
     setBookingOptions({});
-    setEnableSplit(false);
-    setLockedMonths({});
-    lockedMonthsRef.current = {};
+    setPhasingDraft(null);
+    setPhasingForceExpandSeq(0);
 
     const newJobName = generateDuplicateJobName(job.jobName);
     const hasNoEndDate = Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
@@ -3256,9 +3241,8 @@ export default function PortalJobsView({
     if (!job) return;
     setSaveError(null);
     setBookingOptions({});
-    setEnableSplit(false);
-    setLockedMonths({});
-    lockedMonthsRef.current = {};
+    setPhasingDraft(null);
+    setPhasingForceExpandSeq(0);
 
     const dates = calculateRenewalDates(job.startDate, job.endDate);
     if (!dates) {
@@ -3385,6 +3369,8 @@ export default function PortalJobsView({
       setSplitScope("from_month_onward");
       setSplitMonth("");
       setSplitNewAmount("");
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setEditingJob(null);
       if (onRefresh) await onRefresh();
       return true;
@@ -3416,89 +3402,20 @@ export default function PortalJobsView({
     };
   }, [editingJob?.id, editingJob?.isVariableRetainerSeries, showVarMonthlyForecasts]);
 
-  // Uneven Revenue Split calculations
+  // Phasing Schedule visibility (gated by the existing client uneven split setting)
   const isProject = String(editingJob?.projectRetainer || "Project").toLowerCase() === "project";
   const clientSplitEnabled = data?.formOptions?.splitEnabled !== undefined
     ? data.formOptions.splitEnabled
     : (data?.splitEnabled !== undefined ? data.splitEnabled : true);
-  const hasExistingSplit = Boolean(editingJob?.splitStr && String(editingJob.splitStr).trim().toLowerCase().startsWith("[split]"));
-  const isSplitSectionVisible = isProject && (clientSplitEnabled || hasExistingSplit || enableSplit);
-
-  const { splitMonths, splitDateError } = useMemo(() => {
-    if (!editingJob?.startDate || !editingJob?.endDate) {
-      return { splitMonths: [], splitDateError: "Please enter a start date and end date to split revenue." };
-    }
-    const sDate = parseDate(editingJob.startDate);
-    const eDate = parseDate(editingJob.endDate);
-    if (!sDate || !eDate) {
-      return { splitMonths: [], splitDateError: "Please enter a start date and end date to split revenue." };
-    }
-    let currYear = sDate.getFullYear();
-    let currMonth = sDate.getMonth();
-    const endYear = eDate.getFullYear();
-    const endMonth = eDate.getMonth();
-
-    if (new Date(currYear, currMonth, 1) > new Date(endYear, endMonth, 1)) {
-      return { splitMonths: [], splitDateError: "End date must be after start date." };
-    }
-
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const mList = [];
-    while (currYear < endYear || (currYear === endYear && currMonth <= endMonth)) {
-      mList.push(`${monthNames[currMonth]}-${String(currYear).slice(-2)}`);
-      currMonth++;
-      if (currMonth > 11) {
-        currMonth = 0;
-        currYear++;
-      }
-    }
-    return { splitMonths: mList, splitDateError: "" };
-  }, [editingJob?.startDate, editingJob?.endDate]);
-
-  const totRev = useMemo(() => {
-    return parseMoney(editingJob?.revenue || 0, thousandsSeparator);
-  }, [editingJob?.revenue, thousandsSeparator]);
-
-  const { validLocked, lockedSum, lockedCount, remaining, unlockedCount, evenSplit } = useMemo(() => {
-    const vLocked = {};
-    let lSum = 0;
-    let lCount = 0;
-    splitMonths.forEach((m) => {
-      const k = m.toLowerCase();
-      if (lockedMonths[k] !== undefined) {
-        vLocked[k] = lockedMonths[k];
-        lSum += lockedMonths[k];
-        lCount++;
-      }
-    });
-    const rem = totRev - lSum;
-    const uCount = splitMonths.length - lCount;
-    const eSplit = uCount > 0 ? rem / uCount : 0;
-    return {
-      validLocked: vLocked,
-      lockedSum: lSum,
-      lockedCount: lCount,
-      remaining: rem,
-      unlockedCount: uCount,
-      evenSplit: eSplit,
-    };
-  }, [splitMonths, lockedMonths, totRev]);
-
-  const { isSplitError, splitErrorText } = useMemo(() => {
-    if (!enableSplit) return { isSplitError: false, splitErrorText: "" };
-    if (splitDateError) return { isSplitError: true, splitErrorText: splitDateError };
-    if (isNaN(totRev) || totRev <= 0) return { isSplitError: true, splitErrorText: "Please enter a valid total revenue." };
-    if (lockedSum > totRev + 0.05) return { isSplitError: true, splitErrorText: "Allocated revenue exceeds the total job revenue." };
-    if (unlockedCount === 0 && Math.abs(remaining) > 0.05) {
-      return { isSplitError: true, splitErrorText: "Total allocated revenue does not perfectly match the job revenue." };
-    }
-    return { isSplitError: false, splitErrorText: "" };
-  }, [enableSplit, splitDateError, totRev, lockedSum, unlockedCount, remaining]);
-
-  const formatSummaryNum = (num) =>
-    Number.isInteger(num)
-      ? num.toLocaleString()
-      : num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const hasExistingSplit = Boolean(
+    editingJob?.splitStr && String(editingJob.splitStr).trim().toLowerCase().startsWith("[split]")
+  );
+  const hasExistingCustomPhasing = Boolean(
+    hasExistingSplit ||
+    (editingJob?.recognitionMode && String(editingJob.recognitionMode) !== "straight_line") ||
+    (editingJob?.directCostPhasingMode && String(editingJob.directCostPhasingMode) !== "follow_revenue")
+  );
+  const isPhasingSectionVisible = isProject && (clientSplitEnabled || hasExistingCustomPhasing);
 
   const resolveVarTargetMonthMeta = (jobObj) => {
     const list = Array.isArray(jobObj?.varMonthForecasts) ? jobObj.varMonthForecasts : [];
@@ -3626,6 +3543,8 @@ export default function PortalJobsView({
       if (!resData.success) {
         throw new Error(resData.error || "Failed to confirm job");
       }
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setEditingJob(null);
       setIsCrmModalUnlocked(false);
       setCrmUnlockNote("");
@@ -3693,6 +3612,8 @@ export default function PortalJobsView({
       if (!resData.success) {
         throw new Error(resData.error || "Failed to unconfirm job");
       }
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setEditingJob(null);
       setIsCrmModalUnlocked(false);
       setCrmUnlockNote("");
@@ -3810,6 +3731,8 @@ export default function PortalJobsView({
       setBulkMoveTargetJobKey("");
       setBulkMoveSearch("");
       setAdminDeleteCrmOverride(false);
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setEditingJob(null);
       setIsCrmModalUnlocked(false);
       setCrmUnlockNote("");
@@ -3886,8 +3809,9 @@ export default function PortalJobsView({
       }
     }
 
-    if (enableSplit && isSplitError) {
-      setSaveError(splitErrorText || "Please resolve the errors in the Uneven revenue split section before saving.");
+    if (isProject && isPhasingSectionVisible && phasingDraft?.isDirty && !phasingDraft.isValid) {
+      setPhasingForceExpandSeq((n) => n + 1);
+      setSaveError(phasingDraft.validationError || "Please resolve the phasing schedule errors before saving.");
       return;
     }
 
@@ -3975,7 +3899,9 @@ export default function PortalJobsView({
             delete next[editingJob.id];
             return next;
           });
-          setEditingJob(null);
+          setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
+      setEditingJob(null);
           if (onRefresh) onRefresh();
         } catch (err) {
           console.error("Convert variable retainer error:", err);
@@ -4071,28 +3997,24 @@ export default function PortalJobsView({
     setSaveError(null);
 
     let splitStrResult = "";
-    const activeRecMode = String(editingJob?.recognitionMode || "straight_line");
+    let phasingSchedulePayload = null;
     if (closedMonthSpreadMode === "even_all") {
       splitStrResult = "";
-    } else if (activeRecMode !== "straight_line" && editingJob?._phasingCompiledSplitStr !== undefined) {
-      splitStrResult = String(editingJob._phasingCompiledSplitStr || "");
-    } else if (enableSplit && splitMonths.length > 0 && String(editingJob?.projectRetainer || "").toLowerCase() === "project") {
-      const curLocked = lockedMonthsRef.current || {};
-      const vLocked = {};
-      let lSum = 0;
-      let lCount = 0;
-      splitMonths.forEach((m) => {
-        const k = m.toLowerCase();
-        if (curLocked[k] !== undefined) {
-          vLocked[k] = curLocked[k];
-          lSum += curLocked[k];
-          lCount++;
-        }
-      });
-      const rem = totRev - lSum;
-      const uCount = splitMonths.length - lCount;
-      const eSplit = uCount > 0 ? rem / uCount : 0;
-      splitStrResult = formatSplitString(splitMonths, /** @type {any} */ (vLocked), eSplit);
+    } else if (isProject && isPhasingSectionVisible && phasingDraft?.isDirty) {
+      splitStrResult = String(phasingDraft.compiledSplitTagString || "");
+      phasingSchedulePayload = {
+        recognitionMode: phasingDraft.recognitionMode,
+        directCostPhasingMode: phasingDraft.directCostPhasingMode,
+        unlockClosedMonths: Boolean(phasingDraft.unlockClosedMonths),
+        mode: phasingDraft.mode,
+        rows: Array.isArray(phasingDraft.rows) ? phasingDraft.rows : [],
+      };
+    } else if (isProject) {
+      splitStrResult = String(
+        editingJob?._phasingCompiledSplitStr !== undefined
+          ? editingJob._phasingCompiledSplitStr
+          : (editingJob?.splitStr || "")
+      );
     }
 
     const isRetainerSaving = String(editingJob?.projectRetainer || "").toLowerCase() === "retainer";
@@ -4158,6 +4080,7 @@ export default function PortalJobsView({
           }
         : {}),
       splitStr: splitStrResult,
+      ...(phasingSchedulePayload ? { phasingSchedule: phasingSchedulePayload } : {}),
       excludeFromBookings: Boolean(editingJob.excludeFromBookings),
       excludeFromBookingsReason: String(editingJob.excludeFromBookingsReason || ""),
       ...(editingJob._lifecycleMutated ? { preserveServerRetainerTimeline: true } : {}),
@@ -4206,6 +4129,9 @@ export default function PortalJobsView({
       const savedJob = { ...jobToSave };
       if (resData.recognitionMode) {
         savedJob.recognitionMode = resData.recognitionMode;
+      }
+      if (resData.directCostPhasingMode) {
+        savedJob.directCostPhasingMode = resData.directCostPhasingMode;
       }
       if (resData.compiledSplitTagString !== undefined) {
         savedJob.splitStr = resData.compiledSplitTagString;
@@ -4270,6 +4196,8 @@ export default function PortalJobsView({
         }
       }
 
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setEditingJob(null);
       if (onRefresh) {
         onRefresh();
@@ -4581,8 +4509,6 @@ export default function PortalJobsView({
     editingJobInvoiceMatchInfo,
     editingJobOverride,
     embedded,
-    enableSplit,
-    evenSplit,
     existingClientsList,
     existingVarConvertEligibility,
     extLinkModalTarget,
@@ -4593,7 +4519,6 @@ export default function PortalJobsView({
     formatDateDMmmYy,
     formatGBP,
     formatKpiMoney,
-    formatSummaryNum,
     formulaOverridePrompt,
     formulaOverrideSaving,
     closedMonthChoicePrompt,
@@ -4651,16 +4576,13 @@ export default function PortalJobsView({
     isRechargedActiveForJob,
     isSaving,
     isSeniorRestricted,
-    isSplitError,
-    isSplitSectionVisible,
+    isPhasingSectionVisible,
     isSysAdmin,
     isTableScrollEnabled,
     jobModalBodyRef,
     jobTypeFilter,
     jobsKpis,
     leadSourceOptions,
-    lockedMonthsRef,
-    lockedSum,
     mobileFiltersOpen,
     mobileViewport,
     modalOnly,
@@ -4684,6 +4606,7 @@ export default function PortalJobsView({
     parseDate,
     pendingPreserveAnchorRef,
     periodPreset,
+    phasingForceExpandSeq,
     pipelineCustomExpensesMode,
     pipelineCustomInvoicesMode,
     pipelineExpensesExpanded,
@@ -4692,20 +4615,32 @@ export default function PortalJobsView({
     prefetchedCatalogByType,
     productLineOptions,
     reloadCommissions,
-    remaining,
     removeExpense,
     removeInvoice,
     renderToolbarUtilityControls,
     requestCloseEditingModal,
+    onPhasingScheduleLoaded: (json) => {
+      const compiledSplit = json?.compiled?.compiledSplitTagString ?? json?.compiled?.unevenSplitString;
+      setEditingJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...(json?.recognitionMode ? { recognitionMode: String(json.recognitionMode) } : {}),
+              ...(json?.directCostPhasingMode ? { directCostPhasingMode: String(json.directCostPhasingMode) } : {}),
+              ...(compiledSplit !== undefined ? { _phasingCompiledSplitStr: String(compiledSplit || "") } : {}),
+            }
+          : prev
+      );
+    },
     onPhasingScheduleSaved: (json) => {
+      const compiledSplit = json?.compiled?.compiledSplitTagString ?? json?.compiled?.unevenSplitString;
       setEditingJob((prev) =>
         prev
           ? {
               ...prev,
               recognitionMode: String(json?.recognitionMode || "straight_line"),
               directCostPhasingMode: String(json?.directCostPhasingMode || prev.directCostPhasingMode || "follow_revenue"),
-              unevenSplit: json?.compiled?.unevenSplitString ?? prev.unevenSplit,
-              _phasingCompiledSplitStr: json?.compiled?.unevenSplitString ?? "",
+              ...(compiledSplit !== undefined ? { unevenSplit: String(compiledSplit || ""), _phasingCompiledSplitStr: String(compiledSplit || "") } : {}),
             }
           : prev
       );
@@ -4725,6 +4660,8 @@ export default function PortalJobsView({
       );
     },
     onRetainerPromoted: () => {
+      setPhasingDraft(null);
+      setPhasingForceExpandSeq(0);
       setEditingJob(null);
       setCustomModalHeading(null);
       if (typeof onRefresh === "function") onRefresh();
@@ -4756,14 +4693,12 @@ export default function PortalJobsView({
     setDeletePromptExpense,
     setDeletePromptInvoice,
     setEditingJob,
-    setEnableSplit,
     setExtLinkModalTarget,
     setFilterType,
     setFormulaOverridePrompt,
     setFormulaOverrideSaving,
     setIsCrmModalUnlocked,
     setJobTypeFilter,
-    setLockedMonths,
     setMobileFiltersOpen,
     setMoveJobSearch,
     setMovingPromptExpense,
@@ -4771,6 +4706,7 @@ export default function PortalJobsView({
     setNewJobFromInvoice,
     setOnlyLeftToInvoice,
     setPeriodPreset,
+    setPhasingDraft,
     setPipelineCustomExpensesMode,
     setPipelineCustomInvoicesMode,
     setPipelineExpensesExpanded,
@@ -4803,11 +4739,8 @@ export default function PortalJobsView({
     showZeroPercentJobs,
     sortBy,
     sortByRelevance,
-    splitDateError,
     splitError,
-    splitErrorText,
     splitMonth,
-    splitMonths,
     splitNewAmount,
     splitPanelOpen,
     splitSaving,
@@ -4822,14 +4755,11 @@ export default function PortalJobsView({
     togglePortalSort,
     toggleRechargedExpenses,
     toolbarUtilityControls,
-    totRev,
     totalPages,
-    unlockedCount,
     updateExpense,
     updateInvoice,
     updateJobCostingField,
     user,
-    validLocked,
     varForecastScrollRef,
     varItemMonthFilter,
     viewingExpenseDetails,

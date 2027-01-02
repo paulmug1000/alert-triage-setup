@@ -202,7 +202,7 @@ test("cat225.5: Rule 11 sentence-case copy and minimal emoji cleanup", () => {
   assert.match(read("components/cashflow/CashflowWorkbenchSurfaceSection.jsx"), /Plus unreconciled statement lines only/);
   assert.match(read("components/setup/ClientSettingsTabsSection.jsx"), /CRM data field:/);
   assert.match(read("components/setup/ClientSettingsTabsSection.jsx"), /Job classification output:/);
-  assert.match(read("components/portal/PortalJobsView.jsx"), /Please enter a start date and end date to split revenue\./);
-  assert.match(read("components/portal/PortalJobsView.jsx"), /End date must be after start date\./);
-  assert.match(read("components/portal/PortalJobsView.jsx"), /Please enter a valid total revenue\./);
+  assert.match(read("components/portal/jobs/JobPhasingScheduleSection.jsx"), /Set valid start and end dates to view monthly phasing\./);
+  assert.match(read("components/portal/jobs/JobPhasingScheduleSection.jsx"), /Reset to straight line/);
+  assert.match(read("components/portal/jobs/JobPhasingScheduleSection.jsx"), /Saved when you save this job/);
 });

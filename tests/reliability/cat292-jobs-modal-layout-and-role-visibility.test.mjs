@@ -54,7 +54,7 @@ test("Cat292.1: PortalJobEditModal layout places Invoicing frequency under Type,
   assert.ok(!modalSrc.includes("SplitMonthCard"), "Unused SplitMonthCard import removed from PortalJobEditModal");
   assert.ok(modalSrc.includes("phasingSection={phasingSectionNode}"), "Dual direct costs Row 3 renders phasing inside its box");
   assert.ok(dcSrc.includes("phasingSection = null") && dcSrc.includes("{phasingSection}"), "PortalJobDirectCostsSection renders phasingSection inside its box");
-  assert.ok((modalSrc.match(/\{phasingSectionNode\}/g) || []).length === 2, "Legacy JobCosting and Standard Row 3 boxes both render phasingSectionNode inside the box");
+  assert.ok((modalSrc.match(/^\s*\{phasingSectionNode\}\s*$/gm) || []).length === 2, "Legacy JobCosting and Standard Row 3 boxes both render phasingSectionNode inside the box");
 
   const jobsViewSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(jobsViewSrc.includes("const isPhasingSectionVisible = isProject && (clientSplitEnabled || hasExistingCustomPhasing);"), "Phasing section is gated on the existing client uneven split setting");

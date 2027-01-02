@@ -3417,6 +3417,11 @@ export default function PortalJobsView({
   );
   const isPhasingSectionVisible = isProject && (clientSplitEnabled || hasExistingCustomPhasing);
 
+  const formatSummaryNum = (num) =>
+    Number.isInteger(num)
+      ? num.toLocaleString()
+      : num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
   const resolveVarTargetMonthMeta = (jobObj) => {
     const list = Array.isArray(jobObj?.varMonthForecasts) ? jobObj.varMonthForecasts : [];
     if (list.length === 0) return null;
@@ -4519,6 +4524,7 @@ export default function PortalJobsView({
     formatDateDMmmYy,
     formatGBP,
     formatKpiMoney,
+    formatSummaryNum,
     formulaOverridePrompt,
     formulaOverrideSaving,
     closedMonthChoicePrompt,

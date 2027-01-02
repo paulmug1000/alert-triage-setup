@@ -1608,7 +1608,8 @@ export default function PortalJobEditModal({ ctx }) {
                     {phasingSectionNode}
                     </div>
                     );
-                  })();
+                  })()
+                    );
                   })()}
 
                   {/* Row 4: Start date | End date | Product line (when relevant) | Lead source (when relevant) */}

@@ -1360,136 +1360,22 @@ export async function savePortalJobDirect({
     }
   }
 
-  const incomingPhasingSchedule =
-    !isRetainer &&
-    workingJob?.phasingSchedule &&
-    typeof workingJob.phasingSchedule === "object" &&
-    !Array.isArray(workingJob.phasingSchedule)
-      ? workingJob.phasingSchedule
-      : null;
-
-  if (incomingPhasingSchedule) {
-    if (Array.isArray(incomingPhasingSchedule.rows) && incomingPhasingSchedule.rows.length > 240) {
-      return {
-        handled: true,
-        statusCode: 400,
-        success: false,
-        error: "Schedule exceeds maximum of 240 months.",
-      };
-    }
-    const unevenSplitEnabled = String(tkiDirect?.uneven_split || "Yes").trim().toLowerCase() === "yes";
-    const incMode = String(incomingPhasingSchedule.mode || "save").trim().toLowerCase();
-    const incRecMode = String(incomingPhasingSchedule.recognitionMode || "straight_line").trim();
-    const incDcMode = String(incomingPhasingSchedule.directCostPhasingMode || "follow_revenue").trim();
-    const hasExistingSplitOnSource = Boolean(
-      !isEffectiveNewTarget &&
-      sourceJob &&
-      (/^\[split\]/i.test(String(sourceJob.uneven_split || "").trim()) ||
-        (sourceJob.recognition_mode && sourceJob.recognition_mode !== "straight_line"))
-    );
-    if (incMode !== "clear" && !unevenSplitEnabled && incRecMode !== "straight_line" && !hasExistingSplitOnSource) {
-      return {
-        handled: true,
-        statusCode: 400,
-        success: false,
-        error: "Custom revenue splits are disabled for this workspace.",
-      };
-    }
-    if (incMode === "clear") {
-      workingJob.splitStr = "";
-      workingJob.unevenSplit = "";
-    } else if (incRecMode !== "straight_line" || incDcMode !== "follow_revenue") {
-      const { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } = await import("../utils/jobRecognitionScheduleEngine.js");
-      const draftMonths = buildJobDeliveryMonthsList(workingJob.startDate, workingJob.endDate, {
-        noEndDate: Boolean(workingJob.noEndDate),
-      });
-      const preCompiled = compileJobRecognitionSchedule({
-        months: draftMonths,
-        scheduleRows: Array.isArray(incomingPhasingSchedule.rows) ? incomingPhasingSchedule.rows.slice(0, 240) : [],
-        totalRevenue: parseMoneyVal_(workingJob.revenue) || 0,
-        totalDirectCosts: parseMoneyVal_(workingJob.directCosts) || 0,
-        recognitionMode: incRecMode,
-        directCostPhasingMode: incDcMode,
-        reconciledThroughYm: "",
-        spreadMethod: String(tkiDirect?.revenue_spread_method || "EvenByMonth"),
-      });
-      if (!preCompiled.isValid) {
-        return {
-          handled: true,
-          statusCode: 400,
-          success: false,
-          error: preCompiled.validationError || "Invalid phasing schedule.",
-        };
-      }
-      workingJob.splitStr = preCompiled.compiledSplitTagString;
-      workingJob.unevenSplit = preCompiled.compiledSplitTagString;
-    }
-  }
-
-  // Interactive closed-month date-change choice check for existing Confirmed Projects
+  // Evaluate incoming phasing schedule drafts & closed-month date-change choices
   const requestedClosedMonthMode = String(closedMonthSpreadMode || job.closedMonthSpreadMode || "").trim().toLowerCase();
-  let pendingClosedMonthChoice = null;
+  const { evaluatePortalJobPhasingAndClosedMonths } = await import("./jobPhasingSaveHelpers.js");
+  const phasingEval = await evaluatePortalJobPhasingAndClosedMonths({
+    supabase, clientId: sbCtx.clientId, workingJob, sourceJob, isNewJobFlag, isSheetChange, isEffectiveNewTarget,
+    isTargetConfirmed, isRetainer, existingAeTag, incomingAeTag, requestedClosedMonthMode,
+    tenantKeyInfo: tkiDirect, parseMoneyFn: parseMoneyVal_, noEndDateSentinel: NO_END_DATE_SHEET_VALUE,
+  });
+  if (phasingEval.earlyReturn) return phasingEval.earlyReturn;
+  const incomingPhasingSchedule = phasingEval.incomingPhasingSchedule;
+  const pendingClosedMonthChoice = phasingEval.pendingClosedMonthChoice;
   let closedMonthChoiceResult = null;
   let savedPhasingResult = null;
-  if (
-    !isNewJobFlag &&
-    !isSheetChange &&
-    sourceJob?.id &&
-    isTargetConfirmed &&
-    !isRetainer &&
-    String(sourceJob.job_type || workingJob.projectRetainer || "").trim().toLowerCase() === "project" &&
-    !existingAeTag &&
-    !incomingAeTag &&
-    !incomingPhasingSchedule
-  ) {
-    const { inspectPortalJobClosedMonthDateChange } = await import("./jobRecognitionScheduleService.js");
-    const nextDraft = {
-      ...sourceJob,
-      tab_type: "confirmed",
-      job_type: "Project",
-      start_date: workingJob.startDate !== undefined ? workingJob.startDate : sourceJob.start_date,
-      end_date: workingJob.noEndDate ? NO_END_DATE_SHEET_VALUE : (workingJob.endDate !== undefined ? workingJob.endDate : sourceJob.end_date),
-      revenue: workingJob.revenue !== undefined ? parseMoneyVal_(workingJob.revenue) : sourceJob.revenue,
-      direct_costs: workingJob.directCosts !== undefined ? parseMoneyVal_(workingJob.directCosts) : sourceJob.direct_costs,
-      uneven_split: workingJob.splitStr !== undefined ? workingJob.splitStr : sourceJob.uneven_split,
-    };
-    const closedMonthImpact = await inspectPortalJobClosedMonthDateChange({
-      supabase,
-      clientId: sbCtx.clientId,
-      prevJob: sourceJob,
-      nextJobDraft: nextDraft,
-      tenantKeyInfo: tkiDirect,
-    });
-    if (closedMonthImpact) {
-      if (requestedClosedMonthMode !== "even_all" && requestedClosedMonthMode !== "lock_closed") {
-        return {
-          handled: true,
-          statusCode: 409,
-          success: false,
-          requiresClosedMonthChoice: true,
-          closedMonthImpact,
-          error: "This date change affects closed months. Choose how revenue and direct costs should be spread.",
-        };
-      }
-      if (requestedClosedMonthMode === "lock_closed" && !closedMonthImpact.lockClosed?.canLockClosed) {
-        return {
-          handled: true,
-          statusCode: 400,
-          success: false,
-          error:
-            closedMonthImpact.lockClosed?.disabledReason ||
-            "Cannot lock closed months because no open months remain in the new date range.",
-        };
-      }
-      pendingClosedMonthChoice = { mode: requestedClosedMonthMode, impact: closedMonthImpact };
-      if (requestedClosedMonthMode === "even_all") {
-        workingJob.splitStr = "";
-        workingJob.unevenSplit = "";
-      } else {
-        workingJob.splitStr = closedMonthImpact.lockClosed.compiledSplitTagString;
-        workingJob.unevenSplit = closedMonthImpact.lockClosed.compiledSplitTagString;
-      }
-    }
+  if (phasingEval.splitStrPatch !== undefined) {
+    workingJob.splitStr = phasingEval.splitStrPatch;
+    workingJob.unevenSplit = phasingEval.splitStrPatch;
   }
 
   // Load booking adjustment helpers & Admin/CM exclusion permissions before Branch A / main save paths
